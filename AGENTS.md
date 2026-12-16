@@ -16,6 +16,7 @@ Use lightweight hexagonal architecture within `Paelyx.Twyx.Host`. Discuss any pr
 
 ## Terminal behavior
 
+- Use English only for all Twyx UI text, including menus, dialogs, prompts, status messages, and errors, regardless of system language. Preserve file names, paths, and user input in their original language.
 - Keep both panes responsive during directory reads and file operations.
 - Bind shortcuts to physical keys and modifiers across layouts. Preserve typed characters in text fields.
 - Test UI changes in WezTerm. Check shortcuts across EN/RU layout switches and verify that PowerShell regains its cursor and keyboard input on exit.
