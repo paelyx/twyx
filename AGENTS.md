@@ -10,6 +10,8 @@ Work in small increments. When the local, Git-ignored `.ai/` directory is availa
 
 Use lightweight hexagonal architecture within `Paelyx.Twyx.Host`. Discuss any project split first.
 
+Give each top-level type its own file named after the type. Reserve nested types for private implementation details.
+
 - The core owns pane state, commands, and file operation rules.
 - Ports define the operations the core needs.
 - Adapters handle terminal I/O, file system access, and Win32 calls.
