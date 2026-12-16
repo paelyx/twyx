@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Paelyx.Twyx.Host/Paelyx.Twyx.Host.csproj" />
+  </Folder>
+  <Folder Name="/tests/" />
+</Solution>

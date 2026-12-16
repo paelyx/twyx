@@ -1,0 +1,38 @@
+# Local plans and task notes
+/.ai/
+
+# .NET build and publish output
+[Bb]in/
+[Oo]bj/
+artifacts/
+publish/
+*.nupkg
+*.snupkg
+*.binlog
+
+# Test results and coverage
+[Tt]est[Rr]esults/
+*.trx
+*.coverage
+*.coveragexml
+coverage*.xml
+coverage*.json
+BenchmarkDotNet.Artifacts/
+
+# Rider and ReSharper
+.idea/
+*.DotSettings.user
+_ReSharper*/
+*.sln.iml
+
+# Visual Studio user settings
+.vs/
+*.user
+*.suo
+*.rsuser
+
+# Local logs and OS metadata
+*.log
+Thumbs.db
+Desktop.ini
+.DS_Store
