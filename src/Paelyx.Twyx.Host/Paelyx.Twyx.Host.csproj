@@ -8,6 +8,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Paelyx.Twyx.Host.Tests" />
+    <InternalsVisibleTo Include="Paelyx.Twyx.IntegrationTests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="System.Text.Json" Version="11.0.1" />
     <PackageReference Include="Terminal.Gui" Version="2.6.0" />
   </ItemGroup>
