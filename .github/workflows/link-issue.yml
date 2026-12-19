@@ -1,4 +1,4 @@
-name: Link issue
+name: Automation
 
 on:
   pull_request:
@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   link:
+    name: Link issue
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login != 'dependabot[bot]' &&
