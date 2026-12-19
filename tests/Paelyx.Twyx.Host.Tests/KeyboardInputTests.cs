@@ -8,7 +8,9 @@ public class KeyboardInputTests
 {
     [Theory]
     [InlineData(KeyCode.Q, KeyCode.Null, true)]
+    [InlineData(KeyCode.A, KeyCode.Null, false)]
     [InlineData((KeyCode)'й', (KeyCode)'q', true)]
+    [InlineData((KeyCode)'й', KeyCode.Q, true)]
     [InlineData(KeyCode.Q, KeyCode.A, false)]
     [InlineData(KeyCode.Q | KeyCode.ShiftMask, KeyCode.Q, false)]
     [InlineData(KeyCode.Q | KeyCode.CtrlMask, KeyCode.Q, false)]

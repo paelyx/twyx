@@ -3,25 +3,50 @@ using Xunit;
 
 namespace Paelyx.Twyx.IntegrationTests;
 
-public class DirectoryReaderTests
+public sealed class DirectoryReaderTests : IDisposable
 {
+    private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory();
+
+    public void Dispose() => _directory.Delete(recursive: true);
+
     [Fact]
     public void Read_ListsOnlyImmediateChildrenAndDistinguishesDirectories()
     {
-        var directory = Directory.CreateTempSubdirectory();
-        try
-        {
-            var expected = Prepare(directory);
+        var expected = Prepare(_directory);
 
-            var listing = DirectoryReader.Read(directory.FullName, CancellationToken.None);
+        var listing = DirectoryReader.Read(_directory.FullName, CancellationToken.None);
 
-            Assert.Null(listing.Error);
-            Assert.Equivalent(expected, listing.Entries, strict: true);
-        }
-        finally
-        {
-            directory.Delete(recursive: true);
-        }
+        Assert.Null(listing.Error);
+        Assert.Equivalent(expected, listing.Entries, strict: true);
+    }
+
+    [Fact]
+    public void Read_EmptyDirectoryReturnsNoEntriesOrError()
+    {
+        var listing = DirectoryReader.Read(_directory.FullName, CancellationToken.None);
+
+        Assert.Null(listing.Error);
+        Assert.Empty(listing.Entries);
+    }
+
+    [Fact]
+    public void Read_MissingDirectoryReturnsAnErrorAndNoEntries()
+    {
+        var path = Path.Combine(_directory.FullName, "missing");
+
+        var listing = DirectoryReader.Read(path, CancellationToken.None);
+
+        Assert.Equal("Could not read directory", listing.Error);
+        Assert.Empty(listing.Entries);
+    }
+
+    [Fact]
+    public void Read_CanceledTokenStopsEnumeration()
+    {
+        _directory.CreateSubdirectory("folder");
+        var token = new CancellationToken(canceled: true);
+
+        Assert.Throws<OperationCanceledException>(() => DirectoryReader.Read(_directory.FullName, token));
     }
 
     private static DirectoryEntry[] Prepare(DirectoryInfo directory)

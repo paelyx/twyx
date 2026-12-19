@@ -6,7 +6,7 @@ branch_pattern='^([^/]+/)?([0-9]+)([-_/].+)?$'
 issue=${BASH_REMATCH[2]}
 
 IFS= read -r subject < "$1" || [[ -n $subject ]] || exit 0
-prefix_pattern='^\[[0-9]+\]'
-[[ $subject =~ $prefix_pattern || $subject =~ ^[[:space:]]*(#|$) ]] && exit 0
+skip_pattern='^(\[[0-9]+\]|(fixup|squash|amend)! )'
+[[ $subject =~ $skip_pattern || $subject =~ ^[[:space:]]*(#|$) ]] && exit 0
 
 sed -i "1s/^/[$issue] /" "$1"

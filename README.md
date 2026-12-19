@@ -16,3 +16,8 @@ Run all tests with `dotnet test Paelyx.Twyx.slnx -c Release`. [CI](.github/workf
 | Integration | `dotnet test tests/Paelyx.Twyx.IntegrationTests -c Release` |
 
 After both suites pass, the GitHub Actions run summary shows combined coverage. Download the `test-coverage` artifact for the Cobertura XML report.
+
+## Optional Git hook
+
+Run `git config --local core.hooksPath .githooks` to enable the commit message hook in this clone.
+On a branch such as `infra/1-ci-init`, it prefixes the subject with `[1]` and leaves existing issue prefixes and Git autosquash markers intact.
