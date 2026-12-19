@@ -1,0 +1,57 @@
+name: Automation
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, edited]
+
+permissions:
+  issues: read
+  pull-requests: write
+
+jobs:
+  link:
+    name: Link issue
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      (github.event.action != 'edited' || github.event.changes.base != null)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const pr = context.payload.pull_request
+            // Match the branch convention used by .githooks/commit-msg.
+            const match = pr.head.ref.match(/^(?:[^/]+\/)?([1-9]\d*)(?:[-_/].+)?$/)
+            if (!match) return
+
+            const issue_number = Number(match[1])
+            if (!Number.isSafeInteger(issue_number)) return
+            const issue = await github.rest.issues.get({ ...context.repo, issue_number })
+              .catch(error => {
+                if (error.status !== 404) throw error
+              })
+            if (!issue || issue.data.pull_request || issue.data.state !== 'open') return
+
+            // Read the latest description and respect existing closing links.
+            const { node } = await github.graphql(`
+              query ($id: ID!) {
+                node(id: $id) {
+                  ... on PullRequest {
+                    state baseRefName body
+                    closingIssuesReferences(first: 1) { totalCount }
+                  }
+                }
+              }`, { id: pr.node_id })
+            if (node.state !== 'OPEN' || node.baseRefName !== 'main' ||
+                node.closingIssuesReferences.totalCount > 0) return
+
+            const link = `Closes #${issue_number}`
+            if (node.body.split(/\r?\n/).includes(link)) return
+            await github.rest.pulls.update({
+              ...context.repo,
+              pull_number: pr.number,
+              body: node.body ? `${node.body}\n\n${link}` : link
+            })
