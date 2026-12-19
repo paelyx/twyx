@@ -1,7 +1,5 @@
 # Paelyx.Twyx
 
-Before each task, read `F:/.ai/AGENTS.md` in full and follow its instructions. Report if unavailable. Keep shared rules there.
-
 Twyx is a dual-pane terminal file manager inspired by Total Commander and Yazi. It targets Windows with PowerShell 7 in WezTerm, without WSL.
 
 Work in small increments. When the local, Git-ignored `.ai/` directory is available, read `.ai/docs/README.md` and the relevant plan in `.ai/mvp/tasks/`.

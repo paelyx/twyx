@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build Paelyx.Twyx.slnx -c Release -p:RunAnalyzers=false
+      - run: dotnet publish tests/Paelyx.Twyx.Host.Tests -c Release --no-build -o test-binaries/Unit
+      - run: dotnet publish tests/Paelyx.Twyx.IntegrationTests -c Release --no-build -o test-binaries/Integration
+      - uses: actions/upload-artifact@v7
+        with:
+          name: test-binaries
+          path: test-binaries/
+          if-no-files-found: error
+          retention-days: 1
+
+  analysis:
+    name: Static analysis
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build Paelyx.Twyx.slnx -c Release -p:EnableNETAnalyzers=true -warnaserror
+
+  tests:
+    name: Tests (${{ matrix.suite }})
+    needs: analysis
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: Unit
+            project: Paelyx.Twyx.Host.Tests
+          - suite: Integration
+            project: Paelyx.Twyx.IntegrationTests
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/download-artifact@v8
+        with:
+          name: test-binaries
+          path: test-binaries
+      - run: >-
+          dotnet test test-binaries/${{ matrix.suite }}/${{ matrix.project }}.dll
+          --collect "XPlat Code Coverage"
+          --results-directory TestResults
+          -- RunConfiguration.TreatNoTestsAsError=true
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-${{ matrix.suite }}
+          path: TestResults/**/coverage.cobertura.xml
+          if-no-files-found: error
+
+  coverage:
+    name: Total coverage
+    needs: tests
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-*
+          path: TestResults
+      - run: dotnet tool install dotnet-reportgenerator-globaltool --version 5.6.3 --tool-path tools
+      - run: >-
+          ./tools/reportgenerator
+          "-reports:TestResults/**/coverage.cobertura.xml"
+          "-targetdir:coverage"
+          "-reporttypes:MarkdownSummaryGithub;Cobertura"
+      - run: Get-Content coverage/SummaryGithub.md >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: test-coverage
+          path: coverage/Cobertura.xml
+          if-no-files-found: error

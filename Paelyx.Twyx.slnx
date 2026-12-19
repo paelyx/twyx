@@ -2,5 +2,8 @@
   <Folder Name="/src/">
     <Project Path="src/Paelyx.Twyx.Host/Paelyx.Twyx.Host.csproj" />
   </Folder>
-  <Folder Name="/tests/" />
+  <Folder Name="/tests/">
+    <Project Path="tests/Paelyx.Twyx.Host.Tests/Paelyx.Twyx.Host.Tests.csproj" />
+    <Project Path="tests/Paelyx.Twyx.IntegrationTests/Paelyx.Twyx.IntegrationTests.csproj" />
+  </Folder>
 </Solution>
