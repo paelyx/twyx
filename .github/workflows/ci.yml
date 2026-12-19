@@ -46,7 +46,7 @@ jobs:
       - run: dotnet build Paelyx.Twyx.slnx -c Release -p:EnableNETAnalyzers=true -warnaserror
 
   tests:
-    name: ${{ matrix.suite }} tests
+    name: Tests (${{ matrix.suite }})
     needs: analysis
     runs-on: windows-latest
     timeout-minutes: 10
@@ -79,7 +79,7 @@ jobs:
           if-no-files-found: error
 
   coverage:
-    name: Test coverage
+    name: Total coverage
     needs: tests
     runs-on: windows-latest
     timeout-minutes: 10
