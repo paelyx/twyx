@@ -17,6 +17,12 @@ Run all tests with `dotnet test Paelyx.Twyx.slnx -c Release`. [CI](.github/workf
 
 After both suites pass, the GitHub Actions run summary shows combined coverage. Download the `test-coverage` artifact for the Cobertura XML report.
 
+## Linking pull requests to issues
+
+For issue #42, use a branch such as `feature/42-navigation` or `fix/42-input`.
+When you open, reopen, or retarget a pull request to `main` from this repository, GitHub Actions appends `Closes #42` to the description if the issue is open and the PR has no closing links.
+GitHub closes the issue when the PR merges. For partial work, remove the closing line before merging.
+
 ## Optional Git hook
 
 Run `git config --local core.hooksPath .githooks` to enable the commit message hook in this clone.
