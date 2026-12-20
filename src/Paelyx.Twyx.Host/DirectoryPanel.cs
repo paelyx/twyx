@@ -6,15 +6,16 @@ namespace Paelyx.Twyx.Host;
 
 internal static class DirectoryPanel
 {
-    public static void Draw(View view, int x, int width, string path, DirectoryListing? listing)
+    public static void Draw(View view, int x, int width, DirectoryPane pane, bool active)
     {
         if (width < 2)
             return;
 
         if (width >= 5)
         {
+            var path = pane.OpenError ?? pane.LoadingPath ?? pane.Path;
             view.SetAttributeForRole(VisualRole.HotNormal);
-            view.AddStr(x + 1, 0, $" {Clip(path, width - 4, keepEnd: true)} ");
+            view.AddStr(x + 1, 0, $" {Clip(path, width - 4, keepEnd: pane.OpenError is null)} ");
         }
 
         var rows = view.Viewport.Height - 2;
@@ -22,6 +23,8 @@ internal static class DirectoryPanel
             return;
 
         view.SetAttributeForRole(VisualRole.Normal);
+
+        var listing = pane.LoadingPath is null ? pane.Listing : null;
         if (listing is null || listing.Entries.IsEmpty)
         {
             var message = listing is null ? "Loading…" : listing.Error ?? "Directory is empty";
@@ -29,12 +32,22 @@ internal static class DirectoryPanel
             return;
         }
 
-        var count = Math.Min(rows, listing.Entries.Length);
+        var count = Math.Min(rows, listing.Entries.Length - pane.Top);
         for (var i = 0; i < count; i++)
         {
-            var entry = listing.Entries[i];
+            var index = pane.Top + i;
+            var entry = listing.Entries[index];
             var suffix = entry.IsDirectory ? "\\" : "";
-            view.AddStr(x + 1, i + 1, Clip(entry.Name, width - 1 - suffix.Length) + suffix);
+            var name = Clip(entry.Name, width - 1 - suffix.Length) + suffix;
+
+            if (active && index == pane.Cursor)
+            {
+                view.SetAttributeForRole(VisualRole.Active);
+                view.AddStr(x, i + 1, " " + name + new string(' ', width - 1 - name.GetColumns()));
+                view.SetAttributeForRole(VisualRole.Normal);
+            }
+            else
+                view.AddStr(x + 1, i + 1, name);
         }
     }
 
@@ -42,6 +55,7 @@ internal static class DirectoryPanel
     {
         if (width <= 0)
             return "";
+
         if (text.GetColumns() <= width)
             return text;
 

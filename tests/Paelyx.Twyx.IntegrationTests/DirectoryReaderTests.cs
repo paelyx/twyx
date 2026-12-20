@@ -40,10 +40,13 @@ public sealed class DirectoryReaderTests : IDisposable
         Assert.Empty(listing.Entries);
     }
 
-    [Fact]
-    public void Read_CanceledTokenStopsEnumeration()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Read_CanceledTokenStopsEnumeration(bool empty)
     {
-        _directory.CreateSubdirectory("folder");
+        if (!empty)
+            _directory.CreateSubdirectory("folder");
         var token = new CancellationToken(canceled: true);
 
         Assert.Throws<OperationCanceledException>(() => DirectoryReader.Read(_directory.FullName, token));

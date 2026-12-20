@@ -6,30 +6,27 @@ namespace Paelyx.Twyx.Host;
 
 internal sealed class MainWindow : Runnable
 {
-    private readonly string _path;
-    private DirectoryListing? _listing;
+    private readonly DirectoryNavigation _navigation;
 
-    public MainWindow(string path)
+    public int Rows => Math.Max(0, Viewport.Height - 2);
+
+    public MainWindow(DirectoryNavigation navigation)
     {
-        _path = path;
+        _navigation = navigation;
         Title = "Twyx";
         CanFocus = false;
         Arrangement = ViewArrangement.Fixed;
         SetScheme(new Scheme
         {
             Normal = new("#e5e1ff", "#10131a"),
-            HotNormal = new("#a9a0ff", "#10131a")
+            HotNormal = new("#a9a0ff", "#10131a"),
+            Active = new("#10131a", "#f4e3a1")
         });
-    }
-
-    public void ShowDirectory(DirectoryListing listing)
-    {
-        _listing = listing;
-        SetNeedsDraw();
     }
 
     protected override bool OnDrawingContent(DrawContext? context)
     {
+        _navigation.Resize(Rows);
         var width = Viewport.Width;
         var height = Viewport.Height;
         if (width < 3 || height < 2)
@@ -40,8 +37,8 @@ internal sealed class MainWindow : Runnable
         var right = available - left;
 
         DrawFrame(left, right, height);
-        DirectoryPanel.Draw(this, 1, left, _path, _listing);
-        DirectoryPanel.Draw(this, left + 2, right, _path, _listing);
+        DirectoryPanel.Draw(this, 1, left, _navigation.Left, _navigation.Active == _navigation.Left);
+        DirectoryPanel.Draw(this, left + 2, right, _navigation.Right, _navigation.Active == _navigation.Right);
         return true;
     }
 

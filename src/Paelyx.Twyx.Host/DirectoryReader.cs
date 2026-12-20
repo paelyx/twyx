@@ -6,6 +6,7 @@ internal static class DirectoryReader
 {
     public static DirectoryListing Read(string path, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         try
         {
             var entries = ImmutableArray.CreateBuilder<DirectoryEntry>();

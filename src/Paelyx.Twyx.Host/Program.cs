@@ -2,51 +2,41 @@ using Paelyx.Twyx.Host;
 using Terminal.Gui.App;
 using Terminal.Gui.ViewBase;
 
-var path = Directory.GetCurrentDirectory();
+var navigation = new DirectoryNavigation(Directory.GetCurrentDirectory());
 using var app = Application.Create();
 
 app.AnsiStartupGate = new();
 app.Init();
-using var window = new MainWindow(path);
-using var cancellation = new CancellationTokenSource();
-var token = cancellation.Token;
-var lifetime = new Lock();
+if (app.Driver is { SupportsTrueColor: true } driver)
+    driver.Force16Colors = false;
+
+using var window = new MainWindow(navigation);
+using var loader = new DirectoryLoader(action => app.Invoke(action), () => window.SetNeedsDraw());
 
 app.Keyboard.KeyBindings.Clear();
 app.Keyboard.KeyDown += (_, key) =>
 {
-    if (KeyboardInput.IsQuit(key))
+    if (KeyboardInput.GetCommand(key) is not { } command)
+        return;
+
+    key.Handled = true;
+    if (command == NavigationCommand.Quit)
     {
-        key.Handled = true;
         app.RequestStop();
+        return;
     }
+
+    if (navigation.Execute(command, window.Rows) is { } request)
+        _ = loader.LoadAsync(request);
+
+    window.SetNeedsDraw();
 };
 
 window.DrawComplete += OnFirstDraw;
-try
-{
-    app.Run(window);
-}
-finally
-{
-    lock (lifetime)
-        cancellation.Cancel();
-}
+app.Run(window);
 
 void OnFirstDraw(object? sender, DrawEventArgs args)
 {
     window.DrawComplete -= OnFirstDraw;
-    _ = Task.Run(LoadDirectory, token);
-}
-
-void LoadDirectory()
-{
-    var listing = DirectoryReader.Read(path, token);
-
-    // Keep the application alive while queuing the result, never during I/O.
-    lock (lifetime)
-    {
-        if (!token.IsCancellationRequested)
-            app.Invoke(() => window.ShowDirectory(listing));
-    }
+    _ = loader.LoadAsync(navigation.InitialRead());
 }

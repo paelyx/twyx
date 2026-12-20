@@ -15,10 +15,30 @@ public class KeyboardInputTests
     [InlineData(KeyCode.Q | KeyCode.ShiftMask, KeyCode.Q, false)]
     [InlineData(KeyCode.Q | KeyCode.CtrlMask, KeyCode.Q, false)]
     [InlineData(KeyCode.Q | KeyCode.AltMask, KeyCode.Q, false)]
-    public void IsQuit_RequiresUnmodifiedPhysicalQ(KeyCode code, KeyCode baseLayoutCode, bool expected)
+    public void GetCommand_RequiresUnmodifiedPhysicalQ(KeyCode code, KeyCode baseLayoutCode, bool expected)
     {
         var key = new Key(code) { BaseLayoutKeyCode = baseLayoutCode };
 
-        Assert.Equal(expected, KeyboardInput.IsQuit(key));
+        Assert.Equal(expected, KeyboardInput.GetCommand(key) == NavigationCommand.Quit);
+    }
+
+    [Theory]
+    [InlineData(KeyCode.CursorUp, NavigationCommand.Up)]
+    [InlineData(KeyCode.CursorDown, NavigationCommand.Down)]
+    [InlineData(KeyCode.Home, NavigationCommand.Home)]
+    [InlineData(KeyCode.End, NavigationCommand.End)]
+    [InlineData(KeyCode.PageUp, NavigationCommand.PageUp)]
+    [InlineData(KeyCode.PageDown, NavigationCommand.PageDown)]
+    [InlineData(KeyCode.Tab, NavigationCommand.SwitchPane)]
+    [InlineData(KeyCode.Enter, NavigationCommand.Open)]
+    [InlineData(KeyCode.CursorRight, NavigationCommand.Open)]
+    [InlineData(KeyCode.Backspace, NavigationCommand.Parent)]
+    [InlineData(KeyCode.CursorLeft, null)]
+    public void GetCommand_MapsOnlyUnmodifiedNavigationKeys(KeyCode code, object? expected)
+    {
+        Assert.Equal(expected, KeyboardInput.GetCommand(new Key(code)));
+        Assert.Null(KeyboardInput.GetCommand(new Key(code | KeyCode.ShiftMask)));
+        Assert.Null(KeyboardInput.GetCommand(new Key(code | KeyCode.CtrlMask)));
+        Assert.Null(KeyboardInput.GetCommand(new Key(code | KeyCode.AltMask)));
     }
 }
