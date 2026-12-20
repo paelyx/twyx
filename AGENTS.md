@@ -6,13 +6,18 @@ Work in small increments. When the local, Git-ignored `.ai/` directory is availa
 
 ## Architecture
 
-Use lightweight hexagonal architecture within `Paelyx.Twyx.Host`. Discuss any project split first.
+Use lightweight hexagonal architecture across four production projects. Discuss further project splits first.
+
+- `Paelyx.Twyx.Application` owns pane state, commands, use cases, and file operation rules. Define ports next to the use cases that need them. Keep this project independent of the other Twyx projects, Terminal.Gui, disk I/O, and Win32.
+- `Paelyx.Twyx.FileSystem` implements file system ports using System.IO and Windows APIs. Return application models and typed errors.
+- `Paelyx.Twyx.Terminal` owns the Terminal.Gui lifecycle, keyboard mapping, rendering, and English UI messages. Send commands to the application and display its state.
+- `Paelyx.Twyx.Host` is the executable and composition root. Keep startup and adapter wiring in `Program.cs`.
+
+Each adapter references only `Application` among Twyx projects. Only `Host` references both adapters. Keep shared production build settings in `src/Directory.Build.props`.
 
 Give each top-level type its own file named after the type. Reserve nested types for private implementation details.
 
-- The core owns pane state, commands, and file operation rules.
-- Ports define the operations the core needs.
-- Adapters handle terminal I/O, file system access, and Win32 calls.
+Run `dotnet test Paelyx.Twyx.slnx -c Release`. Use `Paelyx.Twyx.Host.Tests` for unit tests of application and terminal behavior and `Paelyx.Twyx.IntegrationTests` for file system scenarios with temporary directories.
 
 ## Terminal behavior
 

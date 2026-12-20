@@ -1,10 +1,11 @@
+using Paelyx.Twyx.Application.Navigation;
 using Terminal.Gui.Drawing;
 using Terminal.Gui.Text;
 using Terminal.Gui.ViewBase;
 
-namespace Paelyx.Twyx.Host;
+namespace Paelyx.Twyx.Terminal;
 
-internal static class DirectoryPanel
+internal static class DirectoryPaneRenderer
 {
     public static void Draw(View view, int x, int width, DirectoryPane pane, bool active)
     {
@@ -13,9 +14,9 @@ internal static class DirectoryPanel
 
         if (width >= 5)
         {
-            var path = pane.OpenError ?? pane.LoadingPath ?? pane.Path;
+            var title = pane.OpenError is { } error ? ErrorMessage(error) : pane.LoadingPath ?? pane.Path;
             view.SetAttributeForRole(VisualRole.HotNormal);
-            view.AddStr(x + 1, 0, $" {Clip(path, width - 4, keepEnd: pane.OpenError is null)} ");
+            view.AddStr(x + 1, 0, $" {Clip(title, width - 4, keepEnd: pane.OpenError is null)} ");
         }
 
         var rows = view.Viewport.Height - 2;
@@ -25,18 +26,23 @@ internal static class DirectoryPanel
         view.SetAttributeForRole(VisualRole.Normal);
 
         var listing = pane.LoadingPath is null ? pane.Listing : null;
-        if (listing is null || listing.Entries.IsEmpty)
+        if (listing is null || pane.EntryCount == 0)
         {
-            var message = listing is null ? "Loading…" : listing.Error ?? "Directory is empty";
+            var message = listing switch
+            {
+                null => "Loading…",
+                { Error: { } error } => ErrorMessage(error),
+                _ => "Directory is empty"
+            };
             view.AddStr(x + 1, 1, Clip(message, width - 1));
             return;
         }
 
-        var count = Math.Min(rows, listing.Entries.Length - pane.Top);
+        var count = Math.Min(rows, pane.EntryCount - pane.Top);
         for (var i = 0; i < count; i++)
         {
             var index = pane.Top + i;
-            var entry = listing.Entries[index];
+            var entry = pane.EntryAt(index).Entry;
             var suffix = entry.IsDirectory ? "\\" : "";
             var name = Clip(entry.Name, width - 1 - suffix.Length) + suffix;
 
@@ -50,6 +56,9 @@ internal static class DirectoryPanel
                 view.AddStr(x + 1, i + 1, name);
         }
     }
+
+    private static string ErrorMessage(DirectoryReadError error) =>
+        error == DirectoryReadError.AccessDenied ? "Access denied" : "Could not read directory";
 
     private static string Clip(string text, int width, bool keepEnd = false)
     {

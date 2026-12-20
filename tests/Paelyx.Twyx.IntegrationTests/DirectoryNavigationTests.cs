@@ -1,6 +1,7 @@
-using Paelyx.Twyx.Host;
+using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.FileSystem;
 using Xunit;
-using static Paelyx.Twyx.Host.NavigationCommand;
+using static Paelyx.Twyx.Application.Navigation.NavigationCommand;
 
 namespace Paelyx.Twyx.IntegrationTests;
 
@@ -18,8 +19,8 @@ public sealed class DirectoryNavigationTests : IDisposable
         var empty = folder.CreateSubdirectory("empty");
         File.WriteAllText(Path.Combine(folder.FullName, "file.txt"), "");
         var navigation = new DirectoryNavigation(_root.FullName);
-        using var loader = new DirectoryLoader(action => action(), () => { });
-        await loader.LoadAsync(navigation.InitialRead());
+        using var loader = new DirectoryLoader(DirectoryReader.Read, action => action(), () => { });
+        await loader.LoadAsync(navigation.InitialRead);
 
         await loader.LoadAsync(navigation.Execute(Open, 10)!);
         var pane = navigation.Left;
@@ -31,11 +32,13 @@ public sealed class DirectoryNavigationTests : IDisposable
 
         var directoryFirst = listing.Entries[0].IsDirectory;
         navigation.Execute(directoryFirst ? End : Home, 10);
+        Assert.Equal(Path.Combine(folder.FullName, "file.txt"), pane.SelectedEntry!.Value.FullPath);
         Assert.Null(navigation.Execute(Open, 10));
         Assert.Same(listing, pane.Listing);
         Assert.Null(pane.LoadingPath);
 
         navigation.Execute(directoryFirst ? Home : End, 10);
+        Assert.Equal(empty.FullName, pane.SelectedEntry!.Value.FullPath);
         await loader.LoadAsync(navigation.Execute(Open, 10)!);
         Assert.Equal(empty.FullName, pane.Path);
         Assert.Empty(pane.Listing!.Entries);
@@ -50,8 +53,8 @@ public sealed class DirectoryNavigationTests : IDisposable
         var child = parent.CreateSubdirectory("empty");
         parent.CreateSubdirectory("sibling");
         var navigation = new DirectoryNavigation(child.FullName);
-        using var loader = new DirectoryLoader(action => action(), () => { });
-        await loader.LoadAsync(navigation.InitialRead());
+        using var loader = new DirectoryLoader(DirectoryReader.Read, action => action(), () => { });
+        await loader.LoadAsync(navigation.InitialRead);
 
         await loader.LoadAsync(navigation.Execute(Parent, 1)!);
         var pane = navigation.Left;
@@ -71,15 +74,15 @@ public sealed class DirectoryNavigationTests : IDisposable
         _root.CreateSubdirectory("first");
         _root.CreateSubdirectory("second");
         var navigation = new DirectoryNavigation(_root.FullName);
-        using var loader = new DirectoryLoader(action => action(), () => { });
-        await loader.LoadAsync(navigation.InitialRead());
+        using var loader = new DirectoryLoader(DirectoryReader.Read, action => action(), () => { });
+        await loader.LoadAsync(navigation.InitialRead);
         var pane = navigation.Left;
         var listing = pane.Listing!;
         var remaining = Path.Combine(_root.FullName, listing.Entries[1].Name);
         Directory.Delete(Path.Combine(_root.FullName, listing.Entries[0].Name));
 
         await loader.LoadAsync(navigation.Execute(Open, 1)!);
-        Assert.Equal("Could not read directory", pane.OpenError);
+        Assert.Equal(DirectoryReadError.ReadFailed, pane.OpenError);
         Assert.Equal(_root.FullName, pane.Path);
         Assert.Same(listing, pane.Listing);
         Assert.Equal(0, pane.Cursor);
@@ -97,8 +100,8 @@ public sealed class DirectoryNavigationTests : IDisposable
         var navigation = new DirectoryNavigation(_root.FullName);
         var pending = new Queue<Action>();
         var redraws = 0;
-        using (var loader = new DirectoryLoader(pending.Enqueue, () => redraws++))
-            await loader.LoadAsync(navigation.InitialRead());
+        using (var loader = new DirectoryLoader(DirectoryReader.Read, pending.Enqueue, () => redraws++))
+            await loader.LoadAsync(navigation.InitialRead);
 
         Assert.Single(pending).Invoke();
 

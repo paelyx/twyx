@@ -1,4 +1,5 @@
-using Paelyx.Twyx.Host;
+using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.FileSystem;
 using Xunit;
 
 namespace Paelyx.Twyx.IntegrationTests;
@@ -36,7 +37,7 @@ public sealed class DirectoryReaderTests : IDisposable
 
         var listing = DirectoryReader.Read(path, CancellationToken.None);
 
-        Assert.Equal("Could not read directory", listing.Error);
+        Assert.Equal(DirectoryReadError.ReadFailed, listing.Error);
         Assert.Empty(listing.Entries);
     }
 

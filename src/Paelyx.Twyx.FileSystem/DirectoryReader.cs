@@ -1,8 +1,9 @@
 using System.Collections.Immutable;
+using Paelyx.Twyx.Application.Navigation;
 
-namespace Paelyx.Twyx.Host;
+namespace Paelyx.Twyx.FileSystem;
 
-internal static class DirectoryReader
+public static class DirectoryReader
 {
     public static DirectoryListing Read(string path, CancellationToken token)
     {
@@ -20,11 +21,11 @@ internal static class DirectoryReader
         }
         catch (UnauthorizedAccessException)
         {
-            return new DirectoryListing([], "Access denied");
+            return new DirectoryListing([], DirectoryReadError.AccessDenied);
         }
         catch (IOException)
         {
-            return new DirectoryListing([], "Could not read directory");
+            return new DirectoryListing([], DirectoryReadError.ReadFailed);
         }
     }
 }

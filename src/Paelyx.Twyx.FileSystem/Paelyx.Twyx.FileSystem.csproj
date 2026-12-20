@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../Paelyx.Twyx.Application/Paelyx.Twyx.Application.csproj" />
+  </ItemGroup>
+
+</Project>

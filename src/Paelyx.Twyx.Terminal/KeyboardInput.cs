@@ -1,20 +1,25 @@
+using Paelyx.Twyx.Application.Navigation;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
 
-namespace Paelyx.Twyx.Host;
+namespace Paelyx.Twyx.Terminal;
 
 internal static class KeyboardInput
 {
-    public static NavigationCommand? GetCommand(Key key)
+    public static bool IsQuit(Key key)
+    {
+        if (key.IsShift || key.IsCtrl || key.IsAlt)
+            return false;
+
+        return key.BaseLayoutKeyCode == KeyCode.Null
+            ? key.KeyCode == KeyCode.Q
+            : key.BaseLayoutKeyCode is (KeyCode)'q' or KeyCode.Q;
+    }
+
+    public static NavigationCommand? GetNavigationCommand(Key key)
     {
         if (key.IsShift || key.IsCtrl || key.IsAlt)
             return null;
-
-        var quit = key.BaseLayoutKeyCode == KeyCode.Null
-            ? key.KeyCode == KeyCode.Q
-            : key.BaseLayoutKeyCode is (KeyCode)'q' or KeyCode.Q;
-        if (quit)
-            return NavigationCommand.Quit;
 
         return key.KeyCode switch
         {

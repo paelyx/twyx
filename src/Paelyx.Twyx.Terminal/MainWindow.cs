@@ -1,8 +1,9 @@
+using Paelyx.Twyx.Application.Navigation;
 using Terminal.Gui.Drawing;
 using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;
 
-namespace Paelyx.Twyx.Host;
+namespace Paelyx.Twyx.Terminal;
 
 internal sealed class MainWindow : Runnable
 {
@@ -37,8 +38,8 @@ internal sealed class MainWindow : Runnable
         var right = available - left;
 
         DrawFrame(left, right, height);
-        DirectoryPanel.Draw(this, 1, left, _navigation.Left, _navigation.Active == _navigation.Left);
-        DirectoryPanel.Draw(this, left + 2, right, _navigation.Right, _navigation.Active == _navigation.Right);
+        DirectoryPaneRenderer.Draw(this, 1, left, _navigation.Left, _navigation.Active == _navigation.Left);
+        DirectoryPaneRenderer.Draw(this, left + 2, right, _navigation.Right, _navigation.Active == _navigation.Right);
         return true;
     }
 

@@ -1,16 +1,19 @@
-namespace Paelyx.Twyx.Host;
+namespace Paelyx.Twyx.Application.Navigation;
 
-internal sealed class DirectoryLoader(Action<Action> invoke, Action redraw) : IDisposable
+public sealed class DirectoryLoader(
+    ReadDirectory read,
+    Action<Action> invoke,
+    Action onChanged) : IDisposable
 {
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Lock _lifetime = new();
 
-    public Task LoadAsync(DirectoryRead request)
+    public Task LoadAsync(DirectoryReadRequest request)
     {
         var token = _cancellation.Token;
         return Task.Run(() =>
         {
-            var listing = DirectoryReader.Read(request.Path, token);
+            var listing = read(request.Path, token);
 
             // Only queue callbacks while the application is alive. Never lock during I/O.
             lock (_lifetime)
@@ -24,7 +27,7 @@ internal sealed class DirectoryLoader(Action<Action> invoke, Action redraw) : ID
                         return;
 
                     request.Complete(listing);
-                    redraw();
+                    onChanged();
                 });
             }
         }, token);

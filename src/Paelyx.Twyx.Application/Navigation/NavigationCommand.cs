@@ -1,6 +1,6 @@
-namespace Paelyx.Twyx.Host;
+namespace Paelyx.Twyx.Application.Navigation;
 
-internal enum NavigationCommand
+public enum NavigationCommand
 {
     Up,
     Down,
@@ -10,6 +10,5 @@ internal enum NavigationCommand
     PageDown,
     SwitchPane,
     Open,
-    Parent,
-    Quit
+    Parent
 }

@@ -6,6 +6,16 @@ Twyx is a dual-pane terminal file manager for Windows inspired by Total Commande
 
 File operations will run in the background, keeping both panes usable. A side status bar will show copy progress.
 
+## Architecture
+
+Run Twyx with `./run.ps1` from PowerShell 7. The executable remains in [Host](src/Paelyx.Twyx.Host/Program.cs), which connects the following projects.
+
+- [Application](src/Paelyx.Twyx.Application) owns navigation, pane state, and the contracts for external operations.
+- [FileSystem](src/Paelyx.Twyx.FileSystem) reads directories and translates file system failures into application errors.
+- [Terminal](src/Paelyx.Twyx.Terminal) maps keyboard input to commands and renders both panes with Terminal.Gui.
+
+Both adapters depend on Application. Application has no project or package dependencies.
+
 ## Tests
 
 Run all tests with `dotnet test Paelyx.Twyx.slnx -c Release`. [CI](.github/workflows/ci.yml) runs the two projects in parallel. To run either suite locally, use the corresponding command.

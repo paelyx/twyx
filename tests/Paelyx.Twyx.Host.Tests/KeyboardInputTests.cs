@@ -1,3 +1,5 @@
+using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Terminal;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
 using Xunit;
@@ -15,11 +17,12 @@ public class KeyboardInputTests
     [InlineData(KeyCode.Q | KeyCode.ShiftMask, KeyCode.Q, false)]
     [InlineData(KeyCode.Q | KeyCode.CtrlMask, KeyCode.Q, false)]
     [InlineData(KeyCode.Q | KeyCode.AltMask, KeyCode.Q, false)]
-    public void GetCommand_RequiresUnmodifiedPhysicalQ(KeyCode code, KeyCode baseLayoutCode, bool expected)
+    public void IsQuit_RequiresUnmodifiedPhysicalQ(KeyCode code, KeyCode baseLayoutCode, bool expected)
     {
         var key = new Key(code) { BaseLayoutKeyCode = baseLayoutCode };
 
-        Assert.Equal(expected, KeyboardInput.GetCommand(key) == NavigationCommand.Quit);
+        Assert.Equal(expected, KeyboardInput.IsQuit(key));
+        Assert.Null(KeyboardInput.GetNavigationCommand(key));
     }
 
     [Theory]
@@ -34,11 +37,11 @@ public class KeyboardInputTests
     [InlineData(KeyCode.CursorRight, NavigationCommand.Open)]
     [InlineData(KeyCode.Backspace, NavigationCommand.Parent)]
     [InlineData(KeyCode.CursorLeft, null)]
-    public void GetCommand_MapsOnlyUnmodifiedNavigationKeys(KeyCode code, object? expected)
+    public void GetNavigationCommand_MapsOnlyUnmodifiedNavigationKeys(KeyCode code, object? expected)
     {
-        Assert.Equal(expected, KeyboardInput.GetCommand(new Key(code)));
-        Assert.Null(KeyboardInput.GetCommand(new Key(code | KeyCode.ShiftMask)));
-        Assert.Null(KeyboardInput.GetCommand(new Key(code | KeyCode.CtrlMask)));
-        Assert.Null(KeyboardInput.GetCommand(new Key(code | KeyCode.AltMask)));
+        Assert.Equal(expected, KeyboardInput.GetNavigationCommand(new Key(code)));
+        Assert.Null(KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.ShiftMask)));
+        Assert.Null(KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask)));
+        Assert.Null(KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.AltMask)));
     }
 }

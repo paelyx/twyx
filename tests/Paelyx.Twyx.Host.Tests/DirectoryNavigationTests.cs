@@ -1,5 +1,6 @@
+using Paelyx.Twyx.Application.Navigation;
 using Xunit;
-using static Paelyx.Twyx.Host.NavigationCommand;
+using static Paelyx.Twyx.Application.Navigation.NavigationCommand;
 
 namespace Paelyx.Twyx.Host.Tests;
 
@@ -9,7 +10,7 @@ public class DirectoryNavigationTests
     public void InitialRead_SharesListingAndKeepsPaneSelectedWhileLoading()
     {
         var navigation = new DirectoryNavigation("root");
-        var request = navigation.InitialRead();
+        var request = navigation.InitialRead;
         var listing = new DirectoryListing([new("folder", true)]);
 
         Assert.Same(navigation.Left, navigation.Active);
@@ -27,11 +28,11 @@ public class DirectoryNavigationTests
 
     [Theory]
     [InlineData(null)]
-    [InlineData("Access denied")]
-    public void InitialRead_WithoutEntriesHasNoCursor(string? error)
+    [InlineData(DirectoryReadError.AccessDenied)]
+    public void InitialRead_WithoutEntriesHasNoCursor(DirectoryReadError? error)
     {
         var navigation = new DirectoryNavigation("root");
-        navigation.InitialRead().Complete(new DirectoryListing([], error));
+        navigation.InitialRead.Complete(new DirectoryListing([], error));
 
         navigation.Execute(End, 1);
         navigation.Execute(PageDown, 1);
@@ -40,7 +41,75 @@ public class DirectoryNavigationTests
         Assert.Equal(error, navigation.Active.Listing!.Error);
         Assert.Null(navigation.Active.LoadingPath);
         Assert.Null(navigation.Active.Cursor);
+        Assert.Null(navigation.Active.SelectedEntry);
         Assert.Equal(0, navigation.Active.Top);
+    }
+
+    [Fact]
+    public void SelectedEntry_ResolvesSameNameAgainstEachPanesDirectory()
+    {
+        var navigation = Prepare(new Builder().WithDirectories(2));
+        navigation.Execute(Down, 1);
+        var selected = navigation.Active.SelectedEntry!.Value;
+        var read = navigation.Execute(Open, 1)!;
+
+        Assert.Equal(Path.Combine("root", "dir1"), selected.FullPath);
+        Assert.Equal(selected.FullPath, read.Path);
+        Assert.Null(navigation.Active.SelectedEntry);
+
+        read.Complete(new DirectoryListing([new("dir0", false)]));
+        var file = navigation.Active.SelectedEntry!.Value;
+        Assert.Equal(Path.Combine("root", "dir1", "dir0"), file.FullPath);
+        Assert.False(file.Entry.IsDirectory);
+        Assert.Null(navigation.Execute(Open, 1));
+
+        navigation.Execute(SwitchPane, 1);
+        Assert.Equal(Path.Combine("root", "dir0"), navigation.Active.SelectedEntry!.Value.FullPath);
+        Assert.Equal(selected.FullPath, file.ParentPath);
+    }
+
+    [Fact]
+    public void Open_LateResultFromFailedAttemptDoesNotReplaceRetryForSamePath()
+    {
+        var navigation = Prepare(new Builder().WithDirectories(1));
+        var first = navigation.Execute(Open, 1)!;
+        first.Complete(new DirectoryListing([], DirectoryReadError.AccessDenied));
+        var retry = navigation.Execute(Open, 1)!;
+
+        first.Complete(new DirectoryListing([new("stale", false)]));
+
+        Assert.Equal(retry.Path, navigation.Active.LoadingPath);
+        Assert.Equal("root", navigation.Active.Path);
+        var listing = new DirectoryListing([new("current", false)]);
+        retry.Complete(listing);
+        Assert.Same(listing, navigation.Active.Listing);
+    }
+
+    [Fact]
+    public async Task LoadAsync_AppliesReaderResultOnlyWhenDispatchedToOriginalPane()
+    {
+        var navigation = Prepare(new Builder().WithDirectories(1));
+        var request = navigation.Execute(Open, 1)!;
+        var listing = new DirectoryListing([new("file", false)]);
+        var pending = new Queue<Action>();
+        var redraws = 0;
+        using var loader = new DirectoryLoader((path, token) =>
+        {
+            Assert.Equal(request.Path, path);
+            Assert.True(token.CanBeCanceled);
+            return listing;
+        }, pending.Enqueue, () => redraws++);
+
+        await loader.LoadAsync(request);
+        navigation.Execute(SwitchPane, 1);
+        Assert.Equal(request.Path, navigation.Left.LoadingPath);
+        Assert.Equal(0, redraws);
+
+        Assert.Single(pending).Invoke();
+        Assert.Same(listing, navigation.Left.Listing);
+        Assert.Same(navigation.Right, navigation.Active);
+        Assert.Equal("root", navigation.Right.Path);
+        Assert.Equal(1, redraws);
     }
 
     [Theory]
@@ -155,9 +224,9 @@ public class DirectoryNavigationTests
     }
 
     [Theory]
-    [InlineData("Access denied")]
-    [InlineData("Could not read directory")]
-    public void Open_FailurePreservesSelectionAndAllowsRetry(string error)
+    [InlineData(DirectoryReadError.AccessDenied)]
+    [InlineData(DirectoryReadError.ReadFailed)]
+    public void Open_FailurePreservesSelectionAndAllowsRetry(DirectoryReadError error)
     {
         var navigation = Prepare(new Builder().WithDirectories(3));
         var pane = navigation.Left;
@@ -188,7 +257,7 @@ public class DirectoryNavigationTests
     public void Parent_AtRootDoesNotStartRead(string root)
     {
         var navigation = new DirectoryNavigation(root);
-        navigation.InitialRead().Complete(new DirectoryListing([new("folder", true)]));
+        navigation.InitialRead.Complete(new DirectoryListing([new("folder", true)]));
 
         Assert.Null(navigation.Execute(Parent, 1));
         Assert.Null(navigation.Active.LoadingPath);
@@ -201,7 +270,7 @@ public class DirectoryNavigationTests
     {
         var navigation = new DirectoryNavigation(@"C:\Work\Child\");
         Assert.Null(navigation.Execute(Parent, 1));
-        navigation.InitialRead().Complete(new DirectoryListing([], "Access denied"));
+        navigation.InitialRead.Complete(new DirectoryListing([], DirectoryReadError.AccessDenied));
 
         var request = navigation.Execute(Parent, 1)!;
         Assert.Equal(@"C:\Work", request.Path);
@@ -220,11 +289,11 @@ public class DirectoryNavigationTests
     {
         var navigation = new DirectoryNavigation(@"C:\Child");
         var listing = new DirectoryListing([new("first", false), new("second", false)]);
-        navigation.InitialRead().Complete(listing);
+        navigation.InitialRead.Complete(listing);
         navigation.Execute(End, 1);
 
-        navigation.Execute(Parent, 1)!.Complete(new DirectoryListing([], "Access denied"));
-        Assert.Equal("Access denied", navigation.Active.OpenError);
+        navigation.Execute(Parent, 1)!.Complete(new DirectoryListing([], DirectoryReadError.AccessDenied));
+        Assert.Equal(DirectoryReadError.AccessDenied, navigation.Active.OpenError);
         Assert.Equal(@"C:\Child", navigation.Active.Path);
         Assert.Same(listing, navigation.Active.Listing);
         Assert.Equal((1, 1), Position(navigation.Active));
@@ -240,7 +309,7 @@ public class DirectoryNavigationTests
     private static DirectoryNavigation Prepare(Builder data)
     {
         var navigation = new DirectoryNavigation("root");
-        navigation.InitialRead().Complete(new DirectoryListing([.. data.Entries]));
+        navigation.InitialRead.Complete(new DirectoryListing([.. data.Entries]));
         return navigation;
     }
 
