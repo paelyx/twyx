@@ -16,10 +16,12 @@ public static class TerminalApp
             driver.Force16Colors = false;
 
         using var window = new MainWindow(navigation);
-        using var loader = new DirectoryLoader(read, action => app.Invoke(action), () => window.SetNeedsDraw());
+        // Safe: loader disposes before window/app, and callbacks only run while app.Run is active.
+        // ReSharper disable AccessToDisposedClosure
+        using var loader = new DirectoryLoader(read, app.Invoke, window.SetNeedsDraw);
 
         app.Keyboard.KeyBindings.Clear();
-        app.Keyboard.KeyDown += (_, key) =>
+        app.Keyboard.KeyDown += (o, key) =>
         {
             if (KeyboardInput.IsQuit(key))
             {
@@ -40,11 +42,14 @@ public static class TerminalApp
 
         window.DrawComplete += OnFirstDraw;
         app.Run(window);
+        
+        return;
 
         void OnFirstDraw(object? sender, DrawEventArgs args)
         {
             window.DrawComplete -= OnFirstDraw;
             _ = loader.LoadAsync(navigation.InitialRead);
         }
+        // ReSharper restore AccessToDisposedClosure
     }
 }
