@@ -14,9 +14,8 @@ internal static class DirectoryPaneRenderer
 
         if (width >= 5)
         {
-            var title = pane.OpenError is { } error ? ErrorMessage(error) : pane.LoadingPath ?? pane.Path;
             view.SetAttributeForRole(VisualRole.HotNormal);
-            view.AddStr(x + 1, 0, $" {Clip(title, width - 4, keepEnd: pane.OpenError is null)} ");
+            view.AddStr(x + 1, 0, $" {Title(pane, width - 4)} ");
         }
 
         var rows = view.Viewport.Height - 2;
@@ -25,15 +24,8 @@ internal static class DirectoryPaneRenderer
 
         view.SetAttributeForRole(VisualRole.Normal);
 
-        var listing = pane.LoadingPath is null ? pane.Listing : null;
-        if (listing is null || pane.EntryCount == 0)
+        if (Status(pane) is { } message)
         {
-            var message = listing switch
-            {
-                null => "Loading…",
-                { Error: { } error } => ErrorMessage(error),
-                _ => "Directory is empty"
-            };
             view.AddStr(x + 1, 1, Clip(message, width - 1));
             return;
         }
@@ -43,18 +35,35 @@ internal static class DirectoryPaneRenderer
         {
             var index = pane.Top + i;
             var entry = pane.EntryAt(index).Entry;
-            var suffix = entry.IsDirectory ? "\\" : "";
-            var name = Clip(entry.Name, width - 1 - suffix.Length) + suffix;
-
-            if (active && index == pane.Cursor)
-            {
+            var selected = active && index == pane.Cursor;
+            if (selected)
                 view.SetAttributeForRole(VisualRole.Active);
-                view.AddStr(x, i + 1, " " + name + new string(' ', width - 1 - name.GetColumns()));
+
+            view.AddStr(selected ? x : x + 1, i + 1, FormatEntry(entry, width, selected));
+
+            if (selected)
                 view.SetAttributeForRole(VisualRole.Normal);
-            }
-            else
-                view.AddStr(x + 1, i + 1, name);
         }
+    }
+
+    internal static string Title(DirectoryPane pane, int width) =>
+        pane.OpenError is { } error
+            ? Clip(ErrorMessage(error), width)
+            : Clip(pane.LoadingPath ?? pane.Path, width, keepEnd: true);
+
+    internal static string? Status(DirectoryPane pane) => pane switch
+    {
+        { LoadingPath: not null } => "Loading…",
+        { Listing.Error: { } error } => ErrorMessage(error),
+        { EntryCount: 0 } => "Directory is empty",
+        _ => null
+    };
+
+    internal static string FormatEntry(DirectoryEntry entry, int width, bool selected)
+    {
+        var suffix = entry.IsDirectory ? "\\" : "";
+        var name = Clip(entry.Name, width - 1 - suffix.Length) + suffix;
+        return selected ? " " + name + new string(' ', width - 1 - name.GetColumns()) : name;
     }
 
     private static string ErrorMessage(DirectoryReadError error) =>

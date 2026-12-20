@@ -32,7 +32,7 @@ public class DirectoryNavigationTests
     public void InitialRead_WithoutEntriesHasNoCursor(DirectoryReadError? error)
     {
         var navigation = new DirectoryNavigation("root");
-        navigation.InitialRead.Complete(new DirectoryListing([], error));
+        navigation.InitialRead.Complete(error is { } failure ? DirectoryListing.Failure(failure) : new DirectoryListing(default));
 
         navigation.Execute(End, 1);
         navigation.Execute(PageDown, 1);
@@ -73,7 +73,7 @@ public class DirectoryNavigationTests
     {
         var navigation = Prepare(new Builder().WithDirectories(1));
         var first = navigation.Execute(Open, 1)!;
-        first.Complete(new DirectoryListing([], DirectoryReadError.AccessDenied));
+        first.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
         var retry = navigation.Execute(Open, 1)!;
 
         first.Complete(new DirectoryListing([new("stale", false)]));
@@ -86,6 +86,110 @@ public class DirectoryNavigationTests
     }
 
     [Fact]
+    public async Task LoadAsync_DisposeCancelsInFlightReadAndIgnoresLaterLoads()
+    {
+        var navigation = new DirectoryNavigation("root");
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resume = new ManualResetEventSlim();
+        var pending = new Queue<Action>();
+        var reads = 0;
+        using var loader = new DirectoryLoader((_, token) =>
+        {
+            reads++;
+            started.SetResult(token);
+            resume.Wait(TimeSpan.FromSeconds(5));
+            token.ThrowIfCancellationRequested();
+            return new DirectoryListing([]);
+        }, pending.Enqueue, () => { });
+
+        var loading = loader.LoadAsync(navigation.InitialRead);
+        var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        loader.Dispose();
+        loader.Dispose();
+        resume.Set();
+        await loading;
+        await loader.LoadAsync(navigation.InitialRead);
+
+        Assert.True(token.IsCancellationRequested);
+        Assert.Equal(1, reads);
+        Assert.Empty(pending);
+        Assert.Null(navigation.Left.Listing);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LoadAsync_UnexpectedFailureReleasesPaneAndAllowsRetry(bool unrelatedCancellation)
+    {
+        var navigation = Prepare(new Builder().WithDirectories(1));
+        var request = navigation.Execute(Open, 1)!;
+        var pending = new Queue<Action>();
+        var redraws = 0;
+        using var loader = new DirectoryLoader((_, _) =>
+        {
+            if (unrelatedCancellation)
+                throw new OperationCanceledException();
+            throw new InvalidOperationException();
+        }, pending.Enqueue, () => redraws++);
+
+        await loader.LoadAsync(request);
+        Assert.Equal(request.Path, navigation.Active.LoadingPath);
+        Assert.Single(pending).Invoke();
+
+        Assert.Equal(1, redraws);
+        Assert.Null(navigation.Active.LoadingPath);
+        Assert.Equal(DirectoryReadError.ReadFailed, navigation.Active.OpenError);
+        Assert.Equal(request.Path, navigation.Execute(Open, 1)!.Path);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RedrawsOnlyWhenTheVisibleStateChanges()
+    {
+        var pending = new Queue<Action>();
+        var redraws = 0;
+        using var session = new NavigationSession("root", (path, _) => path == "root"
+            ? new DirectoryListing([new("file", false), new("folder", true)])
+            : DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+        session.Resize(1);
+        await session.StartAsync(pending.Enqueue, () => redraws++);
+        await session.ExecuteAsync(Down);
+        Assert.Equal(0, redraws);
+        pending.Dequeue()();
+        await session.ExecuteAsync(Up);
+        await session.ExecuteAsync(Open);
+        Assert.Equal(1, redraws);
+        await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(Down);
+        Assert.Equal(2, redraws);
+        await session.ExecuteAsync(Open);
+        Assert.Equal(3, redraws);
+        pending.Dequeue()();
+        Assert.Equal(4, redraws);
+        await session.ExecuteAsync(Down);
+        Assert.Null(session.Active.OpenError);
+        Assert.Equal(5, redraws);
+        await session.ExecuteAsync(SwitchPane);
+        Assert.Equal(6, redraws);
+    }
+
+    [Fact]
+    public async Task Parent_UsesLatestViewportWhenResultArrives()
+    {
+        var pending = new Queue<Action>();
+        using var session = new NavigationSession(@"C:\child", (_, _) =>
+            new DirectoryListing([new("first", false), new("child", true)]));
+        session.Resize(5);
+        await session.StartAsync(pending.Enqueue, () => { });
+        pending.Dequeue()();
+
+        await session.ExecuteAsync(Parent);
+        session.Resize(1);
+        pending.Dequeue()();
+
+        Assert.Equal((1, 1), Position(session.Active));
+    }
+
+    [Fact]
     public async Task LoadAsync_AppliesReaderResultOnlyWhenDispatchedToOriginalPane()
     {
         var navigation = Prepare(new Builder().WithDirectories(1));
@@ -93,14 +197,18 @@ public class DirectoryNavigationTests
         var listing = new DirectoryListing([new("file", false)]);
         var pending = new Queue<Action>();
         var redraws = 0;
+        string? requestedPath = null;
+        CancellationToken readToken = default;
         using var loader = new DirectoryLoader((path, token) =>
         {
-            Assert.Equal(request.Path, path);
-            Assert.True(token.CanBeCanceled);
+            requestedPath = path;
+            readToken = token;
             return listing;
         }, pending.Enqueue, () => redraws++);
 
         await loader.LoadAsync(request);
+        Assert.Equal(request.Path, requestedPath);
+        Assert.True(readToken.CanBeCanceled);
         navigation.Execute(SwitchPane, 1);
         Assert.Equal(request.Path, navigation.Left.LoadingPath);
         Assert.Equal(0, redraws);
@@ -234,7 +342,7 @@ public class DirectoryNavigationTests
         navigation.Execute(End, 1);
         var request = navigation.Execute(Open, 1)!;
 
-        request.Complete(new DirectoryListing([], error));
+        request.Complete(DirectoryListing.Failure(error));
         navigation.Execute(SwitchPane, 1);
         navigation.Execute(Down, 1);
         Assert.Equal(error, pane.OpenError);
@@ -270,7 +378,7 @@ public class DirectoryNavigationTests
     {
         var navigation = new DirectoryNavigation(@"C:\Work\Child\");
         Assert.Null(navigation.Execute(Parent, 1));
-        navigation.InitialRead.Complete(new DirectoryListing([], DirectoryReadError.AccessDenied));
+        navigation.InitialRead.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
 
         var request = navigation.Execute(Parent, 1)!;
         Assert.Equal(@"C:\Work", request.Path);
@@ -292,7 +400,7 @@ public class DirectoryNavigationTests
         navigation.InitialRead.Complete(listing);
         navigation.Execute(End, 1);
 
-        navigation.Execute(Parent, 1)!.Complete(new DirectoryListing([], DirectoryReadError.AccessDenied));
+        navigation.Execute(Parent, 1)!.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
         Assert.Equal(DirectoryReadError.AccessDenied, navigation.Active.OpenError);
         Assert.Equal(@"C:\Child", navigation.Active.Path);
         Assert.Same(listing, navigation.Active.Listing);

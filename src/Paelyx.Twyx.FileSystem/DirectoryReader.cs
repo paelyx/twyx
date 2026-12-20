@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.IO.Enumeration;
+using System.Security;
 using Paelyx.Twyx.Application.Navigation;
 
 namespace Paelyx.Twyx.FileSystem;
@@ -10,22 +12,27 @@ public static class DirectoryReader
         token.ThrowIfCancellationRequested();
         try
         {
+            var items = new FileSystemEnumerable<DirectoryEntry>(
+                path,
+                static (ref FileSystemEntry item) => new DirectoryEntry(item.FileName.ToString(), item.IsDirectory),
+                new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false });
+
             var entries = ImmutableArray.CreateBuilder<DirectoryEntry>();
-            foreach (var item in new DirectoryInfo(path).EnumerateFileSystemInfos())
+            foreach (var item in items)
             {
                 token.ThrowIfCancellationRequested();
-                entries.Add(new DirectoryEntry(item.Name, item is DirectoryInfo));
+                entries.Add(item);
             }
 
             return new DirectoryListing(entries.DrainToImmutable());
         }
-        catch (UnauthorizedAccessException)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or SecurityException)
         {
-            return new DirectoryListing([], DirectoryReadError.AccessDenied);
+            return DirectoryListing.Failure(DirectoryReadError.AccessDenied);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException)
         {
-            return new DirectoryListing([], DirectoryReadError.ReadFailed);
+            return DirectoryListing.Failure(DirectoryReadError.ReadFailed);
         }
     }
 }

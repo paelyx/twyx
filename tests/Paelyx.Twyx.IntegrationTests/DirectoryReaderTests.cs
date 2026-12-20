@@ -1,3 +1,6 @@
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.FileSystem;
 using Xunit;
@@ -19,6 +22,55 @@ public sealed class DirectoryReaderTests : IDisposable
 
         Assert.Null(listing.Error);
         Assert.Equivalent(expected, listing.Entries, strict: true);
+    }
+
+    [Fact]
+    public void Read_IncludesHiddenAndSystemEntriesInFileSystemOrder()
+    {
+        var hidden = _directory.CreateSubdirectory("hidden");
+        hidden.Attributes |= FileAttributes.Hidden;
+        var file = Path.Combine(_directory.FullName, "system.txt");
+        File.WriteAllText(file, "");
+        File.SetAttributes(file, FileAttributes.System);
+        var expected = _directory.EnumerateFileSystemInfos()
+            .Select(item => new DirectoryEntry(item.Name, item is DirectoryInfo)).ToArray();
+
+        var listing = DirectoryReader.Read(_directory.FullName, CancellationToken.None);
+
+        Assert.Equal(2, expected.Length);
+        Assert.Equal(expected, listing.Entries);
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void Read_DeniedDirectoryReturnsAccessDenied()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var restricted = _directory.GetAccessControl();
+        var deny = new FileSystemAccessRule(identity.User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
+        restricted.AddAccessRule(deny);
+        try
+        {
+            _directory.SetAccessControl(restricted);
+            var listing = DirectoryReader.Read(_directory.FullName, CancellationToken.None);
+
+            Assert.Equal(DirectoryReadError.AccessDenied, listing.Error);
+            Assert.Empty(listing.Entries);
+        }
+        finally
+        {
+            restricted.RemoveAccessRuleSpecific(deny);
+            _directory.SetAccessControl(restricted);
+        }
+    }
+
+    [Fact]
+    public void Read_InvalidPathReturnsReadFailed()
+    {
+        var listing = DirectoryReader.Read("invalid\0path", CancellationToken.None);
+
+        Assert.Equal(DirectoryReadError.ReadFailed, listing.Error);
+        Assert.Empty(listing.Entries);
     }
 
     [Fact]

@@ -7,13 +7,12 @@ namespace Paelyx.Twyx.Terminal;
 
 internal sealed class MainWindow : Runnable
 {
-    private readonly DirectoryNavigation _navigation;
+    private readonly NavigationSession _navigation;
 
-    public int Rows => Math.Max(0, Viewport.Height - 2);
-
-    public MainWindow(DirectoryNavigation navigation)
+    public MainWindow(NavigationSession navigation)
     {
         _navigation = navigation;
+        ViewportChanged += (_, _) => _navigation.Resize(Math.Max(0, Viewport.Height - 2));
         Title = "Twyx";
         CanFocus = false;
         Arrangement = ViewArrangement.Fixed;
@@ -27,7 +26,6 @@ internal sealed class MainWindow : Runnable
 
     protected override bool OnDrawingContent(DrawContext? context)
     {
-        _navigation.Resize(Rows);
         var width = Viewport.Width;
         var height = Viewport.Height;
         if (width < 3 || height < 2)

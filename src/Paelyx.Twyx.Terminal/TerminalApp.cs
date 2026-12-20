@@ -6,7 +6,7 @@ namespace Paelyx.Twyx.Terminal;
 
 public static class TerminalApp
 {
-    public static void Run(DirectoryNavigation navigation, ReadDirectory read)
+    public static void Run(NavigationSession session)
     {
         using var app = GuiApplication.Create();
 
@@ -15,10 +15,9 @@ public static class TerminalApp
         if (app.Driver is { SupportsTrueColor: true } driver)
             driver.Force16Colors = false;
 
-        using var window = new MainWindow(navigation);
-        // Safe: loader disposes before window/app, and callbacks only run while app.Run is active.
+        using var window = new MainWindow(session);
+        // The session stops posting callbacks before the window and app are disposed.
         // ReSharper disable AccessToDisposedClosure
-        using var loader = new DirectoryLoader(read, app.Invoke, window.SetNeedsDraw);
 
         app.Keyboard.KeyBindings.Clear();
         app.Keyboard.KeyDown += (o, key) =>
@@ -34,21 +33,19 @@ public static class TerminalApp
                 return;
 
             key.Handled = true;
-            if (navigation.Execute(command, window.Rows) is { } request)
-                _ = loader.LoadAsync(request);
-
-            window.SetNeedsDraw();
+            _ = session.ExecuteAsync(command);
         };
 
         window.DrawComplete += OnFirstDraw;
-        app.Run(window);
-        
+        using (session)
+            app.Run(window);
+
         return;
 
         void OnFirstDraw(object? sender, DrawEventArgs args)
         {
             window.DrawComplete -= OnFirstDraw;
-            _ = loader.LoadAsync(navigation.InitialRead);
+            _ = session.StartAsync(app.Invoke, window.SetNeedsDraw);
         }
         // ReSharper restore AccessToDisposedClosure
     }

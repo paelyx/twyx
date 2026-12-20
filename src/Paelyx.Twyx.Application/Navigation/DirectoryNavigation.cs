@@ -1,6 +1,6 @@
 namespace Paelyx.Twyx.Application.Navigation;
 
-public sealed class DirectoryNavigation
+internal sealed class DirectoryNavigation
 {
     public DirectoryPane Left { get; }
     public DirectoryPane Right { get; }
