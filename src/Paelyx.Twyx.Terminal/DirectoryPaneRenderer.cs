@@ -54,7 +54,7 @@ internal static class DirectoryPaneRenderer
     internal static string? Status(DirectoryPane pane) => pane switch
     {
         { LoadingPath: not null } => "Loading…",
-        { Listing.Error: { } error } => ErrorMessage(error),
+        { ReadError: { } error } => ErrorMessage(error),
         { EntryCount: 0 } => "Directory is empty",
         _ => null
     };

@@ -8,19 +8,21 @@ namespace Paelyx.Twyx.Terminal;
 internal sealed class MainWindow : Runnable
 {
     private readonly NavigationSession _navigation;
+    private readonly TerminalTheme _theme;
 
-    public MainWindow(NavigationSession navigation)
+    public MainWindow(NavigationSession navigation, TerminalTheme theme)
     {
         _navigation = navigation;
+        _theme = theme;
         ViewportChanged += (_, _) => _navigation.Resize(Math.Max(0, Viewport.Height - 2));
         Title = "Twyx";
         CanFocus = false;
         Arrangement = ViewArrangement.Fixed;
         SetScheme(new Scheme
         {
-            Normal = new("#e5e1ff", "#10131a"),
-            HotNormal = new("#a9a0ff", "#10131a"),
-            Active = new("#10131a", "#f4e3a1")
+            Normal = theme.Text,
+            HotNormal = theme.Title,
+            Active = theme.Cursor
         });
     }
 
@@ -43,7 +45,7 @@ internal sealed class MainWindow : Runnable
 
     private void DrawFrame(int left, int right, int height)
     {
-        SetAttributeForRole(VisualRole.HotNormal);
+        SetAttribute(_theme.Frame);
         var leftLine = new string('─', left);
         var rightLine = new string('─', right);
         AddStr(0, 0, $"┌{leftLine}┬{rightLine}┐");

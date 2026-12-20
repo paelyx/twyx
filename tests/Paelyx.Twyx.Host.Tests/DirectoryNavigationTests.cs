@@ -38,7 +38,7 @@ public class DirectoryNavigationTests
         navigation.Execute(PageDown, 1);
         Assert.Null(navigation.Execute(Open, 1));
 
-        Assert.Equal(error, navigation.Active.Listing!.Error);
+        Assert.Equal(error, navigation.Active.ReadError);
         Assert.Null(navigation.Active.LoadingPath);
         Assert.Null(navigation.Active.Cursor);
         Assert.Null(navigation.Active.SelectedEntry);
@@ -303,7 +303,7 @@ public class DirectoryNavigationTests
         var left = navigation.Execute(Open, 1)!;
         navigation.Execute(Down, 1);
         Assert.Null(navigation.Execute(Open, 1));
-        Assert.Equal((0, 0), Position(navigation.Left));
+        Assert.Null(navigation.Left.Cursor);
         navigation.Execute(SwitchPane, 1);
         navigation.Execute(End, 1);
         var right = navigation.Execute(Open, 1)!;
@@ -329,6 +329,33 @@ public class DirectoryNavigationTests
         Assert.Same(rightListing, navigation.Right.Listing);
         Assert.Null(navigation.Execute(Open, 1));
         Assert.Null(navigation.Right.LoadingPath);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Open_HidesPreviousRowsUntilTheReadCompletes(bool success)
+    {
+        var navigation = Prepare(new Builder().WithDirectories(3));
+        navigation.Execute(End, 1);
+        var pane = navigation.Active;
+        var selected = pane.SelectedEntry;
+        var request = navigation.Execute(Open, 1)!;
+
+        Assert.Equal(0, pane.EntryCount);
+        Assert.Throws<IndexOutOfRangeException>(() => pane.EntryAt(0));
+        Assert.Null(pane.SelectedEntry);
+        Assert.Null(pane.Cursor);
+        Assert.Equal(0, pane.Top);
+        Assert.Equal(3, navigation.Right.EntryCount);
+
+        request.Complete(success
+            ? new DirectoryListing([new("file", false)])
+            : DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+
+        Assert.Equal(success ? 1 : 3, pane.EntryCount);
+        Assert.Equal(success ? (0, 0) : (2, 2), Position(pane));
+        Assert.Equal(success ? new PaneEntry(request.Path, new("file", false)) : selected, pane.SelectedEntry);
     }
 
     [Theory]

@@ -26,22 +26,23 @@ public sealed class DirectoryNavigationTests : IDisposable
         var pane = navigation.Left;
         Assert.Equal(folder.FullName, pane.Path);
         Assert.Equal(_root.FullName, navigation.Right.Path);
-        Assert.Single(navigation.Right.Listing!.Entries);
-        var listing = pane.Listing!;
-        Assert.Equal(2, listing.Entries.Length);
+        Assert.Equal(1, navigation.Right.EntryCount);
+        Assert.Equal(2, pane.EntryCount);
 
-        var directoryFirst = listing.Entries[0].IsDirectory;
+        var directoryFirst = pane.EntryAt(0).Entry.IsDirectory;
         await navigation.ExecuteAsync(directoryFirst ? End : Home);
-        Assert.Equal(Path.Combine(folder.FullName, "file.txt"), pane.SelectedEntry!.Value.FullPath);
+        var selectedFile = pane.SelectedEntry!.Value;
+        Assert.Equal(Path.Combine(folder.FullName, "file.txt"), selectedFile.FullPath);
         await navigation.ExecuteAsync(Open);
-        Assert.Same(listing, pane.Listing);
+        Assert.Equal(selectedFile, pane.SelectedEntry);
         Assert.Null(pane.LoadingPath);
 
         await navigation.ExecuteAsync(directoryFirst ? Home : End);
         Assert.Equal(empty.FullName, pane.SelectedEntry!.Value.FullPath);
         await navigation.ExecuteAsync(Open);
         Assert.Equal(empty.FullName, pane.Path);
-        Assert.Empty(pane.Listing!.Entries);
+        Assert.Equal(0, pane.EntryCount);
+        Assert.Null(pane.ReadError);
         Assert.Null(pane.Cursor);
         Assert.Equal(original, Directory.GetCurrentDirectory());
     }
@@ -59,12 +60,13 @@ public sealed class DirectoryNavigationTests : IDisposable
         await navigation.ExecuteAsync(Parent);
         var pane = navigation.Left;
         Assert.Equal(parent.FullName, pane.Path);
-        Assert.Equal(child.Name, pane.Listing!.Entries[pane.Cursor!.Value].Name);
+        Assert.Equal(child.FullName, pane.SelectedEntry!.Value.FullPath);
         Assert.Equal(pane.Cursor, pane.Top);
 
         await navigation.ExecuteAsync(Parent);
         Assert.Equal(_root.FullName, pane.Path);
-        Assert.Equal(parent.Name, Assert.Single(pane.Listing!.Entries).Name);
+        Assert.Equal(1, pane.EntryCount);
+        Assert.Equal(parent.FullName, pane.SelectedEntry!.Value.FullPath);
         Assert.Equal(child.FullName, navigation.Right.Path);
     }
 
@@ -77,21 +79,23 @@ public sealed class DirectoryNavigationTests : IDisposable
         navigation.Resize(1);
         await navigation.StartAsync(action => action(), () => { });
         var pane = navigation.Left;
-        var listing = pane.Listing!;
-        var remaining = Path.Combine(_root.FullName, listing.Entries[1].Name);
-        Directory.Delete(Path.Combine(_root.FullName, listing.Entries[0].Name));
+        var removed = pane.EntryAt(0);
+        var remaining = pane.EntryAt(1);
+        Directory.Delete(removed.FullPath);
 
         await navigation.ExecuteAsync(Open);
         Assert.Equal(DirectoryReadError.ReadFailed, pane.OpenError);
         Assert.Equal(_root.FullName, pane.Path);
-        Assert.Same(listing, pane.Listing);
+        Assert.Equal(removed, pane.SelectedEntry);
+        Assert.Equal(remaining, pane.EntryAt(1));
         Assert.Equal(0, pane.Cursor);
 
         await navigation.ExecuteAsync(Down);
         Assert.Null(pane.OpenError);
         await navigation.ExecuteAsync(Open);
-        Assert.Equal(remaining, pane.Path);
-        Assert.Empty(pane.Listing!.Entries);
+        Assert.Equal(remaining.FullPath, pane.Path);
+        Assert.Equal(0, pane.EntryCount);
+        Assert.Null(pane.ReadError);
     }
 
     [Fact]
@@ -105,8 +109,8 @@ public sealed class DirectoryNavigationTests : IDisposable
 
         Assert.Single(pending).Invoke();
 
-        Assert.Null(navigation.Left.Listing);
-        Assert.Null(navigation.Right.Listing);
+        Assert.Equal(_root.FullName, navigation.Left.LoadingPath);
+        Assert.Equal(_root.FullName, navigation.Right.LoadingPath);
         Assert.Equal(0, redraws);
     }
 }

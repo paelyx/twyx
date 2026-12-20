@@ -13,15 +13,19 @@ public sealed class DirectoryPane
     }
 
     public string Path { get; private set; }
-    public DirectoryListing? Listing { get; private set; }
     public string? LoadingPath => _pendingRead?.Path;
     public DirectoryReadError? OpenError { get; private set; }
-    public int? Cursor { get; private set; }
-    public int Top { get; private set; }
 
-    private ImmutableArray<DirectoryEntry> Entries => Listing?.Entries ?? [];
+    // Keep the last directory and position for recovery, but expose only the current rows.
+    internal DirectoryListing? Listing { get; private set; }
+    private DirectoryListing? VisibleListing => _pendingRead is null ? Listing : null;
+    private ImmutableArray<DirectoryEntry> Entries => VisibleListing?.Entries ?? [];
+
+    public DirectoryReadError? ReadError => VisibleListing?.Error;
+    public int? Cursor { get => _pendingRead is null ? field : null; private set; }
+    public int Top { get => _pendingRead is null ? field : 0; private set; }
     public int EntryCount => Entries.Length;
-    public PaneEntry? SelectedEntry => _pendingRead is null && Cursor is int index ? EntryAt(index) : null;
+    public PaneEntry? SelectedEntry => Cursor is int index ? EntryAt(index) : null;
 
     public PaneEntry EntryAt(int index) => new(Path, Entries[index]);
 

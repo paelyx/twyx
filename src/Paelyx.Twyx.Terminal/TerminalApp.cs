@@ -15,7 +15,7 @@ public static class TerminalApp
         if (app.Driver is { SupportsTrueColor: true } driver)
             driver.Force16Colors = false;
 
-        using var window = new MainWindow(session);
+        using var window = new MainWindow(session, TerminalTheme.Default);
         // The session stops posting callbacks before the window and app are disposed.
         // ReSharper disable AccessToDisposedClosure
 
