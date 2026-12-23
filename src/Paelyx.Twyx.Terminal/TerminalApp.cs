@@ -1,4 +1,5 @@
 using Paelyx.Twyx.Application.Navigation;
+using Terminal.Gui.Drivers;
 using Terminal.Gui.ViewBase;
 using GuiApplication = Terminal.Gui.App.Application;
 
@@ -8,7 +9,11 @@ public static class TerminalApp
 {
     public static void Run(NavigationSession session)
     {
-        using var app = GuiApplication.Create();
+        using var wakeup = new UiWakeup();
+        var useConsole = OperatingSystem.IsWindows() && !Console.IsInputRedirected;
+        using var app = useConsole
+            ? TerminalGuiFactory.Create(new AnsiComponentFactory(new ConsoleInput(wakeup.Signal), new PaneOutput()))
+            : GuiApplication.Create();
 
         app.AnsiStartupGate = new();
         app.Init();
@@ -38,14 +43,19 @@ public static class TerminalApp
 
         window.DrawComplete += OnFirstDraw;
         using (session)
-            app.Run(window);
+        {
+            if (useConsole)
+                wakeup.Run(app, window);
+            else
+                app.Run(window);
+        }
 
         return;
 
         void OnFirstDraw(object? sender, DrawEventArgs args)
         {
             window.DrawComplete -= OnFirstDraw;
-            _ = session.StartAsync(app.Invoke, window.SetNeedsDraw);
+            _ = session.StartAsync(action => wakeup.Post(app, action), window.SetNeedsDraw);
         }
         // ReSharper restore AccessToDisposedClosure
     }
