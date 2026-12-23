@@ -17,37 +17,37 @@ internal sealed class ConsoleInput(Action wake) : AnsiInput, IInput<char>
 
     void IInput<char>.Run(CancellationToken token)
     {
+        if (token.IsCancellationRequested)
+            return;
+
         var handle = GetStdHandle(-10);
         using var ready = new ConsoleWaitHandle(handle);
-        using var stopped = new ManualResetEventSlim();
-        using var registration = token.Register(() =>
-        {
-            // A non-key console event can signal readiness but leave ReadConsoleW
-            // blocked. Cover cancellation just before that call starts as well.
-            // ReSharper disable AccessToDisposedClosure
-            while (!stopped.Wait(10))
-                CancelIoEx(handle, 0);
-        });
+        Pump(ready, Read, () => CancelIoEx(handle, 0), _queue, wake, token);
+    }
 
+    internal static void Pump(WaitHandle ready, Func<IEnumerable<char>> read, Action cancelRead,
+        ConcurrentQueue<char> queue, Action wake, CancellationToken token)
+    {
+        // Register may run inline on the reader. Only arm the timer here.
+        // A non-key event can leave ReadConsoleW blocked, and the first
+        // CancelIoEx may race ahead of the actual read.
+        var retry = new Timer(_ => cancelRead());
         try
         {
-            Pump(ready, Read, _queue, wake, token);
+            using var registration = token.Register(() => retry.Change(10, 10));
+            WaitHandle[] handles = [token.WaitHandle, ready];
+            while (WaitHandle.WaitAny(handles) == 1)
+            {
+                foreach (var ch in read())
+                    queue.Enqueue(ch);
+                if (!token.IsCancellationRequested)
+                    wake();
+            }
         }
         finally
         {
-            stopped.Set();
-        }
-    }
-
-    internal static void Pump(WaitHandle ready, Func<IEnumerable<char>> read,
-        ConcurrentQueue<char> queue, Action wake, CancellationToken token)
-    {
-        WaitHandle[] handles = [token.WaitHandle, ready];
-        while (WaitHandle.WaitAny(handles) == 1)
-        {
-            foreach (var ch in read())
-                queue.Enqueue(ch);
-            wake();
+            // Unregister first, then drain callbacks before releasing the handle.
+            retry.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
     }
 

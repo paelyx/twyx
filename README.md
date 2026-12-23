@@ -27,6 +27,10 @@ Run all tests with `dotnet test Paelyx.Twyx.slnx -c Release`. [CI](.github/workf
 
 After both suites pass, the GitHub Actions run summary shows combined coverage. Download the `test-coverage` artifact for the Cobertura XML report.
 
+## Benchmarks
+
+The [navigation latency benchmark](benchmarks/latency/README.md) compares Twyx with Yazi in WezTerm on Windows. Use `--baseline` to include an earlier Twyx build in the same run.
+
 ## Linking pull requests to issues
 
 For issue #42, use a branch such as `feature/42-navigation` or `fix/42-input`.

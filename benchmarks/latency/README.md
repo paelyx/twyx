@@ -4,16 +4,16 @@ Run from the repository root in PowerShell 7 on Windows. The benchmark uses Pyth
 
 ```powershell
 dotnet build Paelyx.Twyx.slnx -c Release
-python tools/latency/measure.py
+python benchmarks/latency/measure.py
 ```
 
 To compare two builds in the same window, keep a copy of the entire older Release directory and pass the path to its executable.
 
 ```powershell
-python tools/latency/measure.py --baseline artifacts/baseline/Paelyx.Twyx.Host.exe
+python benchmarks/latency/measure.py --baseline artifacts/baseline/Paelyx.Twyx.Host.exe
 ```
 
-Each series gets a new directory under `artifacts/measurements`. It contains the versions, executable paths, Terminal assembly hashes, run order, raw asciicasts, event times, CPU samples and parsed results. The cast headers contain the commands and actual dimensions. To reparse, run `python tools/latency/report.py artifacts/measurements/<series>`.
+Each series gets a new directory under `artifacts/measurements`. It contains the versions, executable paths, Terminal assembly hashes, run order, raw asciicasts, event times, CPU samples and parsed results. The cast headers contain the commands and actual dimensions. To reparse, run `python benchmarks/latency/report.py artifacts/measurements/<series>`.
 
 ## Reading the results
 
