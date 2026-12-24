@@ -1,163 +1,97 @@
 using System.Drawing;
-using System.Text;
 using Paelyx.Twyx.Application.Navigation;
-using Terminal.Gui.Drawing;
-using Terminal.Gui.Text;
 using Terminal.Gui.ViewBase;
 
 namespace Paelyx.Twyx.Terminal;
 
 internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, TerminalTheme theme)
 {
-    private readonly record struct Snapshot(
-        DirectoryListing? Listing, string TitlePath, DirectoryReadError? OpenError, int Top, int? Highlight);
+    private const int MinPaneWidth = 2;
+    private const int MinTitleWidth = 5;
+    private const int TitlePaddingWidth = 4;
 
+    private readonly PaneCanvas _canvas = new(view, theme);
     private Snapshot _previous;
-    private int[] _occupied = [];
 
-    public void Draw(int x, int width, bool active, bool full)
+    private readonly record struct Snapshot(
+        DirectoryListing? Listing,
+        string TitlePath,
+        DirectoryReadError? OpenError,
+        int Top,
+        int? Highlight)
     {
-        if (width < 2)
+        public bool TitleChanged(Snapshot other) =>
+            TitlePath != other.TitlePath || OpenError != other.OpenError;
+
+        public bool SameVisibleWindow(Snapshot other) =>
+            Top == other.Top && ReferenceEquals(Listing, other.Listing);
+    }
+
+    public void Draw(Rectangle bounds, bool active, bool full)
+    {
+        if (bounds.Width < MinPaneWidth)
             return;
 
-        var current = new Snapshot(pane.VisibleListing, pane.LoadingPath ?? pane.Path, pane.OpenError,
-            pane.Top, active ? pane.Cursor : null);
+        var current = CaptureSnapshot(active);
         if (!full && current == _previous)
             return;
 
-        // Terminal.Gui marks the cell after a glyph dirty too. Keep this inside the pane.
-        var clip = view.GetClip();
-        var bounds = view.ViewportToScreen(new Rectangle(x, 0, width, view.Viewport.Height - 1));
-        var paneClip = clip?.Clone() ?? new Region(bounds);
-        paneClip.Intersect(bounds);
-        view.SetClip(paneClip);
-        try
-        {
-            if (width >= 5 && (full || current.TitlePath != _previous.TitlePath || current.OpenError != _previous.OpenError))
-                DrawTitle(x, width, full);
+        using var _ = _canvas.BeginDraw(bounds, resetRows: full);
 
-            if (full)
-                _occupied = new int[view.Viewport.Height - 2];
-            if (_occupied.Length > 0)
-                DrawRows(x, width, current, full);
-
-            _previous = current;
-        }
-        finally
+        if (bounds.Width >= MinTitleWidth && (full || current.TitleChanged(_previous)))
         {
-            view.SetClip(clip);
+            var title = DirectoryPaneFormatter.Title(pane, bounds.Width - TitlePaddingWidth);
+            _canvas.DrawTitle(bounds, title, redrawBorder: !full);
         }
+
+        if (_canvas.RowCapacity > 0)
+            DrawRows(bounds, current, full);
+
+        _previous = current;
     }
 
-    private void DrawTitle(int x, int width, bool full)
-    {
-        if (!full)
-        {
-            view.SetAttribute(theme.Frame);
-            view.AddStr(x, 0, new string('─', width));
-        }
+    private Snapshot CaptureSnapshot(bool active) =>
+        new(pane.VisibleListing, pane.LoadingPath ?? pane.Path, pane.OpenError, pane.Top, active ? pane.Cursor : null);
 
-        view.SetAttribute(theme.Title);
-        view.AddStr(x + 1, 0, $" {Title(pane, width - 4)} ");
-    }
-
-    private void DrawRows(int x, int width, Snapshot current, bool full)
+    private void DrawRows(Rectangle bounds, Snapshot current, bool full)
     {
-        if (!full && current.Top == _previous.Top && ReferenceEquals(current.Listing, _previous.Listing))
+        if (!full && current.SameVisibleWindow(_previous))
         {
-            if (current.Highlight == _previous.Highlight)
-                return;
-            if (_previous.Highlight is int old)
-                DrawEntry(x, width, old, selected: false);
-            if (current.Highlight is int next)
-                DrawEntry(x, width, next, selected: true);
+            MoveHighlight(bounds, _previous.Highlight, current.Highlight);
             return;
         }
 
-        var count = Math.Min(_occupied.Length, pane.EntryCount - pane.Top);
-        for (var i = 0; i < count; i++)
+        var visibleCount = Math.Min(_canvas.RowCapacity, pane.EntryCount - pane.Top);
+        for (var row = 0; row < visibleCount; row++)
         {
-            var index = pane.Top + i;
-            DrawEntry(x, width, index, index == current.Highlight);
+            var index = pane.Top + row;
+            DrawEntry(bounds, index, selected: index == current.Highlight);
         }
-        for (var i = count; i < _occupied.Length; i++)
-            ClearRow(x, i);
 
-        if (Status(pane) is { } message)
+        _canvas.ClearRowsFrom(bounds, visibleCount);
+
+        if (DirectoryPaneFormatter.Status(pane) is { } message)
         {
-            var text = Clip(message, width - 1);
-            view.SetAttribute(theme.Text);
-            view.AddStr(x + 1, 1, text);
-            _occupied[0] = 1 + Columns(text);
+            var text = TerminalText.Clip(message, bounds.Width - 1);
+            _canvas.DrawRow(bounds, row: 0, text, highlighted: false);
         }
     }
 
-    private void DrawEntry(int x, int width, int index, bool selected)
+    private void MoveHighlight(Rectangle bounds, int? previous, int? current)
+    {
+        if (previous == current)
+            return;
+
+        if (previous is int oldIndex)
+            DrawEntry(bounds, oldIndex, selected: false);
+        if (current is int nextIndex)
+            DrawEntry(bounds, nextIndex, selected: true);
+    }
+
+    private void DrawEntry(Rectangle bounds, int index, bool selected)
     {
         var row = index - pane.Top;
-        ClearRow(x, row);
-        var text = FormatEntry(pane.EntryAt(index).Entry, width, selected);
-        view.SetAttribute(selected ? theme.Cursor : theme.Text);
-        view.AddStr(selected ? x : x + 1, row + 1, text);
-        _occupied[row] = selected ? width : 1 + Columns(text);
-    }
-
-    private void ClearRow(int x, int row)
-    {
-        if (_occupied[row] == 0)
-            return;
-
-        // Clear before writing: the second cell of a new wide glyph must also be blank.
-        view.SetAttribute(theme.Text);
-        view.FillRect(new(x, row + 1, _occupied[row], 1), default(Rune));
-        _occupied[row] = 0;
-    }
-
-    internal static string Title(DirectoryPane pane, int width) =>
-        pane.OpenError is { } error
-            ? Clip(ErrorMessage(error), width)
-            : Clip(pane.LoadingPath ?? pane.Path, width, keepEnd: true);
-
-    internal static string? Status(DirectoryPane pane) => pane switch
-    {
-        { LoadingPath: not null } => "Loading…",
-        { ReadError: { } error } => ErrorMessage(error),
-        { EntryCount: 0 } => "Directory is empty",
-        _ => null
-    };
-
-    internal static string FormatEntry(DirectoryEntry entry, int width, bool selected)
-    {
-        var suffix = entry.IsDirectory ? "\\" : "";
-        var name = Clip(entry.Name, width - 1 - suffix.Length) + suffix;
-        return selected ? " " + name + new string(' ', width - 1 - Columns(name)) : name;
-    }
-
-    private static string ErrorMessage(DirectoryReadError error) =>
-        error == DirectoryReadError.AccessDenied ? "Access denied" : "Could not read directory";
-
-    private static int Columns(string text) =>
-        text.AsSpan().ContainsAnyExceptInRange(' ', '~') ? text.GetColumns() : text.Length;
-
-    private static string Clip(string text, int width, bool keepEnd = false)
-    {
-        if (width <= 0)
-            return "";
-
-        if (Columns(text) <= width)
-            return text;
-
-        var graphemes = GraphemeHelper.GetGraphemes(text);
-        var length = 0;
-        var remaining = width - 1;
-        foreach (var grapheme in keepEnd ? graphemes.Reverse() : graphemes)
-        {
-            remaining -= grapheme.GetColumns();
-            if (remaining < 0)
-                break;
-            length += grapheme.Length;
-        }
-
-        return keepEnd ? "…" + text[^length..] : text[..length] + "…";
+        var text = DirectoryPaneFormatter.Entry(pane.EntryAt(index).Entry, bounds.Width, selected);
+        _canvas.DrawRow(bounds, row, text, selected);
     }
 }

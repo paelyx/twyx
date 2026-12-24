@@ -58,41 +58,26 @@ public sealed class DirectoryPane
             return null;
 
         OpenError = null;
-        if (command == NavigationCommand.Parent)
-            return OpenParent(rows);
 
-        if (command == NavigationCommand.Open)
+        switch (command)
         {
-            if (SelectedEntry is not { Entry.IsDirectory: true } selected)
+            case NavigationCommand.Parent:
+                return OpenParent(rows);
+            case NavigationCommand.Open:
+                return OpenSelected();
+            default:
+                MoveCursor(command, rows);
                 return null;
-
-            _pendingRead = new DirectoryReadRequest(selected.FullPath, Complete);
-            return _pendingRead;
         }
+    }
 
-        if (rows <= 0 || Cursor is not int index)
+    private DirectoryReadRequest? OpenSelected()
+    {
+        if (SelectedEntry is not { Entry.IsDirectory: true } selected)
             return null;
 
-        var last = EntryCount - 1;
-
-        var delta = command switch
-        {
-            NavigationCommand.Up => -1,
-            NavigationCommand.Down => 1,
-            NavigationCommand.Home => -index,
-            NavigationCommand.End => last - index,
-            NavigationCommand.PageUp => -rows,
-            NavigationCommand.PageDown => rows,
-            _ => 0
-        };
-        Cursor = Math.Clamp(index + delta, 0, last);
-
-        if (command is NavigationCommand.PageUp or NavigationCommand.PageDown)
-            Top += delta;
-
-        EnsureVisible(rows);
-
-        return null;
+        _pendingRead = new DirectoryReadRequest(selected.FullPath, Complete);
+        return _pendingRead;
     }
 
     private DirectoryReadRequest? OpenParent(int rows)
@@ -105,6 +90,31 @@ public sealed class DirectoryPane
         var child = System.IO.Path.GetFileName(current);
         _pendingRead = new DirectoryReadRequest(parent, (request, listing) => Complete(request, listing, child, rows));
         return _pendingRead;
+    }
+
+    private void MoveCursor(NavigationCommand command, int rows)
+    {
+        if (rows <= 0 || Cursor is not int index)
+            return;
+
+        var last = EntryCount - 1;
+        var delta = command switch
+        {
+            NavigationCommand.Up => -1,
+            NavigationCommand.Down => 1,
+            NavigationCommand.Home => -index,
+            NavigationCommand.End => last - index,
+            NavigationCommand.PageUp => -rows,
+            NavigationCommand.PageDown => rows,
+            _ => 0
+        };
+
+        Cursor = Math.Clamp(index + delta, 0, last);
+
+        if (command is NavigationCommand.PageUp or NavigationCommand.PageDown)
+            Top += delta;
+
+        EnsureVisible(rows);
     }
 
     private void SelectChild(string child, int rows)

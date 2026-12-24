@@ -1,10 +1,10 @@
 using Paelyx.Twyx.Application.Navigation;
 using Xunit;
-using static Paelyx.Twyx.Terminal.DirectoryPaneRenderer;
+using static Paelyx.Twyx.Terminal.DirectoryPaneFormatter;
 
 namespace Paelyx.Twyx.Host.Tests;
 
-public class DirectoryPaneRendererTests
+public class DirectoryPaneFormatterTests
 {
     [Theory]
     [InlineData("folder", true, 2, " \\")]
@@ -15,13 +15,13 @@ public class DirectoryPaneRendererTests
     [InlineData("文", true, 6, " 文\\  ")]
     [InlineData("e\u0301abc", false, 3, " e\u0301…")]
     [InlineData("👩‍💻abc", false, 4, " 👩‍💻…")]
-    public void FormatEntry_ClipsWholeGraphemesAndFillsSelectedRow(
+    public void Entry_ClipsWholeGraphemesAndFillsSelectedRow(
         string name, bool directory, int width, string expected)
     {
         var entry = new DirectoryEntry(name, directory);
 
-        Assert.Equal(expected, FormatEntry(entry, width, selected: true));
-        Assert.Equal(expected.Trim(), FormatEntry(entry, width, selected: false));
+        Assert.Equal(expected, Entry(entry, width, selected: true));
+        Assert.Equal(expected.Trim(), Entry(entry, width, selected: false));
     }
 
     [Theory]

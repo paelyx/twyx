@@ -22,7 +22,7 @@ internal sealed class MainWindow : Runnable
         _theme = theme;
         _left = new DirectoryPaneRenderer(this, navigation.Left, theme);
         _right = new DirectoryPaneRenderer(this, navigation.Right, theme);
-        ViewportChanged += (_, _) => _navigation.Resize(Math.Max(0, Viewport.Height - 2));
+        ViewportChanged += (_, _) => _navigation.Resize(PaneLayout.Create(Viewport).ContentRows);
         Title = "Twyx";
         CanFocus = false;
         Arrangement = ViewArrangement.Fixed;
@@ -56,37 +56,33 @@ internal sealed class MainWindow : Runnable
         var full = !_partialDraw;
         _partialDraw = false;
         _contents = null;
-        var width = Viewport.Width;
-        var height = Viewport.Height;
-        if (width < 3 || height < 2)
+
+        var layout = PaneLayout.Create(Viewport);
+        if (!layout.IsDrawable)
             return true;
 
-        var available = width - 3;
-        var left = available / 2;
-        var right = available - left;
-
         if (full)
-            DrawFrame(left, right, height);
+            DrawFrame(layout);
 
-        _left.Draw(1, left, _navigation.Active == _navigation.Left, full);
-        _right.Draw(left + 2, right, _navigation.Active == _navigation.Right, full);
+        _left.Draw(layout.Left, _navigation.Active == _navigation.Left, full);
+        _right.Draw(layout.Right, _navigation.Active == _navigation.Right, full);
         _viewport = Viewport;
         _contents = ScreenContents;
         return true;
     }
 
-    private void DrawFrame(int left, int right, int height)
+    private void DrawFrame(PaneLayout layout)
     {
         SetAttribute(_theme.Frame);
-        var leftLine = new string('─', left);
-        var rightLine = new string('─', right);
+        var leftLine = new string('─', layout.Left.Width);
+        var rightLine = new string('─', layout.Right.Width);
         AddStr(0, 0, $"┌{leftLine}┬{rightLine}┐");
-        AddStr(0, height - 1, $"└{leftLine}┴{rightLine}┘");
-        for (var y = 1; y < height - 1; y++)
+        AddStr(0, layout.ViewportHeight - 1, $"└{leftLine}┴{rightLine}┘");
+        for (var y = 1; y < layout.ViewportHeight - 1; y++)
         {
             AddRune(0, y, new('│'));
-            AddRune(left + 1, y, new('│'));
-            AddRune(Viewport.Width - 1, y, new('│'));
+            AddRune(layout.DividerX, y, new('│'));
+            AddRune(layout.ViewportWidth - 1, y, new('│'));
         }
     }
 }
