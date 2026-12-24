@@ -25,3 +25,4 @@ Run `dotnet test Paelyx.Twyx.slnx -c Release`. Use `Paelyx.Twyx.Host.Tests` for 
 - Keep both panes responsive during directory reads and file operations.
 - Bind shortcuts to physical keys and modifiers across layouts. Preserve typed characters in text fields.
 - Test UI changes in WezTerm. Check shortcuts across EN/RU layout switches and verify that PowerShell regains its cursor and keyboard input on exit.
+- For any change affecting navigation or the UI, follow the [responsiveness regression check](benchmarks/latency/README.md#checking-for-regressions). Save a Release baseline before editing, compare both builds in the same WezTerm series, and report the results. Fix reproducible slowdowns or lost steps before marking the change complete.

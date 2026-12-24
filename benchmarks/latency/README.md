@@ -7,11 +7,31 @@ dotnet build Paelyx.Twyx.slnx -c Release
 python benchmarks/latency/measure.py
 ```
 
-To compare two builds in the same window, keep a copy of the entire older Release directory and pass the path to its executable.
+## Checking for regressions
+
+Before changing navigation or the UI, build the current Twyx code and save the entire Release directory. Record the baseline commit and any local changes. If editing has already started, build the pre-change revision in a separate worktree.
 
 ```powershell
-python benchmarks/latency/measure.py --baseline artifacts/baseline/Paelyx.Twyx.Host.exe
+dotnet build Paelyx.Twyx.slnx -c Release
+if ($LASTEXITCODE) { throw 'Baseline build failed' }
+$baseline = Join-Path $PWD "artifacts/baseline-$([guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Force artifacts | Out-Null
+Copy-Item -LiteralPath 'src/Paelyx.Twyx.Host/bin/Release/net10.0' -Destination $baseline -Recurse
+$baseline
 ```
+
+After editing, run the comparison from the same PowerShell session. Use the saved Twyx build as the regression baseline. Yazi provides context.
+
+```powershell
+dotnet build Paelyx.Twyx.slnx -c Release
+if ($LASTEXITCODE) { throw 'Candidate build failed' }
+python benchmarks/latency/measure.py --baseline (Join-Path $baseline 'Paelyx.Twyx.Host.exe')
+```
+
+1. Verify that each Twyx run displays all 120 repeats one step at a time, with no gaps, jumps, duplicates or reversals, ending on `entry-146.txt`.
+2. Compare the first press, median and p95 response for single steps and repeats, and intervals between redraws. Check movement and scrolling separately using `latency[25:66]` and `latency[66:145]` in each Twyx results JSON.
+3. If the changed interaction falls outside the Down-key scenario, also measure it directly under comparable conditions. For example, time Tab and cursor movement in one pane while the other loads a large directory.
+4. If timings worsen or runs disagree, repeat the paired series under similar load. Investigate slowdowns that persist beyond run-to-run variation. Report before and after values, the recordings directory and any checks that remain unverified.
 
 Each series gets a new directory under `artifacts/measurements`. It contains the versions, executable paths, Terminal assembly hashes, run order, raw asciicasts, event times, CPU samples and parsed results. The cast headers contain the commands and actual dimensions. To reparse, run `python benchmarks/latency/report.py artifacts/measurements/<series>`.
 
