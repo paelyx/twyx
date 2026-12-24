@@ -42,8 +42,8 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
         return request is null ? Task.CompletedTask : _loader.LoadAsync(request);
     }
 
-    private (DirectoryPane Pane, int? Cursor, int Top, DirectoryReadError? Error) Selection =>
-        (Active, Active.Cursor, Active.Top, Active.OpenError);
+    private (DirectoryPane Pane, long ContentVersion, int? Cursor, int Top, DirectoryReadError? Error) Selection =>
+        (Active, Active.ContentVersion, Active.Cursor, Active.Top, Active.OpenError);
 
     public void Resize(int rows)
     {

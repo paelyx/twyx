@@ -13,17 +13,25 @@ internal sealed class DirectoryLoader(
     {
         lock (_lifetime)
         {
-            if (_disposed)
+            if (_disposed || request.IsCancelled)
                 return Task.CompletedTask;
 
-            var token = _cancellation.Token;
-            return Task.Run(() => Load(request, token));
+            var loaderToken = _cancellation.Token;
+            var linked = CancellationTokenSource.CreateLinkedTokenSource(loaderToken);
+            if (!request.AttachCancel(() => CancelSafely(linked)))
+            {
+                linked.Dispose();
+                return Task.CompletedTask;
+            }
+
+            return Task.Run(() => Load(request, linked, loaderToken));
         }
     }
 
-    private void Load(DirectoryReadRequest request, CancellationToken token)
+    private void Load(DirectoryReadRequest request, CancellationTokenSource linked, CancellationToken loaderToken)
     {
         DirectoryListing listing;
+        var token = linked.Token;
         try
         {
             token.ThrowIfCancellationRequested();
@@ -38,21 +46,38 @@ internal sealed class DirectoryLoader(
             // A failed reader must still release the pane's pending request.
             listing = DirectoryListing.Failure(DirectoryReadError.ReadFailed);
         }
+        finally
+        {
+            request.DetachCancel();
+            linked.Dispose();
+        }
 
         // Serialize enqueueing with shutdown. The dispatcher must not wait for the UI.
         lock (_lifetime)
         {
-            if (_disposed)
+            if (_disposed || request.IsCancelled)
                 return;
 
             post(() =>
             {
-                if (token.IsCancellationRequested)
+                if (loaderToken.IsCancellationRequested || request.IsCancelled)
                     return;
 
-                request.Complete(listing);
-                onChanged();
+                if (request.Complete(listing))
+                    onChanged();
             });
+        }
+    }
+
+    private static void CancelSafely(CancellationTokenSource source)
+    {
+        try
+        {
+            source.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Load already completed and disposed the linked token source.
         }
     }
 

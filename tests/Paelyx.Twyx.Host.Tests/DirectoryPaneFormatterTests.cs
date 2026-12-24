@@ -1,4 +1,5 @@
 using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Terminal;
 using Xunit;
 using static Paelyx.Twyx.Terminal.DirectoryPaneFormatter;
 
@@ -22,6 +23,55 @@ public class DirectoryPaneFormatterTests
 
         Assert.Equal(expected, Entry(entry, width, selected: true));
         Assert.Equal(expected.Trim(), Entry(entry, width, selected: false));
+    }
+
+    [Fact]
+    public void Entry_FormatsTreeIndentationMarkersAndInlineBranchStates()
+    {
+        var expanded = new PaneEntry("root", new("Папка3", true), Depth: 0, BranchState.Expanded);
+        var nestedExpanded = new PaneEntry(@"root\Папка3", new("Проекты", true), Depth: 1, BranchState.Expanded);
+        var nestedFile = new PaneEntry(@"root\Папка3\Проекты", new("план.txt", false), Depth: 2);
+        var loading = new PaneEntry("root", new("Папка3", true), Depth: 0, BranchState.Loading);
+        var empty = new PaneEntry("root", new("Пустая", true), Depth: 0, BranchState.Empty);
+        var denied = new PaneEntry("root", new("Закрытая", true), Depth: 0, BranchState.Collapsed, DirectoryReadError.AccessDenied);
+        var failed = new PaneEntry("root", new("Сбой", true), Depth: 0, BranchState.Collapsed, DirectoryReadError.ReadFailed);
+
+        Assert.Equal("▾ Папка3\\", Entry(expanded, 20, selected: false));
+        Assert.Equal("  ▾ Проекты\\", Entry(nestedExpanded, 20, selected: false));
+        Assert.Equal("    план.txt", Entry(nestedFile, 20, selected: false));
+        Assert.Equal("▾ Папка3\\  Loading…", Entry(loading, 30, selected: false));
+        Assert.Equal("▾ Пустая\\  Directory is empty", Entry(empty, 40, selected: false));
+        Assert.Equal("Закрытая\\  Access denied", Entry(denied, 30, selected: false));
+        Assert.Equal("Сбой\\  Could not read directory", Entry(failed, 40, selected: false));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(10)]
+    [InlineData(18)]
+    public void Entry_ClampsDeepIndentationAndWideGlyphsWithoutOverflow(int width)
+    {
+        var entries = new[]
+        {
+            new PaneEntry("root", new("Папка-文字-👩‍💻-e\u0301", true), Depth: 8, BranchState.Expanded),
+            new PaneEntry("root", new("Папка-文字-👩‍💻-e\u0301", true), Depth: 8, BranchState.Loading),
+            new PaneEntry("root", new("Папка-文字-👩‍💻-e\u0301", true), Depth: 8, BranchState.Collapsed, DirectoryReadError.AccessDenied),
+            new PaneEntry("root", new("файл-文字-👩‍💻.txt", false), Depth: 12)
+        };
+
+        foreach (var entry in entries)
+        {
+            var unselected = Entry(entry, width, selected: false);
+            var selected = Entry(entry, width, selected: true);
+
+            Assert.True(TerminalText.MeasureColumns(unselected) <= width - 1,
+                $"Unselected '{unselected}' exceeded {width - 1} cols");
+            Assert.Equal(width, TerminalText.MeasureColumns(selected));
+        }
     }
 
     [Theory]

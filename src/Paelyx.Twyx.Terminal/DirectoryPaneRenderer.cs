@@ -15,6 +15,7 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
 
     private readonly record struct Snapshot(
         DirectoryListing? Listing,
+        long ContentVersion,
         string TitlePath,
         DirectoryReadError? OpenError,
         int Top,
@@ -24,7 +25,9 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
             TitlePath != other.TitlePath || OpenError != other.OpenError;
 
         public bool SameVisibleWindow(Snapshot other) =>
-            Top == other.Top && ReferenceEquals(Listing, other.Listing);
+            Top == other.Top &&
+            ContentVersion == other.ContentVersion &&
+            ReferenceEquals(Listing, other.Listing);
     }
 
     public void Draw(Rectangle bounds, bool active, bool full)
@@ -51,7 +54,13 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
     }
 
     private Snapshot CaptureSnapshot(bool active) =>
-        new(pane.VisibleListing, pane.LoadingPath ?? pane.Path, pane.OpenError, pane.Top, active ? pane.Cursor : null);
+        new(
+            pane.VisibleListing,
+            pane.ContentVersion,
+            pane.LoadingPath ?? pane.Path,
+            pane.OpenError,
+            pane.Top,
+            active ? pane.Cursor : null);
 
     private void DrawRows(Rectangle bounds, Snapshot current, bool full)
     {
@@ -91,7 +100,7 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
     private void DrawEntry(Rectangle bounds, int index, bool selected)
     {
         var row = index - pane.Top;
-        var text = DirectoryPaneFormatter.Entry(pane.EntryAt(index).Entry, bounds.Width, selected);
+        var text = DirectoryPaneFormatter.Entry(pane.EntryAt(index), bounds.Width, selected);
         _canvas.DrawRow(bounds, row, text, selected);
     }
 }

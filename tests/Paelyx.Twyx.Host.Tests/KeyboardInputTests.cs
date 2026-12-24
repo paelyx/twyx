@@ -34,14 +34,34 @@ public class KeyboardInputTests
     [InlineData(KeyCode.PageDown, NavigationCommand.PageDown)]
     [InlineData(KeyCode.Tab, NavigationCommand.SwitchPane)]
     [InlineData(KeyCode.Enter, NavigationCommand.Open)]
-    [InlineData(KeyCode.CursorRight, NavigationCommand.Open)]
+    [InlineData(KeyCode.CursorRight, NavigationCommand.Expand)]
+    [InlineData(KeyCode.CursorLeft, NavigationCommand.Collapse)]
     [InlineData(KeyCode.Backspace, NavigationCommand.Parent)]
-    [InlineData(KeyCode.CursorLeft, null)]
-    public void GetNavigationCommand_MapsOnlyUnmodifiedNavigationKeys(KeyCode code, object? expected)
+    public void GetNavigationCommand_MapsUnmodifiedNavigationKeysAndRejectsShiftAndAlt(KeyCode code, NavigationCommand expected)
     {
         Assert.Equal(expected, KeyboardInput.GetNavigationCommand(new Key(code)));
         Assert.Null(KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.ShiftMask)));
-        Assert.Null(KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask)));
         Assert.Null(KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.AltMask)));
+        Assert.Null(KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask | KeyCode.ShiftMask)));
+        Assert.Null(KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask | KeyCode.AltMask)));
+        Assert.Null(KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.ShiftMask | KeyCode.AltMask)));
+        Assert.Null(KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask | KeyCode.ShiftMask | KeyCode.AltMask)));
+    }
+
+    [Theory]
+    [InlineData(KeyCode.CursorUp, NavigationCommand.BranchUp)]
+    [InlineData(KeyCode.CursorDown, NavigationCommand.BranchDown)]
+    [InlineData(KeyCode.CursorRight, null)]
+    [InlineData(KeyCode.CursorLeft, null)]
+    [InlineData(KeyCode.Enter, null)]
+    [InlineData(KeyCode.Home, null)]
+    [InlineData(KeyCode.End, null)]
+    [InlineData(KeyCode.PageUp, null)]
+    [InlineData(KeyCode.PageDown, null)]
+    [InlineData(KeyCode.Tab, null)]
+    [InlineData(KeyCode.Backspace, null)]
+    public void GetNavigationCommand_MapsOnlyCtrlUpAndCtrlDownWithCtrlModifier(KeyCode code, object? expected)
+    {
+        Assert.Equal(expected, KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask)));
     }
 }

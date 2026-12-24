@@ -156,6 +156,66 @@ public class MainWindowTests : IDisposable
         await Step(Up);
     }
 
+    [Fact]
+    public async Task Draw_TreeExpandCollapseAndBackgroundCompletionMatchFullRedraw()
+    {
+        var root = new DirectoryListing([
+            new("Папка1-文字", true),
+            new("Папка2-👩‍💻", true),
+            new("Папка3", true),
+            new("Папка4", true)
+        ]);
+        await Prepare(root, width: 40, height: 12);
+
+        // Expand Папка1 (loading -> loaded) without moving cursor
+        _reads.Enqueue(new DirectoryListing([
+            new("Вложенная-文字", true),
+            new("заметки-e\u0301.txt", false)
+        ]));
+        await Step(Expand);
+        CompleteRead();
+
+        // Moving highlight inside expanded tree still touches only old & new rows!
+        await Step(Down, new Rectangle(1, 1, 18, 2));
+        await Step(Up, new Rectangle(1, 1, 18, 2));
+
+        // Enter nested folder and expand deeper
+        await Step(Expand, new Rectangle(1, 1, 18, 2));
+        _reads.Enqueue(new DirectoryListing([new("глубокий-файл-👩‍💻.txt", false)]));
+        await Step(Expand);
+        CompleteRead();
+
+        // Background completion on inactive pane leaves active pane untouched
+        await Step(SwitchPane);
+        _reads.Enqueue(new DirectoryListing([new("right-child", false)]));
+        await Step(Expand);
+        await Step(SwitchPane);
+        CompleteRead();
+
+        // Collapse without moving cursor clears freed child rows cleanly
+        await Step(BranchUp);
+        await Step(Collapse);
+
+        // Empty and error branches clear inline status tails on collapse/retry
+        await Step(Down);
+        _reads.Enqueue(new DirectoryListing([]));
+        await Step(Expand);
+        CompleteRead();
+        await Step(Collapse);
+
+        _reads.Enqueue(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+        await Step(Expand);
+        CompleteRead();
+        _reads.Enqueue(new DirectoryListing([new("recovered.txt", false)]));
+        await Step(Expand);
+        CompleteRead();
+
+        // Narrow window with deep indentation & wide glyphs keeps divider clean
+        Resize(12, 10);
+        CompareFrame();
+        await Step(Down);
+    }
+
     private static DirectoryListing Listing(int count) =>
         new([.. Enumerable.Range(0, count).Select(i =>
             new DirectoryEntry($"file-{i}-\u6587A\uFF9E\U0001F469\u200D\U0001F4BBe\u0301", true))]);

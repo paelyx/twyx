@@ -18,8 +18,18 @@ internal static class KeyboardInput
 
     public static NavigationCommand? GetNavigationCommand(Key key)
     {
-        if (key.IsShift || key.IsCtrl || key.IsAlt)
+        if (key.IsShift || key.IsAlt)
             return null;
+
+        if (key.IsCtrl)
+        {
+            return (key.KeyCode & ~KeyCode.CtrlMask) switch
+            {
+                KeyCode.CursorUp => NavigationCommand.BranchUp,
+                KeyCode.CursorDown => NavigationCommand.BranchDown,
+                _ => null
+            };
+        }
 
         return key.KeyCode switch
         {
@@ -30,7 +40,9 @@ internal static class KeyboardInput
             KeyCode.PageUp => NavigationCommand.PageUp,
             KeyCode.PageDown => NavigationCommand.PageDown,
             KeyCode.Tab => NavigationCommand.SwitchPane,
-            KeyCode.Enter or KeyCode.CursorRight => NavigationCommand.Open,
+            KeyCode.Enter => NavigationCommand.Open,
+            KeyCode.CursorRight => NavigationCommand.Expand,
+            KeyCode.CursorLeft => NavigationCommand.Collapse,
             KeyCode.Backspace => NavigationCommand.Parent,
             _ => null
         };

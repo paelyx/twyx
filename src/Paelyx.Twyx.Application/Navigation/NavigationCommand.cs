@@ -10,5 +10,9 @@ public enum NavigationCommand
     PageDown,
     SwitchPane,
     Open,
-    Parent
+    Parent,
+    Expand,
+    Collapse,
+    BranchUp,
+    BranchDown
 }

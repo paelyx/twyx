@@ -343,7 +343,7 @@ public class DirectoryNavigationTests
         var request = navigation.Execute(Open, 1)!;
 
         Assert.Equal(0, pane.EntryCount);
-        Assert.Throws<IndexOutOfRangeException>(() => pane.EntryAt(0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => pane.EntryAt(0));
         Assert.Null(pane.SelectedEntry);
         Assert.Null(pane.Cursor);
         Assert.Equal(0, pane.Top);

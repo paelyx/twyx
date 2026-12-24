@@ -15,10 +15,11 @@ internal sealed class DirectoryNavigation
         Active = Left;
     }
 
-    private void CompleteInitialRead(DirectoryReadRequest request, DirectoryListing listing)
+    private bool CompleteInitialRead(DirectoryReadRequest request, DirectoryListing listing)
     {
-        Left.Complete(request, listing);
-        Right.Complete(request, listing);
+        var leftChanged = Left.Complete(request, listing);
+        var rightChanged = Right.Complete(request, listing);
+        return leftChanged || rightChanged;
     }
 
     public DirectoryReadRequest? Execute(NavigationCommand command, int rows)
