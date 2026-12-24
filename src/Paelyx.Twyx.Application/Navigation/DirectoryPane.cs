@@ -33,9 +33,9 @@ public sealed class DirectoryPane
         VisibleTree is { } tree ? tree.EntryAt(index) : throw new ArgumentOutOfRangeException(nameof(index));
 
     internal bool Complete(DirectoryReadRequest request, DirectoryListing listing) =>
-        Complete(request, listing, child: null, rows: 0);
+        Complete(request, listing, child: null);
 
-    private bool Complete(DirectoryReadRequest request, DirectoryListing listing, string? child, int rows)
+    private bool Complete(DirectoryReadRequest request, DirectoryListing listing, string? child)
     {
         if (_pendingRead != request)
             return false;
@@ -58,7 +58,7 @@ public sealed class DirectoryPane
         Top = 0;
 
         if (child is not null)
-            SelectChild(child, _rows > 0 ? _rows : rows);
+            SelectChild(child, _rows);
 
         ContentVersion++;
         return true;
@@ -77,7 +77,7 @@ public sealed class DirectoryPane
         switch (command)
         {
             case NavigationCommand.Parent:
-                return OpenParent(rows);
+                return OpenParent();
             case NavigationCommand.Open:
                 return OpenSelected();
             case NavigationCommand.Expand:
@@ -106,7 +106,7 @@ public sealed class DirectoryPane
         return _pendingRead;
     }
 
-    private DirectoryReadRequest? OpenParent(int rows)
+    private DirectoryReadRequest? OpenParent()
     {
         var current = System.IO.Path.TrimEndingDirectorySeparator(Path);
         var parent = System.IO.Path.GetDirectoryName(current);
@@ -114,7 +114,7 @@ public sealed class DirectoryPane
             return null;
 
         var child = System.IO.Path.GetFileName(current);
-        _pendingRead = new DirectoryReadRequest(parent, (request, listing) => Complete(request, listing, child, rows));
+        _pendingRead = new DirectoryReadRequest(parent, (request, listing) => Complete(request, listing, child));
         return _pendingRead;
     }
 
@@ -215,7 +215,7 @@ public sealed class DirectoryPane
             {
                 Cursor = cursor + insertedRows;
                 Top += insertedRows;
-                EnsureVisible(_rows);
+                EnsureCursorInView(_rows);
             }
             else if (branchRow == cursor)
             {
@@ -255,7 +255,19 @@ public sealed class DirectoryPane
         if (command is NavigationCommand.PageUp or NavigationCommand.PageDown)
             Top += delta;
 
-        EnsureVisible(rows);
+        if (command is NavigationCommand.Up or NavigationCommand.Down)
+            EnsureCursorInView(rows);
+        else
+            EnsureVisible(rows);
+    }
+
+    private void EnsureCursorInView(int rows)
+    {
+        if (rows <= 0 || Cursor is not int index || _tree is null)
+            return;
+
+        var first = Math.Max(0, index - rows + 1);
+        Top = Math.Clamp(Top, first, index);
     }
 
     private void SelectChild(string child, int rows)

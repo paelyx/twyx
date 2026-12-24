@@ -42,7 +42,7 @@ internal static class DirectoryPaneFormatter
 
         var indent = Math.Min(entry.Depth * IndentPerDepth, contentWidth / 2);
         var remaining = contentWidth - indent;
-        var showMarker = entry.IsExpanded && remaining >= ExpandedMarker.Length + Math.Max(1, suffix.Length);
+        var showMarker = entry.IsExpanded && remaining >= ExpandedMarker.Length + 1 + suffix.Length;
         var marker = showMarker ? ExpandedMarker : "";
         remaining -= marker.Length;
 

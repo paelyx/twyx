@@ -46,6 +46,20 @@ public class DirectoryPaneFormatterTests
     }
 
     [Theory]
+    [InlineData("A", 0, 4, "A\\", " A\\ ")]
+    [InlineData("A", 0, 5, "▾ A\\", " ▾ A\\")]
+    [InlineData("X", 1, 6, "  X\\", "   X\\ ")]
+    [InlineData("X", 1, 7, "  ▾ X\\", "   ▾ X\\")]
+    public void Entry_DropsExpandedMarkerWhenTooNarrowForNameAndSuffix(
+        string name, int depth, int width, string expectedUnselected, string expectedSelected)
+    {
+        var entry = new PaneEntry("root", new(name, true), Depth: depth, BranchState.Expanded);
+
+        Assert.Equal(expectedUnselected, Entry(entry, width, selected: false));
+        Assert.Equal(expectedSelected, Entry(entry, width, selected: true));
+    }
+
+    [Theory]
     [InlineData(2)]
     [InlineData(3)]
     [InlineData(4)]

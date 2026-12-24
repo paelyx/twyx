@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Paelyx.Twyx.Application.Navigation;
 using Xunit;
 using static Paelyx.Twyx.Application.Navigation.NavigationCommand;
@@ -520,6 +521,134 @@ public class DirectoryTreeNavigationTests
         release.Set();
         await expandTask;
         Assert.Equal(redrawsBeforeDispose, redraws);
+    }
+
+    [Fact]
+    public async Task Expand_InShortListPreservesScreenRowThroughSessionCompletion()
+    {
+        var pending = new Queue<Action>();
+        var hundred = new DirectoryListing([.. Enumerable.Range(0, 100).Select(i => new DirectoryEntry($"f{i}", false))]);
+        using var session = new NavigationSession("root", (path, _) => path == "root"
+            ? new DirectoryListing([new("A", true), new("B", true), new("C", true)])
+            : hundred);
+
+        session.Resize(10);
+        await session.StartAsync(pending.Enqueue, () => { });
+        pending.Dequeue()();
+
+        await session.ExecuteAsync(Expand); // A
+        await session.ExecuteAsync(Down);   // B at screen row 1 (Cursor=1, Top=0)
+        Assert.Equal((1, 0), (session.Left.Cursor, session.Left.Top));
+
+        // Publish 100 children above cursor through the full session pipeline
+        pending.Dequeue()();
+        Assert.Equal("B", session.Left.SelectedEntry!.Value.Entry.Name);
+        Assert.Equal((101, 100), (session.Left.Cursor, session.Left.Top));
+
+        // Moving down to C keeps screen steady without snapping Top down
+        await session.ExecuteAsync(Down);
+        Assert.Equal("C", session.Left.SelectedEntry!.Value.Entry.Name);
+        Assert.Equal((102, 100), (session.Left.Cursor, session.Left.Top));
+    }
+
+    [Fact]
+    public void Open_CancelledBranchRequestReleasesOldTreeForGarbageCollection()
+    {
+        var (navigation, slowRequest, weakListingA) = SetupCancelledBranchScenario();
+        Assert.True(slowRequest.IsCancelled);
+
+        for (var i = 0; i < 3; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+
+        Assert.False(weakListingA.IsAlive);
+        GC.KeepAlive(slowRequest);
+        GC.KeepAlive(navigation);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (DirectoryNavigation Navigation, DirectoryReadRequest SlowRequest, WeakReference WeakListingA)
+        SetupCancelledBranchScenario()
+    {
+        var navigation = new DirectoryNavigation("root");
+        navigation.InitialRead.Complete(new DirectoryListing([
+            new("A", true),
+            new("B", true),
+            new("C", true)
+        ]));
+
+        var listingA = new DirectoryListing([.. Enumerable.Range(0, 1000).Select(i => new DirectoryEntry($"a{i}", false))]);
+        var weakA = new WeakReference(listingA);
+        navigation.Execute(Expand, 10)!.Complete(listingA);
+
+        navigation.Execute(End, 10); // C
+        var slowRequest = navigation.Execute(Expand, 10)!;
+
+        navigation.Execute(Up, 10); // B
+        navigation.Execute(Open, 10)!.Complete(new DirectoryListing([new("insideB", false)]));
+        return (navigation, slowRequest, weakA);
+    }
+
+    [Theory]
+    [InlineData("ctrl_up")]
+    [InlineData("up")]
+    [InlineData("home")]
+    public void Collapse_ThreeLevelDeepBranchAfterScrollingRemovesAllDescendantsAndKeepsSibling(string returnMethod)
+    {
+        var navigation = new DirectoryNavigation("root");
+        navigation.InitialRead.Complete(new DirectoryListing([new("A", true), new("S", true)]));
+        var pane = navigation.Left;
+        const int rows = 3;
+
+        // Expand sibling S first
+        navigation.Execute(Down, rows);
+        navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("s-child", false)]));
+
+        // Return to A and expand 3 nested levels: A -> B -> C -> D
+        navigation.Execute(Home, rows);
+        navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("a1", false), new("B", true)]));
+        navigation.Execute(Down, rows);
+        navigation.Execute(Down, rows); // B
+        navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("b1", false), new("C", true)]));
+        navigation.Execute(Down, rows);
+        navigation.Execute(Down, rows); // C
+        navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("c1", false), new("D", false)]));
+        navigation.Execute(Down, rows);
+        navigation.Execute(Down, rows); // D (scrolled!)
+        Assert.Equal("D", pane.SelectedEntry!.Value.Entry.Name);
+
+        switch (returnMethod)
+        {
+            case "ctrl_up":
+                navigation.Execute(BranchUp, rows); // C
+                navigation.Execute(BranchUp, rows); // B
+                navigation.Execute(BranchUp, rows); // A
+                break;
+            case "up":
+                while (pane.Cursor > 0)
+                    navigation.Execute(Up, rows);
+                break;
+            case "home":
+                navigation.Execute(Home, rows);
+                break;
+        }
+
+        Assert.Equal("A", pane.SelectedEntry!.Value.Entry.Name);
+        navigation.Execute(Collapse, rows);
+
+        Assert.Equal(0, pane.Cursor);
+        Assert.Equal("A", pane.SelectedEntry!.Value.Entry.Name);
+        Assert.Equal(BranchState.Collapsed, pane.EntryAt(0).BranchState);
+        Assert.Equal(3, pane.EntryCount); // A, ▾ S, s-child
+        Assert.Equal("S", pane.EntryAt(1).Entry.Name);
+        Assert.Equal(BranchState.Expanded, pane.EntryAt(1).BranchState);
+        Assert.Equal("s-child", pane.EntryAt(2).Entry.Name);
+
+        // Re-expanding A shows B collapsed
+        navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("a1", false), new("B", true)]));
+        Assert.Equal(BranchState.Collapsed, pane.EntryAt(2).BranchState);
     }
 
     private static DirectoryNavigation CreateSampleRoot()

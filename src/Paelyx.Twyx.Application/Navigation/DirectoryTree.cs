@@ -172,6 +172,8 @@ internal sealed class DirectoryTree
         foreach (var child in _root.Children)
             child.CancelAndDetach();
         _root.Children.Clear();
+        _segments.Clear();
+        _expandedRows.Clear();
     }
 
     private (BranchNode Owner, int EntryIndex) Locate(int row)

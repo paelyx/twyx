@@ -20,12 +20,7 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
             throw new InvalidOperationException("Navigation has already started.");
 
         _onChanged = onChanged;
-        _loader = new DirectoryLoader(read, post, () =>
-        {
-            // The viewport may have changed while reading the parent directory.
-            _navigation.Resize(_rows);
-            onChanged();
-        });
+        _loader = new DirectoryLoader(read, post, onChanged);
         return _loader.LoadAsync(_navigation.InitialRead);
     }
 

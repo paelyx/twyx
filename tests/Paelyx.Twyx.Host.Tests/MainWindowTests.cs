@@ -216,6 +216,60 @@ public class MainWindowTests : IDisposable
         await Step(Down);
     }
 
+    [Fact]
+    public async Task Draw_CollapseThreeLevelDeepBranchAfterScrollingMatchesFullRedraw()
+    {
+        var root = new DirectoryListing([
+            new("top0", false),
+            new("top1", false),
+            new("A", true),
+            new("S", true)
+        ]);
+        await Prepare(root, width: 60, height: 10); // 8 visible rows
+
+        // Expand sibling S
+        await Step(End);
+        _reads.Enqueue(new DirectoryListing([new("s-child", false)]));
+        await Step(Expand);
+        CompleteRead();
+
+        // Expand A -> B -> C (3 levels with enough items to scroll)
+        await Step(Up); // A
+        _reads.Enqueue(new DirectoryListing([
+            new("a0", false), new("a1", false), new("a2", false), new("B", true)
+        ]));
+        await Step(Expand);
+        CompleteRead();
+
+        for (var i = 0; i < 4; i++)
+            await Step(Down); // B
+        _reads.Enqueue(new DirectoryListing([
+            new("b0", false), new("b1", false), new("b2", false), new("C", true)
+        ]));
+        await Step(Expand);
+        CompleteRead();
+
+        for (var i = 0; i < 4; i++)
+            await Step(Down); // C
+        _reads.Enqueue(new DirectoryListing([
+            new("c0", false), new("c1", false), new("c2", false), new("D", false)
+        ]));
+        await Step(Expand);
+        CompleteRead();
+
+        await Step(Down);
+        await Step(Down); // inside C, viewport scrolled
+
+        // Return to A via Ctrl+↑ ×3, then collapse A in a single ←
+        await Step(BranchUp); // C
+        await Step(BranchUp); // B
+        await Step(BranchUp); // A
+        await Step(Collapse);
+
+        Assert.Equal("A", _session.Left.SelectedEntry!.Value.Entry.Name);
+        Assert.Equal(5, _session.Left.EntryCount); // top0, top1, A, ▾ S, s-child
+    }
+
     private static DirectoryListing Listing(int count) =>
         new([.. Enumerable.Range(0, count).Select(i =>
             new DirectoryEntry($"file-{i}-\u6587A\uFF9E\U0001F469\u200D\U0001F4BBe\u0301", true))]);
