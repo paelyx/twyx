@@ -6,6 +6,7 @@ using Xunit;
 
 namespace Paelyx.Twyx.Host.Tests;
 
+[Collection(nameof(HeadlessTerminal))]
 public class TerminalLoopTests
 {
     [Fact]
@@ -14,7 +15,7 @@ public class TerminalLoopTests
         var wakes = 0;
         var queue = new ConcurrentQueue<char>();
         using var cancel = new CancellationTokenSource();
-        using IInput<char> input = CreateDetachedInput(() => wakes++);
+        using IInput<char> input = HeadlessTerminal.Create(() => new ConsoleInput(() => wakes++));
         input.Initialize(queue);
         cancel.Cancel();
 
@@ -133,18 +134,35 @@ public class TerminalLoopTests
         Assert.Equal("file", session.Left.SelectedEntry?.Entry.Name);
     }
 
-    private static ConsoleInput CreateDetachedInput(Action wake)
+    [Fact]
+    public void Write_RetriesTheWholeBufferAfterAnOutputFailure()
     {
-        const string setting = "DisableRealDriverIO";
-        var previous = Environment.GetEnvironmentVariable(setting);
-        try
+        using var output = HeadlessTerminal.Create(() => new PaneOutput());
+        var buffer = new FailingBuffer();
+        buffer.SetSize(5, 1);
+        buffer.AddStr("abcde");
+        output.Write(buffer);
+
+        buffer.Move(2, 0);
+        buffer.AddStr("X");
+        buffer.FailNextWrite = true;
+        Assert.Throws<IOException>(() => output.Write(buffer));
+
+        output.Write(buffer);
+        Assert.Contains("abXde", output.GetLastOutput());
+    }
+
+    private sealed class FailingBuffer : OutputBufferImpl, IOutputBuffer
+    {
+        public bool FailNextWrite { get; set; }
+
+        IReadOnlyList<RasterImageCommand> IOutputBuffer.GetRasterImages()
         {
-            Environment.SetEnvironmentVariable(setting, "1");
-            return new ConsoleInput(wake);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(setting, previous);
+            if (!FailNextWrite)
+                return GetRasterImages();
+
+            FailNextWrite = false;
+            throw new IOException("Simulated write failure");
         }
     }
 }

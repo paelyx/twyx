@@ -1,3 +1,4 @@
+using System.Drawing;
 using Paelyx.Twyx.Application.Navigation;
 using Terminal.Gui.Drawing;
 using Terminal.Gui.ViewBase;
@@ -9,11 +10,18 @@ internal sealed class MainWindow : Runnable
 {
     private readonly NavigationSession _navigation;
     private readonly TerminalTheme _theme;
+    private readonly DirectoryPaneRenderer _left;
+    private readonly DirectoryPaneRenderer _right;
+    private Cell[,]? _contents;
+    private Rectangle _viewport;
+    private bool _partialDraw;
 
     public MainWindow(NavigationSession navigation, TerminalTheme theme)
     {
         _navigation = navigation;
         _theme = theme;
+        _left = new DirectoryPaneRenderer(this, navigation.Left, theme);
+        _right = new DirectoryPaneRenderer(this, navigation.Right, theme);
         ViewportChanged += (_, _) => _navigation.Resize(Math.Max(0, Viewport.Height - 2));
         Title = "Twyx";
         CanFocus = false;
@@ -26,8 +34,28 @@ internal sealed class MainWindow : Runnable
         });
     }
 
+    public void NavigationChanged()
+    {
+        // Keep any pending full refresh. Multiple commands are compared with the last drawn frame.
+        if (!NeedsDraw)
+        {
+            _partialDraw = true;
+            SetNeedsDraw();
+        }
+    }
+
+    // Terminal.Gui unions pending rectangles, including the space between the two cursors.
+    protected override bool OnClearingViewport()
+    {
+        _partialDraw &= _contents is not null && _contents == ScreenContents && _viewport == Viewport;
+        return _partialDraw;
+    }
+
     protected override bool OnDrawingContent(DrawContext? context)
     {
+        var full = !_partialDraw;
+        _partialDraw = false;
+        _contents = null;
         var width = Viewport.Width;
         var height = Viewport.Height;
         if (width < 3 || height < 2)
@@ -37,9 +65,13 @@ internal sealed class MainWindow : Runnable
         var left = available / 2;
         var right = available - left;
 
-        DrawFrame(left, right, height);
-        DirectoryPaneRenderer.Draw(this, 1, left, _navigation.Left, _navigation.Active == _navigation.Left);
-        DirectoryPaneRenderer.Draw(this, left + 2, right, _navigation.Right, _navigation.Active == _navigation.Right);
+        if (full)
+            DrawFrame(left, right, height);
+
+        _left.Draw(1, left, _navigation.Active == _navigation.Left, full);
+        _right.Draw(left + 2, right, _navigation.Active == _navigation.Right, full);
+        _viewport = Viewport;
+        _contents = ScreenContents;
         return true;
     }
 

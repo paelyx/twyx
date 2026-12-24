@@ -34,6 +34,7 @@ public class ScreenChangesTests
 
     [Theory]
     [InlineData("long", "lo  ", "..##")]
+    [InlineData("A\uFF9E  ", "x   ", "##..")]
     [InlineData("文字", "a   ", "####")]
     [InlineData("e\u0301   ", "é   ", "....")]
     [InlineData("1234", "1235", "...#")]

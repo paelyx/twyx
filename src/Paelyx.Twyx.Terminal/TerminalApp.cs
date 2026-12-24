@@ -55,7 +55,7 @@ public static class TerminalApp
         void OnFirstDraw(object? sender, DrawEventArgs args)
         {
             window.DrawComplete -= OnFirstDraw;
-            _ = session.StartAsync(action => wakeup.Post(app, action), window.SetNeedsDraw);
+            _ = session.StartAsync(action => wakeup.Post(app, action), window.NavigationChanged);
         }
         // ReSharper restore AccessToDisposedClosure
     }

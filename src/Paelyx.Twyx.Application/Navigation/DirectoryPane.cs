@@ -18,7 +18,7 @@ public sealed class DirectoryPane
 
     // Keep the last directory and position for recovery, but expose only the current rows.
     internal DirectoryListing? Listing { get; private set; }
-    private DirectoryListing? VisibleListing => _pendingRead is null ? Listing : null;
+    public DirectoryListing? VisibleListing => _pendingRead is null ? Listing : null;
     private ImmutableArray<DirectoryEntry> Entries => VisibleListing?.Entries ?? [];
 
     public DirectoryReadError? ReadError => VisibleListing?.Error;
