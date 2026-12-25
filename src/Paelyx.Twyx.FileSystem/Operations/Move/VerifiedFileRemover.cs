@@ -22,6 +22,16 @@ internal static class VerifiedFileRemover
         out int? win32Error)
     {
         win32Error = null;
+        using var parents = new DirectoryGuard();
+        if (record.Parent is not null &&
+            (record.Parent.VerifyAndHold(parents, destination: false) is not null ||
+             record.Parent.VerifyAndHold(parents, destination: true) is not null))
+        {
+            if (parents.OpenError != 0)
+                win32Error = parents.OpenError;
+            return VerifiedFileRemovalOutcome.Failed;
+        }
+
         var srcWin32 = Win32PathHelper.ToExtendedPath(record.SourcePath);
         var dstWin32 = Win32PathHelper.ToExtendedPath(record.DestinationPath);
 
@@ -60,13 +70,17 @@ internal static class VerifiedFileRemover
         // Verify both handles still refer to the exact same object IDs captured at copy time.
         if (!FileIdentity.TryGetFromHandle(srcHandle, out var currentSrcId) ||
             !FileIdentity.SameId(currentSrcId, record.SourceId) ||
+            (currentSrcId.Attributes & Win32Constants.FileAttributeDirectory) != 0 ||
+            !DirectoryGuard.IsSupported(record.SourcePath, currentSrcId) ||
             (currentSrcId.Attributes & Win32Constants.FileAttributeReadOnly) != 0)
         {
             return VerifiedFileRemovalOutcome.Failed;
         }
 
         if (!FileIdentity.TryGetFromHandle(dstHandle, out var currentDstId) ||
-            !FileIdentity.SameId(currentDstId, record.DestinationId))
+            !FileIdentity.SameId(currentDstId, record.DestinationId) ||
+            (currentDstId.Attributes & Win32Constants.FileAttributeDirectory) != 0 ||
+            !DirectoryGuard.IsSupported(record.DestinationPath, currentDstId))
         {
             return VerifiedFileRemovalOutcome.Failed;
         }

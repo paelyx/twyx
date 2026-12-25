@@ -11,11 +11,13 @@ internal static class VerifiedDirectoryRemover
     {
         win32Error = null;
 
-        // Verify copied directory still exists and keeps its expected FileObjectId.
-        if (!FileIdentity.TryGet(dir.DestinationPath, out var currentDstId) ||
-            !FileIdentity.SameId(currentDstId, dir.DestinationId) ||
-            (currentDstId.Attributes & Win32Constants.FileAttributeDirectory) == 0)
+        // Pin source ancestors (excluding dir itself so DeleteAccess succeeds) and destination chain including dir.
+        using var parents = new DirectoryGuard();
+        if ((dir.Parent is not null && dir.Parent.VerifyAndHold(parents, destination: false) is not null) ||
+            dir.VerifyAndHold(parents, destination: true) is not null)
         {
+            if (parents.OpenError != 0)
+                win32Error = parents.OpenError;
             return false;
         }
 

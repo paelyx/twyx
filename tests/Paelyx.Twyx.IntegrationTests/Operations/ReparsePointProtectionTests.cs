@@ -245,5 +245,97 @@ public class ReparsePointProtectionTests : IDisposable
         File.ReadAllText(original).Should().Be("keep");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CrossVolumeMove_StopsBeforeDeletingThroughJunctionAppearingDuringRemoval(bool replaceDestination)
+    {
+        var src = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "src")).FullName;
+        var sub = Directory.CreateDirectory(Path.Combine(src, "sub")).FullName;
+        var dst = Path.Combine(_temp.RootPath, "dst");
+        var saved = Path.Combine(_temp.RootPath, "saved");
+        File.WriteAllText(Path.Combine(src, "first"), "one");
+        File.WriteAllText(Path.Combine(sub, "second"), "two");
+        var replaced = false;
+
+        var result = MoveEngine.ExecuteCrossVolumeMove(src, dst, isDirectory: true, progress =>
+        {
+            if (replaced || progress.Phase != FileOperationPhase.RemovingOriginals || progress.ItemsProcessed != 1)
+                return;
+
+            replaced = true;
+            var targetSub = replaceDestination ? Path.Combine(dst, "sub") : sub;
+            Directory.Move(targetSub, saved);
+            _temp.CreateJunction(targetSub, saved);
+        }, CancellationToken.None);
+
+        replaced.Should().BeTrue();
+        result.Succeeded.Should().BeFalse();
+        result.ErrorCode.Should().Be(FileOperationErrorCode.PartialCompletion);
+        result.MoveStopReason.Should().Be(MoveStopReason.VerificationFailed);
+        result.DeletedCount.Should().Be(1);
+        File.ReadAllText(Path.Combine(saved, "second")).Should().Be("two");
+        File.ReadAllText(Path.Combine(replaceDestination ? sub : Path.Combine(dst, "sub"), "second")).Should().Be("two");
+    }
+
+    [Fact]
+    public void CrossVolumeMove_StopsBeforeRemovingNestedDirectoryThroughJunction()
+    {
+        var src = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "src")).FullName;
+        var sub = Directory.CreateDirectory(Path.Combine(src, "sub")).FullName;
+        Directory.CreateDirectory(Path.Combine(sub, "nested"));
+        var dst = Path.Combine(_temp.RootPath, "dst");
+        var saved = Path.Combine(_temp.RootPath, "saved");
+        File.WriteAllText(Path.Combine(src, "first"), "one");
+        var replaced = false;
+
+        var result = MoveEngine.ExecuteCrossVolumeMove(src, dst, isDirectory: true, progress =>
+        {
+            if (replaced || progress.Phase != FileOperationPhase.RemovingOriginals || progress.ItemsProcessed != 1)
+                return;
+
+            replaced = true;
+            Directory.Move(sub, saved);
+            _temp.CreateJunction(sub, saved);
+        }, CancellationToken.None);
+
+        replaced.Should().BeTrue();
+        result.Succeeded.Should().BeFalse();
+        result.ErrorCode.Should().Be(FileOperationErrorCode.PartialCompletion);
+        result.MoveStopReason.Should().Be(MoveStopReason.RemovalFailed);
+        result.DeletedCount.Should().Be(1);
+        Directory.Exists(Path.Combine(saved, "nested")).Should().BeTrue();
+        Directory.Exists(Path.Combine(dst, "sub", "nested")).Should().BeTrue();
+    }
+
+    [Fact]
+    public void CrossVolumeMove_StopsWhenSourceParentBecomesJunctionBeforeVerification()
+    {
+        var parent = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "parent")).FullName;
+        var src = Directory.CreateDirectory(Path.Combine(parent, "src")).FullName;
+        var dst = Path.Combine(_temp.RootPath, "dst");
+        var saved = Path.Combine(_temp.RootPath, "saved");
+        File.WriteAllText(Path.Combine(src, "file"), "one");
+
+        var result = MoveEngine.ExecuteCrossVolumeMove(
+            src,
+            dst,
+            isDirectory: true,
+            _ => { },
+            CancellationToken.None,
+            beforeVerificationHook: _ =>
+            {
+                Directory.Move(parent, saved);
+                _temp.CreateJunction(parent, saved);
+            });
+
+        result.Succeeded.Should().BeFalse();
+        result.ErrorCode.Should().Be(FileOperationErrorCode.PartialCompletion);
+        result.MoveStopReason.Should().Be(MoveStopReason.SourceChanged);
+        result.DeletedCount.Should().Be(0);
+        File.ReadAllText(Path.Combine(saved, "src", "file")).Should().Be("one");
+        File.ReadAllText(Path.Combine(dst, "file")).Should().Be("one");
+    }
+
     public void Dispose() => _temp.Dispose();
 }

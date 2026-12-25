@@ -9,4 +9,5 @@ internal sealed record CopiedFileRecord(
     long Size,
     DateTime LastWriteTimeUtc,
     FileObjectId SourceId,
-    FileObjectId DestinationId);
+    FileObjectId DestinationId,
+    CopiedDirectoryRecord? Parent = null);

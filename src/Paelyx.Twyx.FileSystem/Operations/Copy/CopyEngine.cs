@@ -34,7 +34,15 @@ internal static class CopyEngine
             return new CopyExecutionResult(FileOperationResult.Failure(
                 kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource), null);
 
+        var sourceParent = PathComparison.GetParentPath(displaySource)!;
         var destParent = PathComparison.GetParentPath(displayDest)!;
+        FileObjectId sourceParentId = default;
+        FileObjectId destParentId = default;
+        if (captureSnapshot &&
+            (!FileIdentity.TryGet(sourceParent, out sourceParentId) ||
+             !FileIdentity.TryGet(destParent, out destParentId)))
+            return new CopyExecutionResult(FileOperationResult.Failure(
+                kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource), null);
 
         // 1. Scan source tree (including empty directories), rejecting unsupported reparse points before writing.
         reportProgress(new FileOperationProgress(kind, FileOperationPhase.Scanning, IsIndeterminate: true, CanCancel: true));
@@ -85,7 +93,9 @@ internal static class CopyEngine
             if (publishErr is not null)
                 return CleanupAndFail(publishErr, stagingPath, ownedTracker, beforeCleanupHookForTest);
 
-            var snapshot = BuildSnapshot(captureSnapshot, sourceInspection.IsDirectory, displaySource, displayDest, copiedDirs, copiedFiles);
+            var snapshot = BuildSnapshot(
+                captureSnapshot, sourceInspection.IsDirectory, displaySource, displayDest,
+                sourceParentId, destParentId, copiedDirs, copiedFiles);
             var success = FileOperationResult.Success(
                 kind,
                 sourcePath: displaySource,
@@ -138,16 +148,22 @@ internal static class CopyEngine
 
     private static FileOperationResult? CopyDirectoryTree(CopyTransferState state, CopyScanResult scan, CancellationToken token)
     {
+        var dirRecords = state.CopiedDirs is not null
+            ? new Dictionary<ScannedDirectory, CopiedDirectoryRecord>(scan.Directories.Count)
+            : null;
+
         // Record root staging directory for snapshot (its FileObjectId is preserved on same-volume rename).
-        if (state.CopiedDirs is not null && state.OwnedTracker.RootDirectoryId is { } rootDestId)
+        if (state.CopiedDirs is not null && dirRecords is not null && state.OwnedTracker.RootDirectoryId is { } rootDestId)
         {
             var rootSrc = scan.Directories[0];
-            state.CopiedDirs.Add(new CopiedDirectoryRecord(
+            var rootRecord = new CopiedDirectoryRecord(
                 rootSrc.FullPath,
                 state.DisplayDest,
                 rootSrc.Id,
                 rootDestId,
-                rootSrc.Depth));
+                rootSrc.Depth);
+            state.CopiedDirs.Add(rootRecord);
+            dirRecords[rootSrc] = rootRecord;
         }
 
         // Create all subdirectories explicitly via CreateDirectoryW (no silent nested creation) and track every ID.
@@ -186,12 +202,18 @@ internal static class CopyEngine
 
             state.OwnedTracker.RecordCreated(stagedDir, createdDirId, isDirectory: true);
 
-            state.CopiedDirs?.Add(new CopiedDirectoryRecord(
-                dir.FullPath,
-                Path.Combine(state.DisplayDest, dir.RelativePath),
-                dir.Id,
-                createdDirId,
-                dir.Depth));
+            if (state.CopiedDirs is not null && dirRecords is not null)
+            {
+                var dirRecord = new CopiedDirectoryRecord(
+                    dir.FullPath,
+                    Path.Combine(state.DisplayDest, dir.RelativePath),
+                    dir.Id,
+                    createdDirId,
+                    dir.Depth,
+                    dir.Parent is not null ? dirRecords[dir.Parent] : null);
+                state.CopiedDirs.Add(dirRecord);
+                dirRecords[dir] = dirRecord;
+            }
 
             state.CompletedItems++;
             if (state.TotalBytes == 0)
@@ -230,7 +252,8 @@ internal static class CopyEngine
                     file.Size,
                     file.LastWriteTimeUtc,
                     file.Id,
-                    createdFileId));
+                    createdFileId,
+                    file.Parent is not null && dirRecords is not null ? dirRecords[file.Parent] : null));
             }
         }
 
@@ -358,6 +381,8 @@ internal static class CopyEngine
         bool isDirectory,
         string displaySource,
         string displayDest,
+        FileObjectId sourceParentId,
+        FileObjectId destParentId,
         List<CopiedDirectoryRecord>? copiedDirs,
         List<CopiedFileRecord>? copiedFiles)
     {
@@ -368,7 +393,8 @@ internal static class CopyEngine
             .OrderByDescending(static d => d.Depth)
             .ToList();
 
-        return new CopySnapshot(isDirectory, displaySource, displayDest, dirsBottomUp, copiedFiles!);
+        return new CopySnapshot(
+            isDirectory, displaySource, displayDest, sourceParentId, destParentId, dirsBottomUp, copiedFiles!);
     }
 
     private static FileOperationResult CreateCancelFailure(FileOperationKind kind, string displaySource, string displayDest) =>

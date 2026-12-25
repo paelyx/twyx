@@ -101,6 +101,22 @@ internal static class MoveEngine
         var snapshot = copyExec.Snapshot;
         beforeVerificationHook?.Invoke(snapshot);
 
+        using var parents = new DirectoryGuard();
+        if (parents.HoldChain(sourceParent, expected: snapshot.SourceParentId) != FileOperationErrorCode.None)
+            return StopBeforeRemoval(snapshot, displaySource, displayDest, sourceParent, destParent, sourceParent, MoveStopReason.SourceChanged);
+
+        if (parents.HoldChain(destParent, expected: snapshot.DestinationParentId) != FileOperationErrorCode.None)
+        {
+            return StopBeforeRemoval(
+                snapshot,
+                displaySource,
+                displayDest,
+                sourceParent,
+                destParent,
+                destParent,
+                MoveSnapshotVerifier.DestinationFailure(destParent, MoveStopReason.DestinationChanged));
+        }
+
         var treeVerifyFailure = VerifySnapshotTrees(snapshot, displaySource, displayDest, sourceParent, destParent, reportProgress, token);
         if (treeVerifyFailure is not null)
             return treeVerifyFailure;

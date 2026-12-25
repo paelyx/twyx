@@ -36,8 +36,12 @@ internal static class MoveSnapshotVerifier
         {
             token.ThrowIfCancellationRequested();
             var path = destination ? dir.DestinationPath : dir.SourcePath;
-            if (expected.ContainsKey(path) || !Matches(path, destination ? dir.DestinationId : dir.SourceId, directory: true))
+            if (expected.ContainsKey(path))
                 return path;
+
+            using var guard = new DirectoryGuard();
+            if (dir.VerifyAndHold(guard, destination) is { } failedPath)
+                return failedPath;
 
             string? mismatch = null;
             var error = Win32DirectoryEnumerator.Enumerate(path, data =>
