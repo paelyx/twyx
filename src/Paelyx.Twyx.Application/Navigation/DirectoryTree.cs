@@ -174,6 +174,7 @@ internal sealed class DirectoryTree
         _root.Children.Clear();
         _segments.Clear();
         _expandedRows.Clear();
+        Count = Listing.Entries.Length;
     }
 
     private (BranchNode Owner, int EntryIndex) Locate(int row)

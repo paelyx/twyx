@@ -52,7 +52,7 @@ internal sealed class UiWakeup : IDisposable
         var delay = timers is TimedEvents events && events.CheckTimers(out var due)
             ? Math.Clamp(due, 1, pollMilliseconds)
             : pollMilliseconds;
-        
+
         return _signal.WaitOne(delay);
     }
 
