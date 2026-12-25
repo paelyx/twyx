@@ -1,6 +1,7 @@
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.FileSystem;
 using Xunit;
@@ -16,29 +17,36 @@ public sealed class DirectoryReaderTests : IDisposable
     [Fact]
     public void Read_ListsOnlyImmediateChildrenAndDistinguishesDirectories()
     {
-        var expected = Prepare(_directory);
+        var testData = new Builder()
+            .WithDirectory("folder", nestedFile: "nested.txt")
+            .WithFile("file.txt");
+        Prepare(testData);
 
         var listing = DirectoryReader.Read(_directory.FullName, CancellationToken.None);
 
-        Assert.Null(listing.Error);
-        Assert.Equivalent(expected, listing.Entries, strict: true);
+        var actualError = listing.Error;
+        actualError.Should().BeNull();
+
+        var actualEntries = listing.Entries;
+        actualEntries.Should().BeEquivalentTo(testData.ExpectedEntries);
     }
 
     [Fact]
     public void Read_IncludesHiddenAndSystemEntriesInFileSystemOrder()
     {
-        var hidden = _directory.CreateSubdirectory("hidden");
-        hidden.Attributes |= FileAttributes.Hidden;
-        var file = Path.Combine(_directory.FullName, "system.txt");
-        File.WriteAllText(file, "");
-        File.SetAttributes(file, FileAttributes.System);
-        var expected = _directory.EnumerateFileSystemInfos()
-            .Select(item => new DirectoryEntry(item.Name, item is DirectoryInfo)).ToArray();
+        var testData = new Builder()
+            .WithDirectory("hidden", FileAttributes.Hidden)
+            .WithFile("system.txt", FileAttributes.System);
+        Prepare(testData);
+        var expectedEntries = _directory.EnumerateFileSystemInfos()
+            .Select(item => new DirectoryEntry(item.Name, item is DirectoryInfo))
+            .ToArray();
 
         var listing = DirectoryReader.Read(_directory.FullName, CancellationToken.None);
 
-        Assert.Equal(2, expected.Length);
-        Assert.Equal(expected, listing.Entries);
+        expectedEntries.Should().HaveCount(2);
+        var actualEntries = listing.Entries;
+        actualEntries.Should().Equal(expectedEntries);
     }
 
     [Fact]
@@ -54,8 +62,11 @@ public sealed class DirectoryReaderTests : IDisposable
             _directory.SetAccessControl(restricted);
             var listing = DirectoryReader.Read(_directory.FullName, CancellationToken.None);
 
-            Assert.Equal(DirectoryReadError.AccessDenied, listing.Error);
-            Assert.Empty(listing.Entries);
+            var actualError = listing.Error;
+            actualError.Should().Be(DirectoryReadError.AccessDenied);
+
+            var actualEntries = listing.Entries;
+            actualEntries.Should().BeEmpty();
         }
         finally
         {
@@ -69,8 +80,11 @@ public sealed class DirectoryReaderTests : IDisposable
     {
         var listing = DirectoryReader.Read("invalid\0path", CancellationToken.None);
 
-        Assert.Equal(DirectoryReadError.ReadFailed, listing.Error);
-        Assert.Empty(listing.Entries);
+        var actualError = listing.Error;
+        actualError.Should().Be(DirectoryReadError.ReadFailed);
+
+        var actualEntries = listing.Entries;
+        actualEntries.Should().BeEmpty();
     }
 
     [Fact]
@@ -78,8 +92,11 @@ public sealed class DirectoryReaderTests : IDisposable
     {
         var listing = DirectoryReader.Read(_directory.FullName, CancellationToken.None);
 
-        Assert.Null(listing.Error);
-        Assert.Empty(listing.Entries);
+        var actualError = listing.Error;
+        actualError.Should().BeNull();
+
+        var actualEntries = listing.Entries;
+        actualEntries.Should().BeEmpty();
     }
 
     [Fact]
@@ -89,8 +106,11 @@ public sealed class DirectoryReaderTests : IDisposable
 
         var listing = DirectoryReader.Read(path, CancellationToken.None);
 
-        Assert.Equal(DirectoryReadError.ReadFailed, listing.Error);
-        Assert.Empty(listing.Entries);
+        var actualError = listing.Error;
+        actualError.Should().Be(DirectoryReadError.ReadFailed);
+
+        var actualEntries = listing.Entries;
+        actualEntries.Should().BeEmpty();
     }
 
     [Theory]
@@ -98,19 +118,54 @@ public sealed class DirectoryReaderTests : IDisposable
     [InlineData(false)]
     public void Read_CanceledTokenStopsEnumeration(bool empty)
     {
+        var testData = new Builder();
         if (!empty)
-            _directory.CreateSubdirectory("folder");
+            testData.WithDirectory("folder");
+        Prepare(testData);
         var token = new CancellationToken(canceled: true);
 
-        Assert.Throws<OperationCanceledException>(() => DirectoryReader.Read(_directory.FullName, token));
+        FluentActions.Invoking(() => DirectoryReader.Read(_directory.FullName, token))
+            .Should().Throw<OperationCanceledException>();
     }
 
-    private static DirectoryEntry[] Prepare(DirectoryInfo directory)
+    private void Prepare(Builder testData)
     {
-        var child = directory.CreateSubdirectory("folder");
-        File.WriteAllText(Path.Combine(child.FullName, "nested.txt"), "");
-        File.WriteAllText(Path.Combine(directory.FullName, "file.txt"), "");
+        foreach (var dir in testData.Directories)
+        {
+            var created = _directory.CreateSubdirectory(dir.Name);
+            if (dir.Attributes != FileAttributes.Normal)
+                created.Attributes |= dir.Attributes;
+            if (dir.NestedFile is not null)
+                File.WriteAllText(Path.Combine(created.FullName, dir.NestedFile), "");
+        }
 
-        return [new DirectoryEntry("folder", true), new DirectoryEntry("file.txt", false)];
+        foreach (var file in testData.Files)
+        {
+            var path = Path.Combine(_directory.FullName, file.Name);
+            File.WriteAllText(path, "");
+            if (file.Attributes != FileAttributes.Normal)
+                File.SetAttributes(path, file.Attributes);
+        }
+    }
+
+    private sealed class Builder
+    {
+        public List<(string Name, FileAttributes Attributes, string? NestedFile)> Directories { get; } = [];
+        public List<(string Name, FileAttributes Attributes)> Files { get; } = [];
+        public List<DirectoryEntry> ExpectedEntries { get; } = [];
+
+        public Builder WithDirectory(string name, FileAttributes attributes = FileAttributes.Normal, string? nestedFile = null)
+        {
+            Directories.Add((name, attributes, nestedFile));
+            ExpectedEntries.Add(new DirectoryEntry(name, true));
+            return this;
+        }
+
+        public Builder WithFile(string name, FileAttributes attributes = FileAttributes.Normal)
+        {
+            Files.Add((name, attributes));
+            ExpectedEntries.Add(new DirectoryEntry(name, false));
+            return this;
+        }
     }
 }

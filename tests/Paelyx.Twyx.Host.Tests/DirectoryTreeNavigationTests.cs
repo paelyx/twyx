@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Xunit;
 using static Paelyx.Twyx.Application.Navigation.NavigationCommand;
@@ -10,52 +11,52 @@ public class DirectoryTreeNavigationTests
     [Fact]
     public void Expand_SecondPressEntersFirstChildAndEnterOpensNestedDirectory()
     {
-        var navigation = CreateSampleRoot();
+        var navigation = Prepare(new Builder().WithSampleRoot());
         var pane = navigation.Left;
 
         navigation.Execute(Down, 10);
         navigation.Execute(Down, 10); // Папка3
         var expandRequest = navigation.Execute(Expand, 10)!;
 
-        Assert.Equal(Path.Combine("root", "Папка3"), expandRequest.Path);
-        Assert.Equal(2, pane.Cursor);
-        Assert.Equal(BranchState.Loading, pane.SelectedEntry!.Value.BranchState);
-        Assert.Null(navigation.Execute(Expand, 10)); // ignored while loading
+        expandRequest.Path.Should().Be(Path.Combine("root", "Папка3"));
+        pane.Cursor.Should().Be(2);
+        pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Loading);
+        navigation.Execute(Expand, 10).Should().BeNull(); // ignored while loading
 
         expandRequest.Complete(new DirectoryListing([
             new("Проекты", true),
             new("заметки.txt", false)
         ]));
 
-        Assert.Equal("root", pane.Path);
-        Assert.Equal(2, pane.Cursor);
-        Assert.Equal(6, pane.EntryCount);
-        Assert.Equal(4, navigation.Right.EntryCount); // independent pane state
-        Assert.Equal(BranchState.Expanded, pane.EntryAt(2).BranchState);
-        Assert.Equal(Path.Combine("root", "Папка3", "Проекты"), pane.EntryAt(3).FullPath);
-        Assert.Equal(1, pane.EntryAt(3).Depth);
+        pane.Path.Should().Be("root");
+        pane.Cursor.Should().Be(2);
+        pane.EntryCount.Should().Be(6);
+        navigation.Right.EntryCount.Should().Be(4); // independent pane state
+        pane.EntryAt(2).BranchState.Should().Be(BranchState.Expanded);
+        pane.EntryAt(3).FullPath.Should().Be(Path.Combine("root", "Папка3", "Проекты"));
+        pane.EntryAt(3).Depth.Should().Be(1);
 
         // Second → moves to first child without starting a new read.
-        Assert.Null(navigation.Execute(Expand, 10));
-        Assert.Equal(3, pane.Cursor);
-        Assert.Equal("Проекты", pane.SelectedEntry!.Value.Entry.Name);
+        navigation.Execute(Expand, 10).Should().BeNull();
+        pane.Cursor.Should().Be(3);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Проекты");
 
         // Enter on nested folder replaces root listing and clears all expansions.
         var openRequest = navigation.Execute(Open, 10)!;
-        Assert.Equal(Path.Combine("root", "Папка3", "Проекты"), openRequest.Path);
+        openRequest.Path.Should().Be(Path.Combine("root", "Папка3", "Проекты"));
         openRequest.Complete(new DirectoryListing([new("план.txt", false)]));
 
-        Assert.Equal(openRequest.Path, pane.Path);
-        Assert.Equal(1, pane.EntryCount);
-        Assert.Equal(0, pane.Cursor);
-        Assert.Equal(0, pane.EntryAt(0).Depth);
-        Assert.Equal("план.txt", pane.SelectedEntry!.Value.Entry.Name);
+        pane.Path.Should().Be(openRequest.Path);
+        pane.EntryCount.Should().Be(1);
+        pane.Cursor.Should().Be(0);
+        pane.EntryAt(0).Depth.Should().Be(0);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("план.txt");
     }
 
     [Fact]
     public void Collapse_FromDeepFileAndExpandedFoldersForgetsDescendantsAndKeepsSiblings()
     {
-        var navigation = CreateSampleRoot();
+        var navigation = Prepare(new Builder().WithSampleRoot());
         var pane = navigation.Left;
 
         // Expand Папка1 (sibling that must survive)
@@ -74,42 +75,42 @@ public class DirectoryTreeNavigationTests
         navigation.Execute(Expand, 10); // cursor -> Проекты (row 4)
         navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([new("план.txt", false)]));
         navigation.Execute(Expand, 10); // cursor -> план.txt (row 5)
-        Assert.Equal("план.txt", pane.SelectedEntry!.Value.Entry.Name);
-        Assert.Equal(2, pane.SelectedEntry!.Value.Depth);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("план.txt");
+        pane.SelectedEntry!.Value.Depth.Should().Be(2);
 
         // First ← collapses Проекты and selects Проекты
         navigation.Execute(Collapse, 10);
-        Assert.Equal(4, pane.Cursor);
-        Assert.Equal("Проекты", pane.SelectedEntry!.Value.Entry.Name);
-        Assert.Equal(BranchState.Collapsed, pane.SelectedEntry!.Value.BranchState);
+        pane.Cursor.Should().Be(4);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Проекты");
+        pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Collapsed);
 
         // Second ← from collapsed Проекты inside Папка3 collapses Папка3 and selects Папка3
         navigation.Execute(Collapse, 10);
-        Assert.Equal(3, pane.Cursor);
-        Assert.Equal("Папка3", pane.SelectedEntry!.Value.Entry.Name);
-        Assert.Equal(BranchState.Collapsed, pane.SelectedEntry!.Value.BranchState);
+        pane.Cursor.Should().Be(3);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Папка3");
+        pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Collapsed);
 
         // Sibling Папка1 is still expanded
-        Assert.Equal(BranchState.Expanded, pane.EntryAt(0).BranchState);
-        Assert.Equal(5, pane.EntryCount);
+        pane.EntryAt(0).BranchState.Should().Be(BranchState.Expanded);
+        pane.EntryCount.Should().Be(5);
 
         // Re-expanding Папка3 reads disk again and does not remember Проекты expansion
         var reread = navigation.Execute(Expand, 10)!;
         reread.Complete(new DirectoryListing([new("Проекты", true), new("заметки.txt", false)]));
-        Assert.Equal(BranchState.Collapsed, pane.EntryAt(4).BranchState);
+        pane.EntryAt(4).BranchState.Should().Be(BranchState.Collapsed);
 
         // ← on ordinary top-level row stays put
         navigation.Execute(End, 10); // Папка4
         var versionBefore = pane.ContentVersion;
         navigation.Execute(Collapse, 10);
-        Assert.Equal("Папка4", pane.SelectedEntry!.Value.Entry.Name);
-        Assert.Equal(versionBefore, pane.ContentVersion);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Папка4");
+        pane.ContentVersion.Should().Be(versionBefore);
     }
 
     [Fact]
     public void BranchUpAndDown_FollowNotesExampleAndParentPriority()
     {
-        var navigation = CreateSampleRoot();
+        var navigation = Prepare(new Builder().WithSampleRoot());
         var pane = navigation.Left;
 
         // Expand Папка3 (row 2)
@@ -140,140 +141,132 @@ public class DirectoryTreeNavigationTests
 
         // Put cursor on заметки.txt (row 5)
         navigation.Execute(Up, 10);
-        Assert.Equal("заметки.txt", pane.SelectedEntry!.Value.Entry.Name);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("заметки.txt");
 
         // Ctrl+↑ from заметки.txt skips Проекты and selects direct parent Папка3 (row 2)
         navigation.Execute(BranchUp, 10);
-        Assert.Equal(2, pane.Cursor);
-        Assert.Equal("Папка3", pane.SelectedEntry!.Value.Entry.Name);
-        Assert.Equal(BranchState.Expanded, pane.EntryAt(3).BranchState); // Проекты still expanded
+        pane.Cursor.Should().Be(2);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Папка3");
+        pane.EntryAt(3).BranchState.Should().Be(BranchState.Expanded); // Проекты still expanded
 
         // Ctrl+↑ at top-level Папка3 with no expanded folder above stays at row 2
         navigation.Execute(BranchUp, 10);
-        Assert.Equal(2, pane.Cursor);
+        pane.Cursor.Should().Be(2);
 
         // Ctrl+↓ from Папка3 goes to nested Проекты (row 3)
         navigation.Execute(BranchDown, 10);
-        Assert.Equal(3, pane.Cursor);
-        Assert.Equal("Проекты", pane.SelectedEntry!.Value.Entry.Name);
+        pane.Cursor.Should().Be(3);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Проекты");
 
         // Move back to заметки.txt (row 5), Ctrl+↓ goes to Папка4 (row 6)
         navigation.Execute(Down, 10); // план.txt
         navigation.Execute(Down, 10); // заметки.txt
         navigation.Execute(BranchDown, 10);
-        Assert.Equal(6, pane.Cursor);
-        Assert.Equal("Папка4", pane.SelectedEntry!.Value.Entry.Name);
+        pane.Cursor.Should().Be(6);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Папка4");
 
         // Ctrl+↓ at last expanded folder stops
         navigation.Execute(BranchDown, 10);
-        Assert.Equal(6, pane.Cursor);
+        pane.Cursor.Should().Be(6);
 
         // Ctrl+↑ from top-level Папка4 goes to previous expanded folder in list order (Проекты, row 3)
         navigation.Execute(BranchUp, 10);
-        Assert.Equal(3, pane.Cursor);
-        Assert.Equal("Проекты", pane.SelectedEntry!.Value.Entry.Name);
+        pane.Cursor.Should().Be(3);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Проекты");
 
         // Ctrl+↑ from nested Проекты goes to direct parent Папка3 (row 2)
         navigation.Execute(BranchUp, 10);
-        Assert.Equal(2, pane.Cursor);
-        Assert.Equal("Папка3", pane.SelectedEntry!.Value.Entry.Name);
+        pane.Cursor.Should().Be(2);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Папка3");
 
         // From Папка3, ← collapses Папка3 together with nested Проекты
         navigation.Execute(Collapse, 10);
-        Assert.Equal(2, pane.Cursor);
-        Assert.Equal(BranchState.Collapsed, pane.EntryAt(2).BranchState);
-        Assert.Equal("Папка4", pane.EntryAt(3).Entry.Name);
-        Assert.Equal(BranchState.Expanded, pane.EntryAt(3).BranchState);
+        pane.Cursor.Should().Be(2);
+        pane.EntryAt(2).BranchState.Should().Be(BranchState.Collapsed);
+        pane.EntryAt(3).Entry.Name.Should().Be("Папка4");
+        pane.EntryAt(3).BranchState.Should().Be(BranchState.Expanded);
     }
 
     [Fact]
     public void BranchUpAndDown_FallBackToUpAndDownWhenNoBranchesAreExpanded()
     {
-        var navigation = CreateSampleRoot();
+        var navigation = Prepare(new Builder().WithSampleRoot());
         var pane = navigation.Left;
 
         navigation.Execute(BranchDown, 10);
-        Assert.Equal(1, pane.Cursor);
+        pane.Cursor.Should().Be(1);
         navigation.Execute(BranchUp, 10);
-        Assert.Equal(0, pane.Cursor);
+        pane.Cursor.Should().Be(0);
 
         // A failed expand clears expanded state, so Ctrl+↑/↓ still act as ↑/↓.
         navigation.Execute(Expand, 10)!.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
-        Assert.False(pane.EntryAt(0).IsExpanded);
-        Assert.Equal(DirectoryReadError.AccessDenied, pane.EntryAt(0).BranchError);
+        pane.EntryAt(0).IsExpanded.Should().BeFalse();
+        pane.EntryAt(0).BranchError.Should().Be(DirectoryReadError.AccessDenied);
 
         navigation.Execute(BranchDown, 10);
-        Assert.Equal(1, pane.Cursor);
+        pane.Cursor.Should().Be(1);
         navigation.Execute(BranchUp, 10);
-        Assert.Equal(0, pane.Cursor);
+        pane.Cursor.Should().Be(0);
     }
 
     [Fact]
     public void Expand_EmptyAndErrorBranchesBehavePerRulesAndAllowRetry()
     {
-        var navigation = CreateSampleRoot();
+        var navigation = Prepare(new Builder().WithSampleRoot());
         var pane = navigation.Left;
 
         // Empty folder stays expanded and can be collapsed, second → does nothing.
         var emptyRequest = navigation.Execute(Expand, 10)!;
         emptyRequest.Complete(new DirectoryListing([]));
-        Assert.Equal(BranchState.Empty, pane.EntryAt(0).BranchState);
-        Assert.True(pane.EntryAt(0).IsExpanded);
+        pane.EntryAt(0).BranchState.Should().Be(BranchState.Empty);
+        pane.EntryAt(0).IsExpanded.Should().BeTrue();
         var version = pane.ContentVersion;
-        Assert.Null(navigation.Execute(Expand, 10));
-        Assert.Equal(version, pane.ContentVersion);
+        navigation.Execute(Expand, 10).Should().BeNull();
+        pane.ContentVersion.Should().Be(version);
 
         navigation.Execute(Collapse, 10);
-        Assert.Equal(BranchState.Collapsed, pane.EntryAt(0).BranchState);
+        pane.EntryAt(0).BranchState.Should().Be(BranchState.Collapsed);
 
         // Failed folder loses expanded state and next → retries.
         var failedRequest = navigation.Execute(Expand, 10)!;
         failedRequest.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
-        Assert.Equal(BranchState.Collapsed, pane.EntryAt(0).BranchState);
-        Assert.Equal(DirectoryReadError.AccessDenied, pane.EntryAt(0).BranchError);
+        pane.EntryAt(0).BranchState.Should().Be(BranchState.Collapsed);
+        pane.EntryAt(0).BranchError.Should().Be(DirectoryReadError.AccessDenied);
 
         var retry = navigation.Execute(Expand, 10)!;
-        Assert.Equal(BranchState.Loading, pane.EntryAt(0).BranchState);
-        Assert.Null(pane.EntryAt(0).BranchError);
+        pane.EntryAt(0).BranchState.Should().Be(BranchState.Loading);
+        pane.EntryAt(0).BranchError.Should().BeNull();
         retry.Complete(new DirectoryListing([new("recovered.txt", false)]));
-        Assert.Equal(BranchState.Expanded, pane.EntryAt(0).BranchState);
-        Assert.Equal("recovered.txt", pane.EntryAt(1).Entry.Name);
+        pane.EntryAt(0).BranchState.Should().Be(BranchState.Expanded);
+        pane.EntryAt(1).Entry.Name.Should().Be("recovered.txt");
     }
 
     [Fact]
     public void Expand_AtBottomEdgeScrollsOneRowWhenViewportHasAtLeastTwoRows()
     {
-        var navigation = CreateSampleRoot();
+        var navigation = Prepare(new Builder().WithSampleRoot());
         var pane = navigation.Left;
 
         // Viewport of 2 rows: move to Папка3 (row 2, Top = 1 -> bottom edge)
         navigation.Execute(Down, 2);
         navigation.Execute(Down, 2);
-        Assert.Equal((2, 1), (pane.Cursor, pane.Top));
+        Position(pane).Should().Be((2, 1));
 
         navigation.Execute(Expand, 2)!.Complete(new DirectoryListing([new("child1", false), new("child2", false)]));
-        Assert.Equal((2, 2), (pane.Cursor, pane.Top)); // scrolled by 1 to show child1 at row 3
+        Position(pane).Should().Be((2, 2)); // scrolled by 1 to show child1 at row 3
 
         // With 1-row viewport, do not scroll off the folder
         navigation.Execute(Collapse, 1);
         navigation.Resize(1);
-        Assert.Equal((2, 2), (pane.Cursor, pane.Top));
+        Position(pane).Should().Be((2, 2));
         navigation.Execute(Expand, 1)!.Complete(new DirectoryListing([new("child1", false)]));
-        Assert.Equal((2, 2), (pane.Cursor, pane.Top));
+        Position(pane).Should().Be((2, 2));
     }
 
     [Fact]
     public void Expand_InsertionAboveCursorPreservesSelectedEntryAndScreenRow()
     {
-        var navigation = new DirectoryNavigation("root");
-        navigation.InitialRead.Complete(new DirectoryListing([
-            new("dir0", true),
-            new("dir1", true),
-            new("dir2", true),
-            new("dir3", true),
-            new("dir4", true),
-            new("dir5", true)
-        ]));
+        var navigation = Prepare(new Builder().WithDirectories("dir0", "dir1", "dir2", "dir3", "dir4", "dir5"));
         var pane = navigation.Left;
 
         // Expand dir0 at row 0, then move cursor down to dir4 (row 4, Top = 1, screenRow = 3)
@@ -282,8 +275,8 @@ public class DirectoryTreeNavigationTests
         navigation.Execute(Down, 4);
         navigation.Execute(Down, 4);
         navigation.Execute(Down, 4);
-        Assert.Equal((4, 1), (pane.Cursor, pane.Top));
-        Assert.Equal("dir4", pane.SelectedEntry!.Value.Entry.Name);
+        Position(pane).Should().Be((4, 1));
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("dir4");
 
         // Now dir0 finishes loading with 3 children above cursor
         req0.Complete(new DirectoryListing([
@@ -293,14 +286,14 @@ public class DirectoryTreeNavigationTests
         ]));
 
         // Cursor shifted from 4 to 7, Top shifted from 1 to 4 -> same entry at same screen row (7 - 4 == 3)
-        Assert.Equal("dir4", pane.SelectedEntry!.Value.Entry.Name);
-        Assert.Equal((7, 4), (pane.Cursor, pane.Top));
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("dir4");
+        Position(pane).Should().Be((7, 4));
     }
 
     [Fact]
     public void Expand_ReverseOrderCompletionAcrossSiblingsUpdatesRowPositionsCorrectly()
     {
-        var navigation = CreateSampleRoot();
+        var navigation = Prepare(new Builder().WithSampleRoot());
         var pane = navigation.Left;
 
         var req1 = navigation.Execute(Expand, 10)!; // Папка1 (row 0)
@@ -311,44 +304,40 @@ public class DirectoryTreeNavigationTests
 
         // Complete req3 first, then req1
         req3.Complete(new DirectoryListing([new("three-a", false), new("three-b", false)]));
-        Assert.Equal("Папка4", pane.SelectedEntry!.Value.Entry.Name);
-        Assert.Equal(5, pane.Cursor);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Папка4");
+        pane.Cursor.Should().Be(5);
 
         req1.Complete(new DirectoryListing([new("one-a", false)]));
-        Assert.Equal("Папка4", pane.SelectedEntry!.Value.Entry.Name);
-        Assert.Equal(6, pane.Cursor);
-        Assert.Equal("one-a", pane.EntryAt(1).Entry.Name);
-        Assert.Equal("three-a", pane.EntryAt(4).Entry.Name);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Папка4");
+        pane.Cursor.Should().Be(6);
+        pane.EntryAt(1).Entry.Name.Should().Be("one-a");
+        pane.EntryAt(4).Entry.Name.Should().Be("three-a");
     }
 
     [Fact]
     public void Expand_CollapseBeforeResponseCancelsRequestAndIgnoresLateRetryCollision()
     {
-        var navigation = CreateSampleRoot();
+        var navigation = Prepare(new Builder().WithSampleRoot());
         var pane = navigation.Left;
 
         var first = navigation.Execute(Expand, 10)!;
         navigation.Execute(Collapse, 10);
-        Assert.True(first.IsCancelled);
+        first.IsCancelled.Should().BeTrue();
 
         // Re-expand same folder before stale response arrives
         var second = navigation.Execute(Expand, 10)!;
-        Assert.False(first.Complete(new DirectoryListing([new("stale", false)])));
-        Assert.Equal(BranchState.Loading, pane.EntryAt(0).BranchState);
+        first.Complete(new DirectoryListing([new("stale", false)])).Should().BeFalse();
+        pane.EntryAt(0).BranchState.Should().Be(BranchState.Loading);
 
-        Assert.True(second.Complete(new DirectoryListing([new("fresh", false)])));
-        Assert.Equal(BranchState.Expanded, pane.EntryAt(0).BranchState);
-        Assert.Equal("fresh", pane.EntryAt(1).Entry.Name);
+        second.Complete(new DirectoryListing([new("fresh", false)])).Should().BeTrue();
+        pane.EntryAt(0).BranchState.Should().Be(BranchState.Expanded);
+        pane.EntryAt(1).Entry.Name.Should().Be("fresh");
     }
 
     [Fact]
     public void Open_SameNamedFoldersInDifferentBranchesResolveDistinctFullPaths()
     {
-        var navigation = new DirectoryNavigation("root");
-        navigation.InitialRead.Complete(new DirectoryListing([
-            new("a", true),
-            new("b", true)
-        ]));
+        var navigation = Prepare(new Builder().WithDirectories("a", "b"));
 
         navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([new("shared", true)]));
         navigation.Execute(Down, 10);
@@ -356,9 +345,9 @@ public class DirectoryTreeNavigationTests
         navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([new("shared", true)]));
 
         navigation.Execute(Down, 10); // b\shared
-        Assert.Equal(Path.Combine("root", "b", "shared"), navigation.Left.SelectedEntry!.Value.FullPath);
+        navigation.Left.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine("root", "b", "shared"));
         var openB = navigation.Execute(Open, 10)!;
-        Assert.Equal(Path.Combine("root", "b", "shared"), openB.Path);
+        openB.Path.Should().Be(Path.Combine("root", "b", "shared"));
     }
 
     [Fact]
@@ -386,17 +375,17 @@ public class DirectoryTreeNavigationTests
 
         // Branch read 'a' finishes while 'b' is still loading: must NOT disturb loading screen!
         pending.Dequeue()();
-        Assert.Equal(redrawsWhileLoading, redraws);
-        Assert.Equal(Path.Combine("root", "b"), session.Left.LoadingPath);
+        redraws.Should().Be(redrawsWhileLoading);
+        session.Left.LoadingPath.Should().Be(Path.Combine("root", "b"));
 
         // Now 'b' fails: restores tree, applies deferred 'a' completion, preserves 'b' selected!
         pending.Dequeue()();
-        Assert.Equal(redrawsWhileLoading + 1, redraws);
-        Assert.Equal(DirectoryReadError.AccessDenied, session.Left.OpenError);
-        Assert.Equal("root", session.Left.Path);
-        Assert.Equal("b", session.Left.SelectedEntry!.Value.Entry.Name);
-        Assert.Equal(3, session.Left.Cursor); // shifted by 2 children of 'a'
-        Assert.Equal("a1", session.Left.EntryAt(1).Entry.Name);
+        redraws.Should().Be(redrawsWhileLoading + 1);
+        session.Left.OpenError.Should().Be(DirectoryReadError.AccessDenied);
+        session.Left.Path.Should().Be("root");
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("b");
+        session.Left.Cursor.Should().Be(3); // shifted by 2 children of 'a'
+        session.Left.EntryAt(1).Entry.Name.Should().Be("a1");
     }
 
     [Fact]
@@ -433,14 +422,14 @@ public class DirectoryTreeNavigationTests
         await session.ExecuteAsync(Open); // open 'fast'
         pending.Dequeue()(); // complete 'fast'
 
-        Assert.True(slowToken.IsCancellationRequested);
-        Assert.Equal(Path.Combine("root", "fast"), session.Left.Path);
-        Assert.Equal(1, session.Left.EntryCount);
-        Assert.Equal("inside-fast", session.Left.EntryAt(0).Entry.Name);
+        slowToken.IsCancellationRequested.Should().BeTrue();
+        session.Left.Path.Should().Be(Path.Combine("root", "fast"));
+        session.Left.EntryCount.Should().Be(1);
+        session.Left.EntryAt(0).Entry.Name.Should().Be("inside-fast");
 
         releaseBranch.Set();
         await slowTask;
-        Assert.Empty(pending);
+        pending.Should().BeEmpty();
     }
 
     [Fact]
@@ -478,10 +467,10 @@ public class DirectoryTreeNavigationTests
         await session.ExecuteAsync(BranchUp);
         await session.ExecuteAsync(Collapse);
 
-        Assert.True(childToken.IsCancellationRequested);
+        childToken.IsCancellationRequested.Should().BeTrue();
         release.Set();
         await childRead;
-        Assert.Empty(pending);
+        pending.Should().BeEmpty();
     }
 
     [Fact]
@@ -511,16 +500,16 @@ public class DirectoryTreeNavigationTests
         var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await session.ExecuteAsync(SwitchPane);
         await session.ExecuteAsync(Down);
-        Assert.Same(session.Right, session.Active);
-        Assert.Equal(1, session.Right.Cursor);
+        session.Active.Should().BeSameAs(session.Right);
+        session.Right.Cursor.Should().Be(1);
 
         // Dispose cancels the branch read and prevents any later redraw.
         var redrawsBeforeDispose = redraws;
         session.Dispose();
-        Assert.True(token.IsCancellationRequested);
+        token.IsCancellationRequested.Should().BeTrue();
         release.Set();
         await expandTask;
-        Assert.Equal(redrawsBeforeDispose, redraws);
+        redraws.Should().Be(redrawsBeforeDispose);
     }
 
     [Fact]
@@ -538,17 +527,17 @@ public class DirectoryTreeNavigationTests
 
         await session.ExecuteAsync(Expand); // A
         await session.ExecuteAsync(Down);   // B at screen row 1 (Cursor=1, Top=0)
-        Assert.Equal((1, 0), (session.Left.Cursor, session.Left.Top));
+        Position(session.Left).Should().Be((1, 0));
 
         // Publish 100 children above cursor through the full session pipeline
         pending.Dequeue()();
-        Assert.Equal("B", session.Left.SelectedEntry!.Value.Entry.Name);
-        Assert.Equal((101, 100), (session.Left.Cursor, session.Left.Top));
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("B");
+        Position(session.Left).Should().Be((101, 100));
 
         // Moving down to C keeps screen steady without snapping Top down
         await session.ExecuteAsync(Down);
-        Assert.Equal("C", session.Left.SelectedEntry!.Value.Entry.Name);
-        Assert.Equal((102, 100), (session.Left.Cursor, session.Left.Top));
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("C");
+        Position(session.Left).Should().Be((102, 100));
     }
 
     [Theory]
@@ -556,12 +545,7 @@ public class DirectoryTreeNavigationTests
     [InlineData(false)]
     public void Expand_SecondCompletionBelowCursorAndBoundaryBranchJumpPreserveScreenRow(bool completeAFirst)
     {
-        var navigation = new DirectoryNavigation("root");
-        navigation.InitialRead.Complete(new DirectoryListing([
-            new("A", true),
-            new("B", true),
-            new("C", true)
-        ]));
+        var navigation = Prepare(new Builder().WithDirectories("A", "B", "C"));
         var pane = navigation.Left;
         var hundred = new DirectoryListing([.. Enumerable.Range(0, 100).Select(i => new DirectoryEntry($"a{i}", false))]);
         var one = new DirectoryListing([new("c0", false)]);
@@ -571,43 +555,43 @@ public class DirectoryTreeNavigationTests
         navigation.Execute(End, 10);
         var reqC = navigation.Execute(Expand, 10)!;
         navigation.Execute(Up, 10);
-        Assert.Equal((1, 0), (pane.Cursor, pane.Top));
+        Position(pane).Should().Be((1, 0));
 
         if (completeAFirst)
         {
             reqA.Complete(hundred);
-            Assert.Equal((101, 100), (pane.Cursor, pane.Top));
+            Position(pane).Should().Be((101, 100));
             reqC.Complete(one);
         }
         else
         {
             reqC.Complete(one);
-            Assert.Equal((1, 0), (pane.Cursor, pane.Top));
+            Position(pane).Should().Be((1, 0));
             reqA.Complete(hundred);
         }
 
         // B remains on screen row 1 (Cursor=101, Top=100) regardless of completion order
-        Assert.Equal("B", pane.SelectedEntry!.Value.Entry.Name);
-        Assert.Equal((101, 100), (pane.Cursor, pane.Top));
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("B");
+        Position(pane).Should().Be((101, 100));
 
         // Move to last expanded folder C (row 102) and press Ctrl+↓ with no target below: Top stays 100
         navigation.Execute(Down, 10);
-        Assert.Equal("C", pane.SelectedEntry!.Value.Entry.Name);
-        Assert.Equal((102, 100), (pane.Cursor, pane.Top));
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("C");
+        Position(pane).Should().Be((102, 100));
         navigation.Execute(BranchDown, 10);
-        Assert.Equal((102, 100), (pane.Cursor, pane.Top));
+        Position(pane).Should().Be((102, 100));
 
         // Second → on C enters c0 without snapping Top down
         navigation.Execute(Expand, 10);
-        Assert.Equal("c0", pane.SelectedEntry!.Value.Entry.Name);
-        Assert.Equal((103, 100), (pane.Cursor, pane.Top));
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("c0");
+        Position(pane).Should().Be((103, 100));
     }
 
     [Fact]
     public void Open_CancelledBranchRequestReleasesOldTreeForGarbageCollection()
     {
         var (navigation, slowRequest, weakListingA) = SetupCancelledBranchScenario();
-        Assert.True(slowRequest.IsCancelled);
+        slowRequest.IsCancelled.Should().BeTrue();
 
         for (var i = 0; i < 3; i++)
         {
@@ -615,7 +599,7 @@ public class DirectoryTreeNavigationTests
             GC.WaitForPendingFinalizers();
         }
 
-        Assert.False(weakListingA.IsAlive);
+        weakListingA.IsAlive.Should().BeFalse();
         GC.KeepAlive(slowRequest);
         GC.KeepAlive(navigation);
     }
@@ -624,12 +608,7 @@ public class DirectoryTreeNavigationTests
     private static (DirectoryNavigation Navigation, DirectoryReadRequest SlowRequest, WeakReference WeakListingA)
         SetupCancelledBranchScenario()
     {
-        var navigation = new DirectoryNavigation("root");
-        navigation.InitialRead.Complete(new DirectoryListing([
-            new("A", true),
-            new("B", true),
-            new("C", true)
-        ]));
+        var navigation = Prepare(new Builder().WithDirectories("A", "B", "C"));
 
         var listingA = new DirectoryListing([.. Enumerable.Range(0, 1000).Select(i => new DirectoryEntry($"a{i}", false))]);
         var weakA = new WeakReference(listingA);
@@ -644,13 +623,12 @@ public class DirectoryTreeNavigationTests
     }
 
     [Theory]
-    [InlineData("ctrl_up")]
-    [InlineData("up")]
-    [InlineData("home")]
-    public void Collapse_ThreeLevelDeepBranchAfterScrollingRemovesAllDescendantsAndKeepsSibling(string returnMethod)
+    [InlineData(BranchUp)]
+    [InlineData(Up)]
+    [InlineData(Home)]
+    public void Collapse_ThreeLevelDeepBranchAfterScrollingRemovesAllDescendantsAndKeepsSibling(NavigationCommand returnCommand)
     {
-        var navigation = new DirectoryNavigation("root");
-        navigation.InitialRead.Complete(new DirectoryListing([new("A", true), new("S", true)]));
+        var navigation = Prepare(new Builder().WithDirectories("A", "S"));
         var pane = navigation.Left;
         const int rows = 3;
 
@@ -669,49 +647,62 @@ public class DirectoryTreeNavigationTests
         navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("c1", false), new("D", false)]));
         navigation.Execute(Down, rows);
         navigation.Execute(Down, rows); // D (scrolled!)
-        Assert.Equal("D", pane.SelectedEntry!.Value.Entry.Name);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("D");
 
-        switch (returnMethod)
+        switch (returnCommand)
         {
-            case "ctrl_up":
+            case BranchUp:
                 navigation.Execute(BranchUp, rows); // C
                 navigation.Execute(BranchUp, rows); // B
                 navigation.Execute(BranchUp, rows); // A
                 break;
-            case "up":
+            case Up:
                 while (pane.Cursor > 0)
                     navigation.Execute(Up, rows);
                 break;
-            case "home":
+            case Home:
                 navigation.Execute(Home, rows);
                 break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(returnCommand), returnCommand, null);
         }
 
-        Assert.Equal("A", pane.SelectedEntry!.Value.Entry.Name);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("A");
         navigation.Execute(Collapse, rows);
 
-        Assert.Equal(0, pane.Cursor);
-        Assert.Equal("A", pane.SelectedEntry!.Value.Entry.Name);
-        Assert.Equal(BranchState.Collapsed, pane.EntryAt(0).BranchState);
-        Assert.Equal(3, pane.EntryCount); // A, ▾ S, s-child
-        Assert.Equal("S", pane.EntryAt(1).Entry.Name);
-        Assert.Equal(BranchState.Expanded, pane.EntryAt(1).BranchState);
-        Assert.Equal("s-child", pane.EntryAt(2).Entry.Name);
+        pane.Cursor.Should().Be(0);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("A");
+        pane.EntryAt(0).BranchState.Should().Be(BranchState.Collapsed);
+        pane.EntryCount.Should().Be(3); // A, ▾ S, s-child
+        pane.EntryAt(1).Entry.Name.Should().Be("S");
+        pane.EntryAt(1).BranchState.Should().Be(BranchState.Expanded);
+        pane.EntryAt(2).Entry.Name.Should().Be("s-child");
 
         // Re-expanding A shows B collapsed
         navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("a1", false), new("B", true)]));
-        Assert.Equal(BranchState.Collapsed, pane.EntryAt(2).BranchState);
+        pane.EntryAt(2).BranchState.Should().Be(BranchState.Collapsed);
     }
 
-    private static DirectoryNavigation CreateSampleRoot()
+    private static (int? Cursor, int Top) Position(DirectoryPane pane) => (pane.Cursor, pane.Top);
+
+    private static DirectoryNavigation Prepare(Builder data)
     {
         var navigation = new DirectoryNavigation("root");
-        navigation.InitialRead.Complete(new DirectoryListing([
-            new("Папка1", true),
-            new("Папка2", true),
-            new("Папка3", true),
-            new("Папка4", true)
-        ]));
+        navigation.InitialRead.Complete(new DirectoryListing([.. data.Entries]));
         return navigation;
+    }
+
+    private sealed class Builder
+    {
+        public List<DirectoryEntry> Entries { get; } = [];
+
+        public Builder WithSampleRoot() => WithDirectories("Папка1", "Папка2", "Папка3", "Папка4");
+
+        public Builder WithDirectories(params string[] names)
+        {
+            foreach (var name in names)
+                Entries.Add(new DirectoryEntry(name, true));
+            return this;
+        }
     }
 }

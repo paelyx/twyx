@@ -1,3 +1,4 @@
+using FluentAssertions;
 using Paelyx.Twyx.Terminal;
 using Terminal.Gui.Drivers;
 using Xunit;
@@ -19,7 +20,7 @@ public class ScreenChangesTests
 
         Draw(x, y);
 
-        Assert.Equal(expected, DirtyCells(buffer));
+        DirtyCells(buffer).Should().Be(expected);
 
         void Draw(int column, int row)
         {
@@ -50,7 +51,7 @@ public class ScreenChangesTests
         buffer.AddStr(after);
         changes.Filter(buffer);
 
-        Assert.Equal(expected, DirtyCells(buffer));
+        DirtyCells(buffer).Should().Be(expected);
     }
 
     [Fact]
@@ -60,21 +61,21 @@ public class ScreenChangesTests
         var changes = new ScreenChanges();
         buffer.SetSize(3, 1);
         changes.Filter(buffer);
-        Assert.Equal("###", DirtyCells(buffer));
+        DirtyCells(buffer).Should().Be("###");
         buffer.SetSize(1, 1);
         changes.Filter(buffer);
-        Assert.Equal("#", DirtyCells(buffer));
+        DirtyCells(buffer).Should().Be("#");
         buffer.SetSize(3, 1);
         changes.Filter(buffer);
-        Assert.Equal("###", DirtyCells(buffer));
+        DirtyCells(buffer).Should().Be("###");
         buffer.ClearContents();
         changes.Filter(buffer);
-        Assert.Equal("###", DirtyCells(buffer));
+        DirtyCells(buffer).Should().Be("###");
         changes.Filter(buffer);
-        Assert.Equal("...", DirtyCells(buffer));
+        DirtyCells(buffer).Should().Be("...");
         changes.Invalidate();
         changes.Filter(buffer);
-        Assert.Equal("###", DirtyCells(buffer));
+        DirtyCells(buffer).Should().Be("###");
     }
 
     private static string DirtyCells(OutputBufferImpl buffer) =>
@@ -82,7 +83,7 @@ public class ScreenChangesTests
         {
             var row = new string(Enumerable.Range(0, buffer.Cols)
                 .Select(x => buffer.Contents![y, x].IsDirty ? '#' : '.').ToArray());
-            Assert.Equal(row.Contains('#'), buffer.DirtyLines[y]);
+            buffer.DirtyLines[y].Should().Be(row.Contains('#'));
             return row;
         }));
 }

@@ -1,3 +1,4 @@
+using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Terminal;
 using Terminal.Gui.Drivers;
@@ -21,8 +22,8 @@ public class KeyboardInputTests
     {
         var key = new Key(code) { BaseLayoutKeyCode = baseLayoutCode };
 
-        Assert.Equal(expected, KeyboardInput.IsQuit(key));
-        Assert.Null(KeyboardInput.GetNavigationCommand(key));
+        KeyboardInput.IsQuit(key).Should().Be(expected);
+        KeyboardInput.GetNavigationCommand(key).Should().BeNull();
     }
 
     [Theory]
@@ -39,13 +40,13 @@ public class KeyboardInputTests
     [InlineData(KeyCode.Backspace, NavigationCommand.Parent)]
     public void GetNavigationCommand_MapsUnmodifiedNavigationKeysAndRejectsShiftAndAlt(KeyCode code, NavigationCommand expected)
     {
-        Assert.Equal(expected, KeyboardInput.GetNavigationCommand(new Key(code)));
-        Assert.Null(KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.ShiftMask)));
-        Assert.Null(KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.AltMask)));
-        Assert.Null(KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask | KeyCode.ShiftMask)));
-        Assert.Null(KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask | KeyCode.AltMask)));
-        Assert.Null(KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.ShiftMask | KeyCode.AltMask)));
-        Assert.Null(KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask | KeyCode.ShiftMask | KeyCode.AltMask)));
+        KeyboardInput.GetNavigationCommand(new Key(code)).Should().Be(expected);
+        KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.ShiftMask)).Should().BeNull();
+        KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.AltMask)).Should().BeNull();
+        KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask | KeyCode.ShiftMask)).Should().BeNull();
+        KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask | KeyCode.AltMask)).Should().BeNull();
+        KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.ShiftMask | KeyCode.AltMask)).Should().BeNull();
+        KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask | KeyCode.ShiftMask | KeyCode.AltMask)).Should().BeNull();
     }
 
     [Theory]
@@ -60,8 +61,8 @@ public class KeyboardInputTests
     [InlineData(KeyCode.PageDown, null)]
     [InlineData(KeyCode.Tab, null)]
     [InlineData(KeyCode.Backspace, null)]
-    public void GetNavigationCommand_MapsOnlyCtrlUpAndCtrlDownWithCtrlModifier(KeyCode code, object? expected)
+    public void GetNavigationCommand_MapsOnlyCtrlUpAndCtrlDownWithCtrlModifier(KeyCode code, NavigationCommand? expected)
     {
-        Assert.Equal(expected, KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask)));
+        KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask)).Should().Be(expected);
     }
 }

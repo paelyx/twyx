@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Terminal;
 using Terminal.Gui.Drivers;
@@ -21,8 +22,8 @@ public class TerminalLoopTests
 
         await Task.Run(() => input.Run(cancel.Token)).WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.Empty(queue);
-        Assert.Equal(0, wakes);
+        queue.Should().BeEmpty();
+        wakes.Should().Be(0);
     }
 
     [Fact]
@@ -31,11 +32,13 @@ public class TerminalLoopTests
         using var ready = new AutoResetEvent(true);
         var queue = new ConcurrentQueue<char>();
         var cancelled = new CancellationToken(canceled: true);
+        var woken = false;
 
         await Task.Run(() => ConsoleInput.Pump(ready, () => "q", () => { }, queue,
-            () => Assert.Fail("Unexpected wake"), cancelled)).WaitAsync(TimeSpan.FromSeconds(5));
+            () => woken = true, cancelled)).WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.Empty(queue);
+        woken.Should().BeFalse("Unexpected wake");
+        queue.Should().BeEmpty();
     }
 
     [Fact]
@@ -47,6 +50,7 @@ public class TerminalLoopTests
         var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var attempts = 0;
         var wakes = 0;
+        var wasInterrupted = false;
         var timeout = TimeSpan.FromSeconds(5);
         var pump = Task.Run(() => ConsoleInput.Pump(ready, Read, Interrupt, new(), () => wakes++, cancel.Token));
 
@@ -54,13 +58,14 @@ public class TerminalLoopTests
         await cancel.CancelAsync().WaitAsync(timeout);
         await pump.WaitAsync(timeout);
 
-        Assert.True(attempts >= 2);
-        Assert.Equal(0, wakes);
+        wasInterrupted.Should().BeTrue();
+        attempts.Should().BeGreaterThanOrEqualTo(2);
+        wakes.Should().Be(0);
 
         IEnumerable<char> Read()
         {
             reading.SetResult();
-            Assert.True(interrupted.Wait(timeout));
+            wasInterrupted = interrupted.Wait(timeout);
             return [];
         }
 
@@ -92,7 +97,7 @@ public class TerminalLoopTests
                 ready.Set();
         }, cancel.Token);
 
-        Assert.Equal([NavigationCommand.Down, NavigationCommand.Up, NavigationCommand.Down], commands);
+        commands.Should().Equal(NavigationCommand.Down, NavigationCommand.Up, NavigationCommand.Down);
     }
 
     [Fact]
@@ -108,7 +113,7 @@ public class TerminalLoopTests
         cancel.Cancel();
         await pump.WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.Equal(['q'], queue);
+        queue.Should().Equal('q');
     }
 
     [Fact]
@@ -122,16 +127,16 @@ public class TerminalLoopTests
         timers.Added += wakeup.OnTimerAdded;
         using var session = new NavigationSession("root", (_, _) => new DirectoryListing([new("file", false)]));
         var redraws = 0;
-        Assert.True(wakeup.Wait(timers));
+        wakeup.Wait(timers).Should().BeTrue();
 
         await session.StartAsync(action => wakeup.Post(app, action), () => redraws++);
 
-        Assert.True(wakeup.Wait(timers));
-        Assert.Equal(0, redraws);
+        wakeup.Wait(timers).Should().BeTrue();
+        redraws.Should().Be(0);
         timers.RunTimers();
-        Assert.True(wakeup.Wait(timers));
-        Assert.Equal(1, redraws);
-        Assert.Equal("file", session.Left.SelectedEntry?.Entry.Name);
+        wakeup.Wait(timers).Should().BeTrue();
+        redraws.Should().Be(1);
+        session.Left.SelectedEntry?.Entry.Name.Should().Be("file");
     }
 
     [Fact]
@@ -146,10 +151,10 @@ public class TerminalLoopTests
         buffer.Move(2, 0);
         buffer.AddStr("X");
         buffer.FailNextWrite = true;
-        Assert.Throws<IOException>(() => output.Write(buffer));
+        FluentActions.Invoking(() => output.Write(buffer)).Should().Throw<IOException>();
 
         output.Write(buffer);
-        Assert.Contains("abXde", output.GetLastOutput());
+        output.GetLastOutput().Should().Contain("abXde");
     }
 
     private sealed class FailingBuffer : OutputBufferImpl, IOutputBuffer

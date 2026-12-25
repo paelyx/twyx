@@ -1,4 +1,5 @@
 using System.Drawing;
+using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Terminal;
 using Terminal.Gui.App;
@@ -34,7 +35,7 @@ public class MainWindowTests : IDisposable
         await Prepare(Listing(90), 293, 69);
 
         await _session.ExecuteAsync(Up);
-        Assert.False(_window.NeedsDraw);
+        _window.NeedsDraw.Should().BeFalse();
         CompareFrame();
         await Step(Down, new Rectangle(1, 1, 145, 2));
         await Step(Up, new Rectangle(1, 1, 145, 2));
@@ -266,8 +267,8 @@ public class MainWindowTests : IDisposable
         await Step(BranchUp); // A
         await Step(Collapse);
 
-        Assert.Equal("A", _session.Left.SelectedEntry!.Value.Entry.Name);
-        Assert.Equal(5, _session.Left.EntryCount); // top0, top1, A, ▾ S, s-child
+        _session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("A");
+        _session.Left.EntryCount.Should().Be(5); // top0, top1, A, ▾ S, s-child
     }
 
     [Theory]
@@ -287,8 +288,8 @@ public class MainWindowTests : IDisposable
 
         // Transition fails -> restores list with cursor clamped into the 3-row viewport
         CompleteRead();
-        Assert.Equal(9, _session.Left.Cursor);
-        Assert.Equal(7, _session.Left.Top);
+        _session.Left.Cursor.Should().Be(9);
+        _session.Left.Top.Should().Be(7);
 
         // Switching pane must draw cleanly without IndexOutOfRangeException
         await Step(SwitchPane);
@@ -322,7 +323,7 @@ public class MainWindowTests : IDisposable
     private void CompleteRead()
     {
         _posted.Dequeue()();
-        Assert.True(_window.NeedsDraw);
+        _window.NeedsDraw.Should().BeTrue();
         CompareFrame();
     }
 
@@ -347,9 +348,9 @@ public class MainWindowTests : IDisposable
         {
             for (var y = 0; y < buffer.Rows; y++)
             {
-                Assert.Equal(dirty.Any(r => y >= r.Top && y < r.Bottom), buffer.DirtyLines[y]);
+                buffer.DirtyLines[y].Should().Be(dirty.Any(r => y >= r.Top && y < r.Bottom));
                 for (var x = 0; x < buffer.Cols; x++)
-                    Assert.Equal(dirty.Any(r => r.Contains(x, y)), actual[y, x].IsDirty);
+                    actual[y, x].IsDirty.Should().Be(dirty.Any(r => r.Contains(x, y)));
             }
         }
 
@@ -360,15 +361,14 @@ public class MainWindowTests : IDisposable
         _reference.Draw();
         var expected = buffer.Contents!;
         buffer.Contents = actual;
-        Assert.Equal(expected.GetLength(0), actual.GetLength(0));
-        Assert.Equal(expected.GetLength(1), actual.GetLength(1));
+        actual.GetLength(0).Should().Be(expected.GetLength(0));
+        actual.GetLength(1).Should().Be(expected.GetLength(1));
         for (var y = 0; y < buffer.Rows; y++)
         for (var x = 0; x < buffer.Cols; x++)
         {
             var a = actual[y, x];
             var b = expected[y, x];
-            if (a.Grapheme != b.Grapheme || a.Attribute != b.Attribute)
-                Assert.Fail($"Cell ({x}, {y}) expected {b.Grapheme} {b.Attribute}, got {a.Grapheme} {a.Attribute}");
+            (a.Grapheme, a.Attribute).Should().Be((b.Grapheme, b.Attribute), $"Cell ({x}, {y})");
         }
     }
 

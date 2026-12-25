@@ -1,3 +1,4 @@
+using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Xunit;
 using static Paelyx.Twyx.Application.Navigation.NavigationCommand;
@@ -13,17 +14,17 @@ public class DirectoryNavigationTests
         var request = navigation.InitialRead;
         var listing = new DirectoryListing([new("folder", true)]);
 
-        Assert.Same(navigation.Left, navigation.Active);
-        Assert.Equal("root", request.Path);
-        Assert.Null(navigation.Execute(Open, 5));
+        navigation.Active.Should().BeSameAs(navigation.Left);
+        request.Path.Should().Be("root");
+        navigation.Execute(Open, 5).Should().BeNull();
         navigation.Execute(SwitchPane, 5);
         request.Complete(listing);
 
-        Assert.Same(navigation.Right, navigation.Active);
-        Assert.Same(listing, navigation.Left.Listing);
-        Assert.Same(listing, navigation.Right.Listing);
-        Assert.Equal((0, 0), Position(navigation.Left));
-        Assert.Equal((0, 0), Position(navigation.Right));
+        navigation.Active.Should().BeSameAs(navigation.Right);
+        navigation.Left.Listing.Should().BeSameAs(listing);
+        navigation.Right.Listing.Should().BeSameAs(listing);
+        Position(navigation.Left).Should().Be((0, 0));
+        Position(navigation.Right).Should().Be((0, 0));
     }
 
     [Theory]
@@ -36,53 +37,55 @@ public class DirectoryNavigationTests
 
         navigation.Execute(End, 1);
         navigation.Execute(PageDown, 1);
-        Assert.Null(navigation.Execute(Open, 1));
+        navigation.Execute(Open, 1).Should().BeNull();
 
-        Assert.Equal(error, navigation.Active.ReadError);
-        Assert.Null(navigation.Active.LoadingPath);
-        Assert.Null(navigation.Active.Cursor);
-        Assert.Null(navigation.Active.SelectedEntry);
-        Assert.Equal(0, navigation.Active.Top);
+        navigation.Active.ReadError.Should().Be(error);
+        navigation.Active.LoadingPath.Should().BeNull();
+        navigation.Active.Cursor.Should().BeNull();
+        navigation.Active.SelectedEntry.Should().BeNull();
+        navigation.Active.Top.Should().Be(0);
     }
 
     [Fact]
     public void SelectedEntry_ResolvesSameNameAgainstEachPanesDirectory()
     {
-        var navigation = Prepare(new Builder().WithDirectories(2));
+        var data = new Builder().WithDirectories(2);
+        var navigation = Prepare(data);
         navigation.Execute(Down, 1);
         var selected = navigation.Active.SelectedEntry!.Value;
         var read = navigation.Execute(Open, 1)!;
 
-        Assert.Equal(Path.Combine("root", "dir1"), selected.FullPath);
-        Assert.Equal(selected.FullPath, read.Path);
-        Assert.Null(navigation.Active.SelectedEntry);
+        selected.FullPath.Should().Be(Path.Combine("root", "dir1"));
+        read.Path.Should().Be(selected.FullPath);
+        navigation.Active.SelectedEntry.Should().BeNull();
 
         read.Complete(new DirectoryListing([new("dir0", false)]));
         var file = navigation.Active.SelectedEntry!.Value;
-        Assert.Equal(Path.Combine("root", "dir1", "dir0"), file.FullPath);
-        Assert.False(file.Entry.IsDirectory);
-        Assert.Null(navigation.Execute(Open, 1));
+        file.FullPath.Should().Be(Path.Combine("root", "dir1", "dir0"));
+        file.Entry.IsDirectory.Should().BeFalse();
+        navigation.Execute(Open, 1).Should().BeNull();
 
         navigation.Execute(SwitchPane, 1);
-        Assert.Equal(Path.Combine("root", "dir0"), navigation.Active.SelectedEntry!.Value.FullPath);
-        Assert.Equal(selected.FullPath, file.ParentPath);
+        navigation.Active.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine("root", "dir0"));
+        file.ParentPath.Should().Be(selected.FullPath);
     }
 
     [Fact]
     public void Open_LateResultFromFailedAttemptDoesNotReplaceRetryForSamePath()
     {
-        var navigation = Prepare(new Builder().WithDirectories(1));
+        var data = new Builder().WithDirectories(1);
+        var navigation = Prepare(data);
         var first = navigation.Execute(Open, 1)!;
         first.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
         var retry = navigation.Execute(Open, 1)!;
 
         first.Complete(new DirectoryListing([new("stale", false)]));
 
-        Assert.Equal(retry.Path, navigation.Active.LoadingPath);
-        Assert.Equal("root", navigation.Active.Path);
+        navigation.Active.LoadingPath.Should().Be(retry.Path);
+        navigation.Active.Path.Should().Be("root");
         var listing = new DirectoryListing([new("current", false)]);
         retry.Complete(listing);
-        Assert.Same(listing, navigation.Active.Listing);
+        navigation.Active.Listing.Should().BeSameAs(listing);
     }
 
     [Fact]
@@ -110,10 +113,10 @@ public class DirectoryNavigationTests
         await loading;
         await loader.LoadAsync(navigation.InitialRead);
 
-        Assert.True(token.IsCancellationRequested);
-        Assert.Equal(1, reads);
-        Assert.Empty(pending);
-        Assert.Null(navigation.Left.Listing);
+        token.IsCancellationRequested.Should().BeTrue();
+        reads.Should().Be(1);
+        pending.Should().BeEmpty();
+        navigation.Left.Listing.Should().BeNull();
     }
 
     [Theory]
@@ -121,7 +124,8 @@ public class DirectoryNavigationTests
     [InlineData(false)]
     public async Task LoadAsync_UnexpectedFailureReleasesPaneAndAllowsRetry(bool unrelatedCancellation)
     {
-        var navigation = Prepare(new Builder().WithDirectories(1));
+        var data = new Builder().WithDirectories(1);
+        var navigation = Prepare(data);
         var request = navigation.Execute(Open, 1)!;
         var pending = new Queue<Action>();
         var redraws = 0;
@@ -133,13 +137,13 @@ public class DirectoryNavigationTests
         }, pending.Enqueue, () => redraws++);
 
         await loader.LoadAsync(request);
-        Assert.Equal(request.Path, navigation.Active.LoadingPath);
-        Assert.Single(pending).Invoke();
+        navigation.Active.LoadingPath.Should().Be(request.Path);
+        pending.Should().ContainSingle().Which.Invoke();
 
-        Assert.Equal(1, redraws);
-        Assert.Null(navigation.Active.LoadingPath);
-        Assert.Equal(DirectoryReadError.ReadFailed, navigation.Active.OpenError);
-        Assert.Equal(request.Path, navigation.Execute(Open, 1)!.Path);
+        redraws.Should().Be(1);
+        navigation.Active.LoadingPath.Should().BeNull();
+        navigation.Active.OpenError.Should().Be(DirectoryReadError.ReadFailed);
+        navigation.Execute(Open, 1)!.Path.Should().Be(request.Path);
     }
 
     [Fact]
@@ -153,28 +157,29 @@ public class DirectoryNavigationTests
         session.Resize(1);
         await session.StartAsync(pending.Enqueue, () => redraws++);
         await session.ExecuteAsync(Down);
-        Assert.Equal(0, redraws);
+        redraws.Should().Be(0);
         pending.Dequeue()();
         await session.ExecuteAsync(Up);
         await session.ExecuteAsync(Open);
-        Assert.Equal(1, redraws);
+        redraws.Should().Be(1);
         await session.ExecuteAsync(Down);
         await session.ExecuteAsync(Down);
-        Assert.Equal(2, redraws);
+        redraws.Should().Be(2);
         await session.ExecuteAsync(Open);
-        Assert.Equal(3, redraws);
+        redraws.Should().Be(3);
         pending.Dequeue()();
-        Assert.Equal(4, redraws);
+        redraws.Should().Be(4);
         await session.ExecuteAsync(Down);
-        Assert.Null(session.Active.OpenError);
-        Assert.Equal(5, redraws);
+        session.Active.OpenError.Should().BeNull();
+        redraws.Should().Be(5);
         await session.ExecuteAsync(SwitchPane);
-        Assert.Equal(6, redraws);
+        redraws.Should().Be(6);
     }
 
     [Fact]
     public async Task Parent_UsesLatestViewportWhenResultArrives()
     {
+        var data = new Builder().WithExpectedPosition(1, 1);
         var pending = new Queue<Action>();
         using var session = new NavigationSession(@"C:\child", (_, _) =>
             new DirectoryListing([new("first", false), new("child", true)]));
@@ -186,13 +191,14 @@ public class DirectoryNavigationTests
         session.Resize(1);
         pending.Dequeue()();
 
-        Assert.Equal((1, 1), Position(session.Active));
+        Position(session.Active).Should().Be(data.Expected);
     }
 
     [Fact]
     public async Task LoadAsync_AppliesReaderResultOnlyWhenDispatchedToOriginalPane()
     {
-        var navigation = Prepare(new Builder().WithDirectories(1));
+        var data = new Builder().WithDirectories(1);
+        var navigation = Prepare(data);
         var request = navigation.Execute(Open, 1)!;
         var listing = new DirectoryListing([new("file", false)]);
         var pending = new Queue<Action>();
@@ -207,17 +213,17 @@ public class DirectoryNavigationTests
         }, pending.Enqueue, () => redraws++);
 
         await loader.LoadAsync(request);
-        Assert.Equal(request.Path, requestedPath);
-        Assert.True(readToken.CanBeCanceled);
+        requestedPath.Should().Be(request.Path);
+        readToken.CanBeCanceled.Should().BeTrue();
         navigation.Execute(SwitchPane, 1);
-        Assert.Equal(request.Path, navigation.Left.LoadingPath);
-        Assert.Equal(0, redraws);
+        navigation.Left.LoadingPath.Should().Be(request.Path);
+        redraws.Should().Be(0);
 
-        Assert.Single(pending).Invoke();
-        Assert.Same(listing, navigation.Left.Listing);
-        Assert.Same(navigation.Right, navigation.Active);
-        Assert.Equal("root", navigation.Right.Path);
-        Assert.Equal(1, redraws);
+        pending.Should().ContainSingle().Which.Invoke();
+        navigation.Left.Listing.Should().BeSameAs(listing);
+        navigation.Active.Should().BeSameAs(navigation.Right);
+        navigation.Right.Path.Should().Be("root");
+        redraws.Should().Be(1);
     }
 
     [Theory]
@@ -236,7 +242,7 @@ public class DirectoryNavigationTests
         for (var i = 0; i < pages; i++)
             navigation.Execute(PageDown, rows);
 
-        Assert.Equal(data.Expected, Position(navigation.Active));
+        Position(navigation.Active).Should().Be(data.Expected);
     }
 
     [Fact]
@@ -247,15 +253,15 @@ public class DirectoryNavigationTests
         navigation.Execute(Down, 5);
 
         navigation.Execute(PageDown, 5);
-        Assert.Equal((7, 5), Position(navigation.Active));
+        Position(navigation.Active).Should().Be((7, 5));
         navigation.Execute(PageDown, 5);
-        Assert.Equal((11, 7), Position(navigation.Active));
+        Position(navigation.Active).Should().Be((11, 7));
         navigation.Execute(PageUp, 5);
-        Assert.Equal((6, 2), Position(navigation.Active));
+        Position(navigation.Active).Should().Be((6, 2));
         navigation.Execute(PageUp, 5);
-        Assert.Equal((1, 0), Position(navigation.Active));
+        Position(navigation.Active).Should().Be((1, 0));
         navigation.Execute(PageUp, 5);
-        Assert.Equal((0, 0), Position(navigation.Active));
+        Position(navigation.Active).Should().Be((0, 0));
     }
 
     [Fact]
@@ -264,16 +270,16 @@ public class DirectoryNavigationTests
         var navigation = Prepare(new Builder().WithDirectories(4));
         navigation.Execute(End, 2);
         navigation.Execute(Down, 2);
-        Assert.Equal((3, 2), Position(navigation.Active));
+        Position(navigation.Active).Should().Be((3, 2));
         navigation.Execute(Up, 2);
-        Assert.Equal((2, 2), Position(navigation.Active));
+        Position(navigation.Active).Should().Be((2, 2));
         navigation.Execute(Up, 2);
-        Assert.Equal((1, 1), Position(navigation.Active));
+        Position(navigation.Active).Should().Be((1, 1));
         navigation.Execute(Home, 2);
         navigation.Execute(Up, 2);
-        Assert.Equal((0, 0), Position(navigation.Active));
+        Position(navigation.Active).Should().Be((0, 0));
         navigation.Execute(Down, 1);
-        Assert.Equal((1, 1), Position(navigation.Active));
+        Position(navigation.Active).Should().Be((1, 1));
     }
 
     [Fact]
@@ -284,16 +290,16 @@ public class DirectoryNavigationTests
         navigation.Execute(SwitchPane, 5);
         navigation.Execute(Down, 5);
         navigation.Execute(SwitchPane, 5);
-        Assert.Equal((11, 7), Position(navigation.Active));
+        Position(navigation.Active).Should().Be((11, 7));
 
         navigation.Resize(0);
-        Assert.Equal((11, 7), Position(navigation.Left));
+        Position(navigation.Left).Should().Be((11, 7));
         navigation.Resize(1);
-        Assert.Equal((11, 11), Position(navigation.Left));
-        Assert.Equal((1, 1), Position(navigation.Right));
+        Position(navigation.Left).Should().Be((11, 11));
+        Position(navigation.Right).Should().Be((1, 1));
         navigation.Resize(8);
-        Assert.Equal((11, 4), Position(navigation.Left));
-        Assert.Equal((1, 1), Position(navigation.Right));
+        Position(navigation.Left).Should().Be((11, 4));
+        Position(navigation.Right).Should().Be((1, 1));
     }
 
     [Fact]
@@ -302,33 +308,33 @@ public class DirectoryNavigationTests
         var navigation = Prepare(new Builder().WithDirectories(3));
         var left = navigation.Execute(Open, 1)!;
         navigation.Execute(Down, 1);
-        Assert.Null(navigation.Execute(Open, 1));
-        Assert.Null(navigation.Left.Cursor);
+        navigation.Execute(Open, 1).Should().BeNull();
+        navigation.Left.Cursor.Should().BeNull();
         navigation.Execute(SwitchPane, 1);
         navigation.Execute(End, 1);
         var right = navigation.Execute(Open, 1)!;
         navigation.Execute(SwitchPane, 1);
-        Assert.Equal(Path.Combine("root", "dir0"), left.Path);
-        Assert.Equal(Path.Combine("root", "dir2"), right.Path);
+        left.Path.Should().Be(Path.Combine("root", "dir0"));
+        right.Path.Should().Be(Path.Combine("root", "dir2"));
 
         var rightListing = new DirectoryListing([new("file", false)]);
         right.Complete(rightListing);
-        Assert.Same(navigation.Left, navigation.Active);
-        Assert.Equal(left.Path, navigation.Left.LoadingPath);
-        Assert.Equal("root", navigation.Left.Path);
-        Assert.Equal(right.Path, navigation.Right.Path);
-        Assert.Same(rightListing, navigation.Right.Listing);
-        Assert.Equal((0, 0), Position(navigation.Right));
+        navigation.Active.Should().BeSameAs(navigation.Left);
+        navigation.Left.LoadingPath.Should().Be(left.Path);
+        navigation.Left.Path.Should().Be("root");
+        navigation.Right.Path.Should().Be(right.Path);
+        navigation.Right.Listing.Should().BeSameAs(rightListing);
+        Position(navigation.Right).Should().Be((0, 0));
 
         navigation.Execute(SwitchPane, 1);
         left.Complete(new DirectoryListing([]));
-        Assert.Same(navigation.Right, navigation.Active);
-        Assert.Equal(left.Path, navigation.Left.Path);
-        Assert.Null(navigation.Left.Cursor);
-        Assert.Empty(navigation.Left.Listing!.Entries);
-        Assert.Same(rightListing, navigation.Right.Listing);
-        Assert.Null(navigation.Execute(Open, 1));
-        Assert.Null(navigation.Right.LoadingPath);
+        navigation.Active.Should().BeSameAs(navigation.Right);
+        navigation.Left.Path.Should().Be(left.Path);
+        navigation.Left.Cursor.Should().BeNull();
+        navigation.Left.Listing!.Entries.Should().BeEmpty();
+        navigation.Right.Listing.Should().BeSameAs(rightListing);
+        navigation.Execute(Open, 1).Should().BeNull();
+        navigation.Right.LoadingPath.Should().BeNull();
     }
 
     [Theory]
@@ -342,20 +348,20 @@ public class DirectoryNavigationTests
         var selected = pane.SelectedEntry;
         var request = navigation.Execute(Open, 1)!;
 
-        Assert.Equal(0, pane.EntryCount);
-        Assert.Throws<ArgumentOutOfRangeException>(() => pane.EntryAt(0));
-        Assert.Null(pane.SelectedEntry);
-        Assert.Null(pane.Cursor);
-        Assert.Equal(0, pane.Top);
-        Assert.Equal(3, navigation.Right.EntryCount);
+        pane.EntryCount.Should().Be(0);
+        FluentActions.Invoking(() => pane.EntryAt(0)).Should().Throw<ArgumentOutOfRangeException>();
+        pane.SelectedEntry.Should().BeNull();
+        pane.Cursor.Should().BeNull();
+        pane.Top.Should().Be(0);
+        navigation.Right.EntryCount.Should().Be(3);
 
         request.Complete(success
             ? new DirectoryListing([new("file", false)])
             : DirectoryListing.Failure(DirectoryReadError.AccessDenied));
 
-        Assert.Equal(success ? 1 : 3, pane.EntryCount);
-        Assert.Equal(success ? (0, 0) : (2, 2), Position(pane));
-        Assert.Equal(success ? new PaneEntry(request.Path, new("file", false)) : selected, pane.SelectedEntry);
+        pane.EntryCount.Should().Be(success ? 1 : 3);
+        Position(pane).Should().Be(success ? (0, 0) : (2, 2));
+        pane.SelectedEntry.Should().Be(success ? new PaneEntry(request.Path, new("file", false)) : selected);
     }
 
     [Theory]
@@ -372,18 +378,18 @@ public class DirectoryNavigationTests
         request.Complete(DirectoryListing.Failure(error));
         navigation.Execute(SwitchPane, 1);
         navigation.Execute(Down, 1);
-        Assert.Equal(error, pane.OpenError);
-        Assert.Equal("root", pane.Path);
-        Assert.Same(listing, pane.Listing);
-        Assert.Equal((2, 2), Position(pane));
+        pane.OpenError.Should().Be(error);
+        pane.Path.Should().Be("root");
+        pane.Listing.Should().BeSameAs(listing);
+        Position(pane).Should().Be((2, 2));
 
         navigation.Execute(SwitchPane, 1);
         var retry = navigation.Execute(Open, 1)!;
-        Assert.Null(pane.OpenError);
-        Assert.Equal(request.Path, retry.Path);
+        pane.OpenError.Should().BeNull();
+        retry.Path.Should().Be(request.Path);
         retry.Complete(new DirectoryListing([new("file", false)]));
-        Assert.Equal(request.Path, pane.Path);
-        Assert.Equal((0, 0), Position(pane));
+        pane.Path.Should().Be(request.Path);
+        Position(pane).Should().Be((0, 0));
     }
 
     [Theory]
@@ -394,29 +400,29 @@ public class DirectoryNavigationTests
         var navigation = new DirectoryNavigation(root);
         navigation.InitialRead.Complete(new DirectoryListing([new("folder", true)]));
 
-        Assert.Null(navigation.Execute(Parent, 1));
-        Assert.Null(navigation.Active.LoadingPath);
-        Assert.Equal(root, navigation.Active.Path);
-        Assert.Equal((0, 0), Position(navigation.Active));
+        navigation.Execute(Parent, 1).Should().BeNull();
+        navigation.Active.LoadingPath.Should().BeNull();
+        navigation.Active.Path.Should().Be(root);
+        Position(navigation.Active).Should().Be((0, 0));
     }
 
     [Fact]
     public void Parent_SelectsChildInOriginalPaneEvenAfterSwitch()
     {
         var navigation = new DirectoryNavigation(@"C:\Work\Child\");
-        Assert.Null(navigation.Execute(Parent, 1));
+        navigation.Execute(Parent, 1).Should().BeNull();
         navigation.InitialRead.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
 
         var request = navigation.Execute(Parent, 1)!;
-        Assert.Equal(@"C:\Work", request.Path);
-        Assert.Null(navigation.Execute(Parent, 1));
+        request.Path.Should().Be(@"C:\Work");
+        navigation.Execute(Parent, 1).Should().BeNull();
         navigation.Execute(SwitchPane, 1);
         request.Complete(new DirectoryListing([new("other", true), new("child", true)]));
 
-        Assert.Same(navigation.Right, navigation.Active);
-        Assert.Equal(@"C:\Work\Child\", navigation.Right.Path);
-        Assert.Equal(request.Path, navigation.Left.Path);
-        Assert.Equal((1, 1), Position(navigation.Left));
+        navigation.Active.Should().BeSameAs(navigation.Right);
+        navigation.Right.Path.Should().Be(@"C:\Work\Child\");
+        navigation.Left.Path.Should().Be(request.Path);
+        Position(navigation.Left).Should().Be((1, 1));
     }
 
     [Fact]
@@ -428,15 +434,15 @@ public class DirectoryNavigationTests
         navigation.Execute(End, 1);
 
         navigation.Execute(Parent, 1)!.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
-        Assert.Equal(DirectoryReadError.AccessDenied, navigation.Active.OpenError);
-        Assert.Equal(@"C:\Child", navigation.Active.Path);
-        Assert.Same(listing, navigation.Active.Listing);
-        Assert.Equal((1, 1), Position(navigation.Active));
+        navigation.Active.OpenError.Should().Be(DirectoryReadError.AccessDenied);
+        navigation.Active.Path.Should().Be(@"C:\Child");
+        navigation.Active.Listing.Should().BeSameAs(listing);
+        Position(navigation.Active).Should().Be((1, 1));
 
         navigation.Execute(Parent, 1)!.Complete(new DirectoryListing([new("other", true), new("Child", false)]));
-        Assert.Null(navigation.Active.OpenError);
-        Assert.Equal(@"C:\", navigation.Active.Path);
-        Assert.Equal((0, 0), Position(navigation.Active));
+        navigation.Active.OpenError.Should().BeNull();
+        navigation.Active.Path.Should().Be(@"C:\");
+        Position(navigation.Active).Should().Be((0, 0));
     }
 
     private static (int? Cursor, int Top) Position(DirectoryPane pane) => (pane.Cursor, pane.Top);

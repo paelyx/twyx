@@ -1,3 +1,4 @@
+using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.FileSystem;
 using Xunit;
@@ -24,27 +25,27 @@ public sealed class DirectoryNavigationTests : IDisposable
 
         await navigation.ExecuteAsync(Open);
         var pane = navigation.Left;
-        Assert.Equal(folder.FullName, pane.Path);
-        Assert.Equal(_root.FullName, navigation.Right.Path);
-        Assert.Equal(1, navigation.Right.EntryCount);
-        Assert.Equal(2, pane.EntryCount);
+        pane.Path.Should().Be(folder.FullName);
+        navigation.Right.Path.Should().Be(_root.FullName);
+        navigation.Right.EntryCount.Should().Be(1);
+        pane.EntryCount.Should().Be(2);
 
         var directoryFirst = pane.EntryAt(0).Entry.IsDirectory;
         await navigation.ExecuteAsync(directoryFirst ? End : Home);
         var selectedFile = pane.SelectedEntry!.Value;
-        Assert.Equal(Path.Combine(folder.FullName, "file.txt"), selectedFile.FullPath);
+        selectedFile.FullPath.Should().Be(Path.Combine(folder.FullName, "file.txt"));
         await navigation.ExecuteAsync(Open);
-        Assert.Equal(selectedFile, pane.SelectedEntry);
-        Assert.Null(pane.LoadingPath);
+        pane.SelectedEntry.Should().Be(selectedFile);
+        pane.LoadingPath.Should().BeNull();
 
         await navigation.ExecuteAsync(directoryFirst ? Home : End);
-        Assert.Equal(empty.FullName, pane.SelectedEntry!.Value.FullPath);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(empty.FullName);
         await navigation.ExecuteAsync(Open);
-        Assert.Equal(empty.FullName, pane.Path);
-        Assert.Equal(0, pane.EntryCount);
-        Assert.Null(pane.ReadError);
-        Assert.Null(pane.Cursor);
-        Assert.Equal(original, Directory.GetCurrentDirectory());
+        pane.Path.Should().Be(empty.FullName);
+        pane.EntryCount.Should().Be(0);
+        pane.ReadError.Should().BeNull();
+        pane.Cursor.Should().BeNull();
+        Directory.GetCurrentDirectory().Should().Be(original);
     }
 
     [Fact]
@@ -59,15 +60,15 @@ public sealed class DirectoryNavigationTests : IDisposable
 
         await navigation.ExecuteAsync(Parent);
         var pane = navigation.Left;
-        Assert.Equal(parent.FullName, pane.Path);
-        Assert.Equal(child.FullName, pane.SelectedEntry!.Value.FullPath);
-        Assert.Equal(pane.Cursor, pane.Top);
+        pane.Path.Should().Be(parent.FullName);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(child.FullName);
+        pane.Top.Should().Be(pane.Cursor);
 
         await navigation.ExecuteAsync(Parent);
-        Assert.Equal(_root.FullName, pane.Path);
-        Assert.Equal(1, pane.EntryCount);
-        Assert.Equal(parent.FullName, pane.SelectedEntry!.Value.FullPath);
-        Assert.Equal(child.FullName, navigation.Right.Path);
+        pane.Path.Should().Be(_root.FullName);
+        pane.EntryCount.Should().Be(1);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(parent.FullName);
+        navigation.Right.Path.Should().Be(child.FullName);
     }
 
     [Fact]
@@ -84,18 +85,18 @@ public sealed class DirectoryNavigationTests : IDisposable
         Directory.Delete(removed.FullPath);
 
         await navigation.ExecuteAsync(Open);
-        Assert.Equal(DirectoryReadError.ReadFailed, pane.OpenError);
-        Assert.Equal(_root.FullName, pane.Path);
-        Assert.Equal(removed, pane.SelectedEntry);
-        Assert.Equal(remaining, pane.EntryAt(1));
-        Assert.Equal(0, pane.Cursor);
+        pane.OpenError.Should().Be(DirectoryReadError.ReadFailed);
+        pane.Path.Should().Be(_root.FullName);
+        pane.SelectedEntry.Should().Be(removed);
+        pane.EntryAt(1).Should().Be(remaining);
+        pane.Cursor.Should().Be(0);
 
         await navigation.ExecuteAsync(Down);
-        Assert.Null(pane.OpenError);
+        pane.OpenError.Should().BeNull();
         await navigation.ExecuteAsync(Open);
-        Assert.Equal(remaining.FullPath, pane.Path);
-        Assert.Equal(0, pane.EntryCount);
-        Assert.Null(pane.ReadError);
+        pane.Path.Should().Be(remaining.FullPath);
+        pane.EntryCount.Should().Be(0);
+        pane.ReadError.Should().BeNull();
     }
 
     [Fact]
@@ -107,11 +108,11 @@ public sealed class DirectoryNavigationTests : IDisposable
         using (navigation)
             await navigation.StartAsync(pending.Enqueue, () => redraws++);
 
-        Assert.Single(pending).Invoke();
+        pending.Should().ContainSingle().Which.Invoke();
 
-        Assert.Equal(_root.FullName, navigation.Left.LoadingPath);
-        Assert.Equal(_root.FullName, navigation.Right.LoadingPath);
-        Assert.Equal(0, redraws);
+        navigation.Left.LoadingPath.Should().Be(_root.FullName);
+        navigation.Right.LoadingPath.Should().Be(_root.FullName);
+        redraws.Should().Be(0);
     }
 
     [Fact]
@@ -124,7 +125,7 @@ public sealed class DirectoryNavigationTests : IDisposable
         var branchB = _root.CreateSubdirectory("b");
         var sharedB = branchB.CreateSubdirectory("shared");
         File.WriteAllText(Path.Combine(sharedB.FullName, "from-b.txt"), "");
-        var emptyDir = _root.CreateSubdirectory("empty");
+        _root.CreateSubdirectory("empty");
         var doomedDir = _root.CreateSubdirectory("doomed");
 
         using var navigation = new NavigationSession(_root.FullName, DirectoryReader.Read);
@@ -146,45 +147,45 @@ public sealed class DirectoryNavigationTests : IDisposable
 
         await MoveTo("a");
         await navigation.ExecuteAsync(Expand);
-        Assert.Equal(BranchState.Expanded, pane.SelectedEntry!.Value.BranchState);
+        pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Expanded);
 
         await MoveTo("b");
         await navigation.ExecuteAsync(Expand);
-        Assert.Equal(BranchState.Expanded, pane.SelectedEntry!.Value.BranchState);
+        pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Expanded);
 
         // Verify distinct full paths for both 'shared' folders
         var sharedEntries = Enumerable.Range(0, pane.EntryCount)
             .Select(pane.EntryAt)
             .Where(e => e.Entry.Name == "shared")
             .ToArray();
-        Assert.Equal(2, sharedEntries.Length);
-        Assert.Contains(sharedEntries, e => e.FullPath == sharedA.FullName && e.Depth == 1);
-        Assert.Contains(sharedEntries, e => e.FullPath == sharedB.FullName && e.Depth == 1);
+        sharedEntries.Should().HaveCount(2);
+        sharedEntries.Should().Contain(e => e.FullPath == sharedA.FullName && e.Depth == 1);
+        sharedEntries.Should().Contain(e => e.FullPath == sharedB.FullName && e.Depth == 1);
 
         // Empty folder expands as Empty
         await MoveTo("empty");
         await navigation.ExecuteAsync(Expand);
-        Assert.Equal(BranchState.Empty, pane.SelectedEntry!.Value.BranchState);
-        Assert.True(pane.SelectedEntry!.Value.IsExpanded);
+        pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Empty);
+        pane.SelectedEntry!.Value.IsExpanded.Should().BeTrue();
 
         // Removed folder fails expand without remaining expanded
         Directory.Delete(doomedDir.FullName);
         await MoveTo("doomed");
         await navigation.ExecuteAsync(Expand);
-        Assert.False(pane.SelectedEntry!.Value.IsExpanded);
-        Assert.Equal(DirectoryReadError.ReadFailed, pane.SelectedEntry!.Value.BranchError);
+        pane.SelectedEntry!.Value.IsExpanded.Should().BeFalse();
+        pane.SelectedEntry!.Value.BranchError.Should().Be(DirectoryReadError.ReadFailed);
 
         // Enter on b\shared opens b\shared as pane root, then Backspace goes to b
         await MoveTo("b");
         await navigation.ExecuteAsync(Expand); // moves cursor to b\shared
-        Assert.Equal(sharedB.FullName, pane.SelectedEntry!.Value.FullPath);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(sharedB.FullName);
         await navigation.ExecuteAsync(Open);
-        Assert.Equal(sharedB.FullName, pane.Path);
-        Assert.Equal("from-b.txt", pane.EntryAt(0).Entry.Name);
+        pane.Path.Should().Be(sharedB.FullName);
+        pane.EntryAt(0).Entry.Name.Should().Be("from-b.txt");
 
         await navigation.ExecuteAsync(Parent);
-        Assert.Equal(branchB.FullName, pane.Path);
-        Assert.Equal(sharedB.FullName, pane.SelectedEntry!.Value.FullPath);
-        Assert.Equal(originalCwd, Directory.GetCurrentDirectory());
+        pane.Path.Should().Be(branchB.FullName);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(sharedB.FullName);
+        Directory.GetCurrentDirectory().Should().Be(originalCwd);
     }
 }

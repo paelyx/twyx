@@ -1,3 +1,4 @@
+using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Terminal;
 using Xunit;
@@ -21,8 +22,8 @@ public class DirectoryPaneFormatterTests
     {
         var entry = new DirectoryEntry(name, directory);
 
-        Assert.Equal(expected, Entry(entry, width, selected: true));
-        Assert.Equal(expected.Trim(), Entry(entry, width, selected: false));
+        Entry(entry, width, selected: true).Should().Be(expected);
+        Entry(entry, width, selected: false).Should().Be(expected.Trim());
     }
 
     [Fact]
@@ -36,13 +37,13 @@ public class DirectoryPaneFormatterTests
         var denied = new PaneEntry("root", new("Закрытая", true), Depth: 0, BranchState.Collapsed, DirectoryReadError.AccessDenied);
         var failed = new PaneEntry("root", new("Сбой", true), Depth: 0, BranchState.Collapsed, DirectoryReadError.ReadFailed);
 
-        Assert.Equal("▾ Папка3\\", Entry(expanded, 20, selected: false));
-        Assert.Equal("  ▾ Проекты\\", Entry(nestedExpanded, 20, selected: false));
-        Assert.Equal("    план.txt", Entry(nestedFile, 20, selected: false));
-        Assert.Equal("▾ Папка3\\  Loading…", Entry(loading, 30, selected: false));
-        Assert.Equal("▾ Пустая\\  Directory is empty", Entry(empty, 40, selected: false));
-        Assert.Equal("Закрытая\\  Access denied", Entry(denied, 30, selected: false));
-        Assert.Equal("Сбой\\  Could not read directory", Entry(failed, 40, selected: false));
+        Entry(expanded, 20, selected: false).Should().Be("▾ Папка3\\");
+        Entry(nestedExpanded, 20, selected: false).Should().Be("  ▾ Проекты\\");
+        Entry(nestedFile, 20, selected: false).Should().Be("    план.txt");
+        Entry(loading, 30, selected: false).Should().Be("▾ Папка3\\  Loading…");
+        Entry(empty, 40, selected: false).Should().Be("▾ Пустая\\  Directory is empty");
+        Entry(denied, 30, selected: false).Should().Be("Закрытая\\  Access denied");
+        Entry(failed, 40, selected: false).Should().Be("Сбой\\  Could not read directory");
     }
 
     [Theory]
@@ -55,8 +56,8 @@ public class DirectoryPaneFormatterTests
     {
         var entry = new PaneEntry("root", new(name, true), Depth: depth, BranchState.Expanded);
 
-        Assert.Equal(expectedUnselected, Entry(entry, width, selected: false));
-        Assert.Equal(expectedSelected, Entry(entry, width, selected: true));
+        Entry(entry, width, selected: false).Should().Be(expectedUnselected);
+        Entry(entry, width, selected: true).Should().Be(expectedSelected);
     }
 
     [Theory]
@@ -82,9 +83,9 @@ public class DirectoryPaneFormatterTests
             var unselected = Entry(entry, width, selected: false);
             var selected = Entry(entry, width, selected: true);
 
-            Assert.True(TerminalText.MeasureColumns(unselected) <= width - 1,
+            TerminalText.MeasureColumns(unselected).Should().BeLessThanOrEqualTo(width - 1,
                 $"Unselected '{unselected}' exceeded {width - 1} cols");
-            Assert.Equal(width, TerminalText.MeasureColumns(selected));
+            TerminalText.MeasureColumns(selected).Should().Be(width);
         }
     }
 
@@ -97,7 +98,7 @@ public class DirectoryPaneFormatterTests
     {
         var pane = new DirectoryNavigation(@"C:\文x").Left;
 
-        Assert.Equal(expected, Title(pane, width));
+        Title(pane, width).Should().Be(expected);
     }
 
     [Fact]
@@ -105,16 +106,16 @@ public class DirectoryPaneFormatterTests
     {
         var navigation = new DirectoryNavigation("root");
         var pane = navigation.Left;
-        Assert.Equal("Loading…", Status(pane));
+        Status(pane).Should().Be("Loading…");
         navigation.InitialRead.Complete(new DirectoryListing([new("folder", true)]));
         var request = navigation.Execute(NavigationCommand.Open, 5)!;
 
-        Assert.Equal(request.Path, Title(pane, 40));
-        Assert.Equal("Loading…", Status(pane));
+        Title(pane, 40).Should().Be(request.Path);
+        Status(pane).Should().Be("Loading…");
         request.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
-        Assert.Equal("Access denied", Title(pane, 40));
-        Assert.Equal("Acce…", Title(pane, 5));
-        Assert.Null(Status(pane));
+        Title(pane, 40).Should().Be("Access denied");
+        Title(pane, 5).Should().Be("Acce…");
+        Status(pane).Should().BeNull();
     }
 
     [Theory]
@@ -126,7 +127,7 @@ public class DirectoryPaneFormatterTests
         var navigation = new DirectoryNavigation("root");
         navigation.InitialRead.Complete(error is { } failure ? DirectoryListing.Failure(failure) : new DirectoryListing([]));
 
-        Assert.Equal("root", Title(navigation.Left, 40));
-        Assert.Equal(expected, Status(navigation.Left));
+        Title(navigation.Left, 40).Should().Be("root");
+        Status(navigation.Left).Should().Be(expected);
     }
 }
