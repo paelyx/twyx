@@ -8,10 +8,12 @@ internal sealed class DirectoryTree
 {
     private readonly BranchNode _root;
     private readonly TreeRowIndex _index;
+    private readonly Action<BranchNode> _restartRead;
 
-    public DirectoryTree(string rootPath, DirectoryListing listing)
+    public DirectoryTree(string rootPath, DirectoryListing listing, Action<BranchNode> restartRead)
     {
-        _root = new BranchNode(parent: null, indexInParent: -1, rootPath, childDepth: 0)
+        _restartRead = restartRead;
+        _root = new BranchNode(parent: null, indexInParent: -1, rootPath, childDepth: 0, restartRead)
         {
             Listing = listing,
             State = BranchState.Expanded
@@ -55,9 +57,9 @@ internal sealed class DirectoryTree
         return changed;
     }
 
-    public bool TryReconcileNode(BranchNode node, DirectoryListing newListing, PathRename? renamedPath)
+    public bool TryReconcileNode(BranchNode node, DirectoryListing newListing)
     {
-        if (!BranchReconciler.TryReconcileNode(_root, node, newListing, renamedPath))
+        if (!BranchReconciler.TryReconcileNode(_root, node, newListing))
             return false;
 
         _index.Rebuild(_root);
@@ -95,7 +97,7 @@ internal sealed class DirectoryTree
             owner,
             entryIndex,
             Path.Combine(owner.Path, entry.Name),
-            owner.ChildDepth + 1)
+            owner.ChildDepth + 1, _restartRead)
         {
             State = BranchState.Loading
         };

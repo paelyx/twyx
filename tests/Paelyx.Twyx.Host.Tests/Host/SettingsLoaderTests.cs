@@ -136,17 +136,22 @@ public class SettingsLoaderTests : IDisposable
         }
     }
 
-    [Fact]
-    public void Load_LeavesCorruptFileUntouchedAndReturnsDefaultWithWarning()
+    [Theory]
+    [InlineData("{ invalid")]
+    [InlineData("""{"schemaVersion":1,"keybindings":{"copy":"\uD800"}}""")]
+    [InlineData("""{"schemaVersion":1,"keybindings":{"\uD800":"F9"}}""")]
+    public void Load_LeavesCorruptFileUntouchedAndReturnsDefaultWithWarning(string corrupt)
     {
         var settingsPath = Path.Combine(_tempDir.FullName, "settings.json");
-        const string corrupt = "{ invalid";
         File.WriteAllText(settingsPath, corrupt);
 
         var loaded = SettingsLoader.Load(_tempDir.FullName);
 
         loaded.Warning.Should().NotBeNull();
         loaded.Warning!.Path.Should().Be(settingsPath);
+        loaded.Warning.UsedDefaults.Should().BeTrue();
+        loaded.Warning.Reason.Should().StartWith("Invalid");
+        loaded.KeyBindings.Should().BeSameAs(SettingsLoader.DefaultSettings.KeyBindings);
         loaded.ShowKeyHints.Should().BeTrue();
         File.ReadAllText(settingsPath).Should().Be(corrupt);
     }

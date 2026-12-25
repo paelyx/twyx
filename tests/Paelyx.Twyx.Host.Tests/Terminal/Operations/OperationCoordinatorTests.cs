@@ -12,6 +12,7 @@ using Paelyx.Twyx.Terminal.Rendering;
 using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
+using Terminal.Gui.Views;
 using Xunit;
 using GuiApplication = Terminal.Gui.App.Application;
 
@@ -138,14 +139,16 @@ public class OperationCoordinatorTests
         ops.WasCancelled.Should().BeTrue();
     }
 
-    [Fact]
-    public void DestinationDialog_EarlyEnterOnFolderRequiresConfirmationOfNewPreview()
+    [Theory]
+    [InlineData("2026", @"E:\Backup\2026\a.txt")]
+    [InlineData(@"..\out\result.txt", @"E:\out\result.txt")]
+    public void DestinationDialog_EarlyEnterRequiresConfirmationOfChangedPreview(string input, string expected)
     {
         using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
         app.Keyboard.KeyBindings.Clear();
         using var posted = new BlockingCollection<Action>();
         using var dialog = new DestinationDialog("Move", "Move", @"C:\Work\a.txt", @"E:\Backup",
-            path => path is @"E:\Backup" or @"E:\Backup\2026" ? PathProbeKind.Directory : PathProbeKind.Missing,
+            path => path is @"E:\Backup" or @"E:\Backup\2026" or @"E:\out" ? PathProbeKind.Directory : PathProbeKind.Missing,
             posted.Add);
         app.Invoke(() =>
         {
@@ -153,20 +156,20 @@ public class OperationCoordinatorTests
             initial!();
             dialog.PreviewText.Should().Contain(@"E:\Backup\a.txt");
 
-            dialog.InputField.Text = "2026";
+            dialog.InputField.Text = input;
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
             posted.TryTake(out var updated, TimeSpan.FromSeconds(5)).Should().BeTrue();
             updated!();
 
             dialog.ResolvedDestination.Should().BeNull();
-            dialog.PreviewText.Should().Contain(@"E:\Backup\2026\a.txt");
+            dialog.PreviewText.Should().Contain(expected);
             dialog.ErrorText.Should().Contain("Enter again");
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
         });
 
         app.Run(dialog);
 
-        dialog.ResolvedDestination.Should().Be(@"E:\Backup\2026\a.txt");
+        dialog.ResolvedDestination.Should().Be(expected);
     }
 
     [Fact]
@@ -308,6 +311,113 @@ public class OperationCoordinatorTests
             .Should().Be("Created folder: Релиз 1.2");
     }
 
+    [Fact]
+    public void ConfirmDialog_ShortMessageFitsAboveButtonsWithoutScrolling()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(80, 24);
+        var visible = 0;
+        var count = 0;
+        app.Invoke(() =>
+        {
+            var dialog = (ConfirmDialog)app.TopRunnableView!;
+            var label = dialog.SubViews.OfType<Label>().Single();
+            visible = label.Viewport.Height;
+            count = label.Text.Split('\n').Length;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        ConfirmDialog.Show(app, "Delete?", "Delete?\n\nFolder: sub\n\n" + new string('x', 90), "Delete");
+        count.Should().Be(6);
+        visible.Should().BeGreaterThanOrEqualTo(count);
+    }
+
+    [Fact]
+    public void ConfirmDialog_LongPathCanBeReadToTheEndFromKeyboard()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(48, 14);
+        var reachedEnd = false;
+        var path = @"D:\" + string.Concat(Enumerable.Repeat(@"long-folder\", 150)) + "last.txt";
+        app.Invoke(() =>
+        {
+            var dialog = (ConfirmDialog)app.TopRunnableView!;
+            var list = dialog.SubViews.OfType<ListView>().Single();
+            list.HasFocus.Should().BeFalse();
+            for (var i = 0; i < 3 && !list.HasFocus; i++)
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+            list.HasFocus.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.End));
+            list.SelectedItem.Should().Be(list.Source!.Count - 1);
+            reachedEnd = list.Viewport.Y > 0 && list.Viewport.Bottom >= list.Source.Count;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        ConfirmDialog.Show(app, "Delete?", "File: last.txt\n" + path, "Delete").Should().BeFalse();
+        reachedEnd.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task QuitDuringFolderConflict_OnlyStayAllowsAnotherAttempt(bool exit)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(80, 24);
+        var ops = new StubFileOperations { ConflictOnFirstFolder = true };
+        using var session = new NavigationSession(@"C:\Empty", (_, _) => new DirectoryListing([]));
+        using var window = new MainWindow(session, TerminalTheme.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+
+        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default, ops, null, posted.Add);
+        void Submit(string name)
+        {
+            ((NewFolderDialog)app.TopRunnableView!).InputField.Text = name;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        }
+
+        app.Invoke(() => Submit("exists"));
+        coordinator.HandleCommand(FileCommand.NewFolder);
+        posted.TryTake(out var conflict, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        var retried = false;
+        app.Invoke(() =>
+        {
+            app.TopRunnableView.Should().BeOfType<ConfirmDialog>();
+            conflict!();
+            if (exit)
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+        app.Iteration += (_, _) =>
+        {
+            if (!retried && app.TopRunnableView is NewFolderDialog)
+            {
+                retried = true;
+                Submit("unique");
+            }
+        };
+        coordinator.HandleQuitRequest();
+
+        retried.Should().Be(!exit);
+        if (!exit)
+        {
+            posted.TryTake(out var success, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            success!();
+            for (var i = 0; i < 2; i++)
+            {
+                posted.TryTake(out var refresh, TimeSpan.FromSeconds(5)).Should().BeTrue();
+                refresh!();
+            }
+        }
+        coordinator.IsOperationRunning.Should().BeFalse();
+        ops.CreateDirCalls.Select(call => call.Name).Should().Equal(exit ? ["exists"] : new[] { "exists", "unique" });
+    }
+
     private sealed class BlockingCopyOperations(ManualResetEventSlim started) : IFileOperations
     {
         public bool WasCancelled { get; private set; }
@@ -337,6 +447,7 @@ public class OperationCoordinatorTests
 
     private sealed class StubFileOperations : IFileOperations
     {
+        public bool ConflictOnFirstFolder { get; init; }
         public List<DeletionTarget> DeleteCalls { get; } = [];
         public List<(string Parent, string Name)> CreateDirCalls { get; } = [];
         public PathProbeKind ProbePath(string path) => PathProbeKind.Missing;
@@ -347,6 +458,8 @@ public class OperationCoordinatorTests
         public FileOperationResult CreateDirectory(string parentDirectory, string folderName, CancellationToken token)
         {
             CreateDirCalls.Add((parentDirectory, folderName));
+            if (ConflictOnFirstFolder && CreateDirCalls.Count == 1)
+                return FileOperationResult.Failure(FileOperationKind.CreateDirectory, FileOperationErrorCode.NameAlreadyExists);
             var target = Path.Combine(parentDirectory, folderName);
             return FileOperationResult.Success(
                 FileOperationKind.CreateDirectory,

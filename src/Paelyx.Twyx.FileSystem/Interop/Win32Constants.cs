@@ -22,6 +22,7 @@ internal static class Win32Constants
     // Access & sharing rights
     public const uint GenericRead = 0x80000000;
     public const uint DeleteAccess = 0x00010000;
+    public const uint FileTraverse = 0x00000020;
     public const uint FileReadAttributes = 0x00000080;
     public const uint FileWriteAttributes = 0x00000100;
     public const uint FileShareRead = 0x00000001;

@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Paelyx.Twyx.Application.Navigation.Refresh;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.Application.Paths;
+using Paelyx.Twyx.FileSystem.Inspection;
 using Paelyx.Twyx.FileSystem.Interop;
 
 namespace Paelyx.Twyx.FileSystem.Operations.Delete;
@@ -59,8 +60,13 @@ internal static class DeleteEngine
 
         beforeDeleteHookForTest?.Invoke();
 
-        // Descendants may have been collected under a replaced root during the scan.
-        if (target.IsDirectory && DeletionTargetValidator.Verify(target, FileOperationKind.DeletePermanently) is { } changed)
+        // Verify the target and its parent before deleting even the first descendant.
+        using var parents = new DirectoryGuard();
+        var error = parents.HoldChain(parentDir, expected: rootParentId);
+        if (error != FileOperationErrorCode.None)
+            return FileOperationResult.Failure(FileOperationKind.DeletePermanently, error, sourcePath: displayTarget);
+
+        if (DeletionTargetValidator.Verify(target, FileOperationKind.DeletePermanently) is { } changed)
             return changed;
 
         // 2. Delete one verified item at a time from leaves to root by open handle, checking cancellation between items.

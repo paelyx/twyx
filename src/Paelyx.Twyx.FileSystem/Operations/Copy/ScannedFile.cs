@@ -9,4 +9,5 @@ internal sealed record ScannedFile(
     long Size,
     DateTime LastWriteTimeUtc,
     FileObjectId Id,
-    bool IsReadOnly);
+    bool IsReadOnly,
+    ScannedDirectory? Parent = null);

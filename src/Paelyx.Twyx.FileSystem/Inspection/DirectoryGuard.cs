@@ -1,0 +1,74 @@
+using Microsoft.Win32.SafeHandles;
+using Paelyx.Twyx.Application.Operations;
+using Paelyx.Twyx.Application.Paths;
+using Paelyx.Twyx.FileSystem.Interop;
+
+namespace Paelyx.Twyx.FileSystem.Inspection;
+
+// Pin components from the root down. A metadata-only open does not enforce Windows share modes.
+internal sealed class DirectoryGuard : IDisposable
+{
+    private readonly List<SafeFileHandle> _handles = [];
+
+    public FileOperationErrorCode HoldChain(string path, FileObjectId? excluded = null, FileObjectId? expected = null)
+    {
+        var components = new Stack<string>();
+        for (string? current = path; !string.IsNullOrEmpty(current); current = PathComparison.GetParentPath(current))
+            components.Push(current);
+
+        while (components.TryPop(out var component))
+        {
+            var error = Hold(component, out var id);
+            if (error != FileOperationErrorCode.None)
+                return error;
+            if (components.Count == 0 && expected is { } parent && !FileIdentity.SameId(parent, id))
+                return FileOperationErrorCode.VerificationMismatch;
+            if (excluded is { } source && FileIdentity.SameId(source, id))
+                return FileOperationErrorCode.DestinationInsideSource;
+        }
+
+        return FileOperationErrorCode.None;
+    }
+
+    public FileOperationErrorCode Hold(string path, out FileObjectId id)
+    {
+        var handle = Kernel32.CreateFileW(
+            Win32PathHelper.ToExtendedPath(path),
+            Win32Constants.FileTraverse | Win32Constants.FileReadAttributes,
+            Win32Constants.FileShareRead | Win32Constants.FileShareWrite,
+            0, Win32Constants.OpenExisting,
+            Win32Constants.FileFlagBackupSemantics | Win32Constants.FileFlagOpenReparsePoint, 0);
+        _handles.Add(handle);
+        id = default;
+        if (handle.IsInvalid || !FileIdentity.TryGetFromHandle(handle, out id) ||
+            (id.Attributes & Win32Constants.FileAttributeDirectory) == 0)
+            return FileOperationErrorCode.VerificationMismatch;
+
+        return IsSupported(path, id) ? FileOperationErrorCode.None : FileOperationErrorCode.UnsupportedReparsePoint;
+    }
+
+    public static bool IsSupported(string path, FileObjectId id) =>
+        (id.Attributes & Win32Constants.FileAttributeReparsePoint) == 0 ||
+        ReparsePointInspector.Inspect(path) is { Exists: true, IsUnsupportedReparsePoint: false };
+
+    public string? GetFinalPath()
+    {
+        var buffer = new char[512];
+        var length = Kernel32.GetFinalPathNameByHandleW(_handles[^1], buffer, (uint)buffer.Length, 0);
+        if (length >= buffer.Length)
+        {
+            buffer = new char[length];
+            length = Kernel32.GetFinalPathNameByHandleW(_handles[^1], buffer, (uint)buffer.Length, 0);
+        }
+
+        return length == 0 || length >= buffer.Length
+            ? null
+            : Win32PathHelper.ToDisplayPath(new string(buffer, 0, (int)length));
+    }
+
+    public void Dispose()
+    {
+        foreach (var handle in _handles)
+            handle.Dispose();
+    }
+}

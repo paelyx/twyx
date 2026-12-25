@@ -25,6 +25,7 @@ internal sealed class OperationCoordinator : IDisposable
     private int _spinnerTick;
     private bool _exitPending;
     private bool _exitDialogOpen;
+    private bool _stopRequested;
     private bool _disposed;
 
     public OperationCoordinator(
@@ -51,7 +52,7 @@ internal sealed class OperationCoordinator : IDisposable
 
     public void HandleCommand(FileCommand command)
     {
-        if (_disposed)
+        if (_disposed || _exitPending)
             return;
 
         if (command == FileCommand.CancelOperation)
@@ -95,17 +96,15 @@ internal sealed class OperationCoordinator : IDisposable
 
     public void HandleQuitRequest()
     {
-        if (_disposed)
+        if (_disposed || _exitPending || _exitDialogOpen)
             return;
 
         if (!_runner.IsRunning)
         {
-            _app.RequestStop();
+            _exitPending = true;
+            TryFinishExit();
             return;
         }
-
-        if (_exitPending || _exitDialogOpen)
-            return;
 
         _exitDialogOpen = true;
         var cancelAndExit = false;
@@ -121,24 +120,21 @@ internal sealed class OperationCoordinator : IDisposable
         }, suppressFlush: true);
         _exitDialogOpen = false;
 
-        if (!cancelAndExit)
-        {
-            _modals.FlushDeferred();
-            return;
-        }
-
-        _exitPending = true;
-        if (_runner.IsRunning)
-        {
+        _exitPending = cancelAndExit;
+        if (_exitPending)
             _runner.RequestCancel();
-        }
-        else
-        {
-            // Operation finished while the exit confirmation dialog was open.
-            _modals.FlushDeferred();
-            if (!_disposed && _modals.IsIdle)
-                _app.RequestStop();
-        }
+
+        _modals.FlushDeferred();
+        TryFinishExit();
+    }
+
+    private void TryFinishExit()
+    {
+        if (!_exitPending || _disposed || _stopRequested || _runner.IsRunning || !_modals.IsIdle)
+            return;
+
+        _stopRequested = true;
+        _app.RequestStop();
     }
 
     public void RunModal(Action showDialog) => _modals.Run(showDialog);
@@ -298,7 +294,7 @@ internal sealed class OperationCoordinator : IDisposable
         _modals.Run(() => confirmed = ConfirmDialog.Show(
             _app,
             label + "?",
-            $"{message}\n\n{target.Path}",
+            $"{message}\n\n{(target.IsDirectory ? "Folder" : "File")}: {Path.GetFileName(target.Path)}\n\n{target.Path}",
             confirmLabel: label,
             cancelLabel: "Cancel",
             defaultToCancel: true));
@@ -364,10 +360,9 @@ internal sealed class OperationCoordinator : IDisposable
 
         if (result.PreparedDeletion is { } target)
         {
-            if (_exitPending)
-                _app.RequestStop();
-            else if (ctx is not null)
+            if (!_exitPending && ctx is not null)
                 _modals.EnqueueOrRun(() => ConfirmDeletion(result.Kind, target, ctx));
+            TryFinishExit();
             return;
         }
 
@@ -382,20 +377,21 @@ internal sealed class OperationCoordinator : IDisposable
         if (IsCleanSuccessOrCancellation(result))
         {
             ShowTransientStatus(OperationMessageFormatter.FormatSuccessStatus(result));
-            if (_exitPending)
-                _app.RequestStop();
+            TryFinishExit();
             return;
         }
 
-        if (!_exitPending && result.ErrorCode == FileOperationErrorCode.NameAlreadyExists && TryEnqueueInlineRetry(result.Kind, ctx))
+        if (result.ErrorCode == FileOperationErrorCode.NameAlreadyExists && TryEnqueueInlineRetry(result.Kind, ctx))
+        {
+            TryFinishExit();
             return;
+        }
 
         var (title, body) = OperationMessageFormatter.FormatErrorDialog(result);
         _modals.EnqueueOrRun(() =>
         {
-            _modals.Run(() => MessageDialog.Show(_app, title, body));
-            if (_exitPending && !_disposed)
-                _app.RequestStop();
+            _modals.Run(() => MessageDialog.Show(_app, title, body, result.RemainingPaths));
+            TryFinishExit();
         });
     }
 
@@ -411,19 +407,25 @@ internal sealed class OperationCoordinator : IDisposable
     {
         if (kind == FileOperationKind.Rename && ctx?.Rename is { } renameCtx)
         {
-            _modals.EnqueueOrRun(() => StartRenameFlow(renameCtx.AttemptedName, "Name already exists", renameCtx));
+            EnqueueRetry(() => StartRenameFlow(renameCtx.AttemptedName, "Name already exists", renameCtx));
             return true;
         }
 
         if (kind is FileOperationKind.CreateFile or FileOperationKind.CreateDirectory &&
             ctx?.CreateItem is { } createCtx)
         {
-            _modals.EnqueueOrRun(() => StartCreateItemFlow(createCtx.Kind, createCtx.AttemptedName, "Name already exists", createCtx));
+            EnqueueRetry(() => StartCreateItemFlow(createCtx.Kind, createCtx.AttemptedName, "Name already exists", createCtx));
             return true;
         }
 
         return false;
     }
+
+    private void EnqueueRetry(Action retry) => _modals.EnqueueOrRun(() =>
+    {
+        if (!_disposed && !_exitPending)
+            retry();
+    });
 
     private void ShowTransientStatus(string text)
     {

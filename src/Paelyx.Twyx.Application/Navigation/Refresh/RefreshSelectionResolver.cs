@@ -44,7 +44,7 @@ internal static class RefreshSelectionResolver
             var lookupName = current.Entry.Name;
 
             if (plan.RenamedPath is { } rename &&
-                PathComparison.AreEqual(current.FullPath, rename.OldPath))
+                current.FullPath == rename.OldPath)
             {
                 lookupParent = PathComparison.GetParentPath(rename.NewPath) ?? lookupParent;
                 lookupName = PathComparison.GetEntryName(rename.NewPath);

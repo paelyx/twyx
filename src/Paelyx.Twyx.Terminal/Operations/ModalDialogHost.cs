@@ -27,7 +27,7 @@ internal sealed class ModalDialogHost(Action onModalClosed)
             onModalClosed();
         }
 
-        if (_depth == 0 && !_flushSuppressed)
+        if (_depth == 0 && !suppressFlush && !_flushSuppressed)
             FlushDeferred();
     }
 

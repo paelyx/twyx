@@ -12,6 +12,7 @@ internal static class CopySourceScanner
         FileOperationKind kind,
         string displaySource,
         bool isDirectory,
+        FileObjectId rootId,
         Action<FileOperationProgress> reportProgress,
         CancellationToken token)
     {
@@ -25,25 +26,53 @@ internal static class CopySourceScanner
             if (!TryInspectFileMetadata(displaySource, out var size, out var lastWrite, out var id, out var isRo, out var metaErr))
                 return CopyScanResult.Failed(Win32ErrorMapper.MapFailure(kind, metaErr, displaySource, null, FileOperationPhase.Scanning));
 
+            if (!FileIdentity.SameId(id, rootId))
+                return CopyScanResult.Failed(FileOperationResult.Failure(kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource));
+            if (kind == FileOperationKind.Move && isRo)
+                return CopyScanResult.Failed(FileOperationResult.Failure(kind, FileOperationErrorCode.ReadOnlyProtected, sourcePath: displaySource));
+
             files.Add(new ScannedFile(displaySource, "", Path.GetFileName(displaySource), size, lastWrite, id, isRo));
             return new CopyScanResult(files, dirs, size, null);
         }
 
-        if (!FileIdentity.TryGet(displaySource, out var rootId))
-        {
-            var err = Marshal.GetLastPInvokeError();
-            return CopyScanResult.Failed(
-                Win32ErrorMapper.MapFailure(kind, err == 0 ? Win32Constants.ErrorAccessDenied : err, displaySource, null, FileOperationPhase.Scanning));
-        }
+        void ReportScan() => reportProgress(new FileOperationProgress(
+            kind, FileOperationPhase.Scanning, TotalItems: dirs.Count + files.Count, IsIndeterminate: true, CanCancel: true));
 
-        var queue = new Queue<(string FullPath, string RelativePath, int Depth)>();
         dirs.Add(new ScannedDirectory(displaySource, "", PathComparison.GetEntryName(displaySource), 0, rootId));
-        queue.Enqueue((displaySource, "", 0));
-
-        while (queue.Count > 0)
+        for (var i = 0; i < dirs.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            var (currentDir, currentRel, depth) = queue.Dequeue();
+            using (var guard = new DirectoryGuard())
+            {
+                var current = dirs[i];
+                if (current.VerifyAndHold(guard, kind, FileOperationPhase.Scanning) is { } changed)
+                    return CopyScanResult.Failed(changed);
+
+                if (kind == FileOperationKind.Move)
+                {
+                    var streams = StreamInspector.EnumerateAlternateDataStreams(current.FullPath);
+                    if (streams.Status == StreamEnumerationStatus.Error)
+                        return CopyScanResult.Failed(Win32ErrorMapper.MapFailure(
+                            kind, streams.Win32Error, current.FullPath, null, FileOperationPhase.Scanning));
+                    if (streams.Status == StreamEnumerationStatus.Ok && streams.AlternateStreams.Count > 0)
+                        return CopyScanResult.Failed(FileOperationResult.Failure(
+                            kind, FileOperationErrorCode.UnsupportedDirectoryStreams, sourcePath: current.FullPath,
+                            failedPhase: FileOperationPhase.Scanning));
+                }
+
+                if (ScanChildren(current) is { } failure)
+                    return CopyScanResult.Failed(failure);
+            }
+
+            ReportScan();
+        }
+
+        return new CopyScanResult(files, dirs, totalBytes, null);
+
+        FileOperationResult? ScanChildren(ScannedDirectory current)
+        {
+            var currentDir = current.FullPath;
+            var currentRel = current.RelativePath;
             FileOperationResult? entryError = null;
 
             var enumErr = Win32DirectoryEnumerator.Enumerate(currentDir, data =>
@@ -75,37 +104,42 @@ internal static class CopySourceScanner
                     return false;
                 }
 
+                if (((attrs ^ childId.Attributes) & Win32Constants.FileAttributeDirectory) != 0 ||
+                    !DirectoryGuard.IsSupported(fullChild, childId))
+                {
+                    entryError = FileOperationResult.Failure(
+                        kind, FileOperationErrorCode.VerificationMismatch, sourcePath: fullChild, failedPhase: FileOperationPhase.Scanning);
+                    return false;
+                }
+
                 if ((attrs & Win32Constants.FileAttributeDirectory) != 0)
                 {
-                    dirs.Add(new ScannedDirectory(fullChild, relChild, name, depth + 1, childId));
-                    queue.Enqueue((fullChild, relChild, depth + 1));
+                    dirs.Add(new ScannedDirectory(fullChild, relChild, name, current.Depth + 1, childId, current));
                 }
                 else
                 {
                     var size = data.FileSize;
                     var lastWrite = data.ftLastWriteTime.ToDateTimeUtc();
                     var isRo = (attrs & Win32Constants.FileAttributeReadOnly) != 0;
-                    files.Add(new ScannedFile(fullChild, relChild, name, size, lastWrite, childId, isRo));
+                    if (kind == FileOperationKind.Move && isRo)
+                    {
+                        entryError = FileOperationResult.Failure(
+                            kind, FileOperationErrorCode.ReadOnlyProtected, sourcePath: fullChild, failedPhase: FileOperationPhase.Scanning);
+                        return false;
+                    }
+
+                    files.Add(new ScannedFile(fullChild, relChild, name, size, lastWrite, childId, isRo, current));
                     totalBytes += size;
                 }
 
-                reportProgress(new FileOperationProgress(
-                    kind,
-                    FileOperationPhase.Scanning,
-                    TotalItems: dirs.Count + files.Count,
-                    IsIndeterminate: true,
-                    CanCancel: true));
+                if ((files.Count + dirs.Count) % 128 == 0)
+                    ReportScan();
                 return true;
             }, token);
 
-            if (entryError is not null)
-                return CopyScanResult.Failed(entryError);
-
-            if (enumErr != 0)
-                return CopyScanResult.Failed(Win32ErrorMapper.MapFailure(kind, enumErr, currentDir, null, FileOperationPhase.Scanning));
+            return entryError ?? (enumErr == 0 ? null :
+                Win32ErrorMapper.MapFailure(kind, enumErr, currentDir, null, FileOperationPhase.Scanning));
         }
-
-        return new CopyScanResult(files, dirs, totalBytes, null);
     }
 
     private static bool TryInspectFileMetadata(

@@ -11,8 +11,11 @@ internal static class TransferPreconditions
         FileOperationKind kind,
         string displaySource,
         string displayDest,
-        out PathInspection sourceInspection)
+        DirectoryGuard parents,
+        out PathInspection sourceInspection,
+        out FileObjectId sourceId)
     {
+        sourceId = default;
         sourceInspection = ReparsePointInspector.Inspect(displaySource);
         if (!sourceInspection.Exists)
         {
@@ -65,16 +68,34 @@ internal static class TransferPreconditions
                 targetPath: displayDest);
         }
 
-        if (sourceInspection.IsDirectory &&
-            (PathComparison.IsSameOrDescendant(displayDest, displaySource) ||
-             IsDestinationInsideSourceByIdentity(displaySource, destParent)))
+        if (PathComparison.GetParentPath(displaySource) is not { Length: > 0 } sourceParent)
+            return FileOperationResult.Failure(kind, FileOperationErrorCode.InvalidPath, sourcePath: displaySource);
+
+        var error = parents.HoldChain(sourceParent);
+        if (error != FileOperationErrorCode.None)
+            return FileOperationResult.Failure(kind, error, sourcePath: displaySource);
+
+        if (!FileIdentity.TryGet(displaySource, out sourceId) ||
+            !DirectoryGuard.IsSupported(displaySource, sourceId) ||
+            ((sourceId.Attributes & Win32Constants.FileAttributeDirectory) != 0) != sourceInspection.IsDirectory)
+            return FileOperationResult.Failure(kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource);
+
+        error = parents.HoldChain(destParent, sourceInspection.IsDirectory ? sourceId : null);
+        if (error == FileOperationErrorCode.None && sourceInspection.IsDirectory)
         {
-            return FileOperationResult.Failure(
-                kind,
-                FileOperationErrorCode.DestinationInsideSource,
-                sourcePath: displaySource,
-                targetPath: displayDest);
+            // A drive alias can hide ancestors above its apparent root.
+            var physical = parents.GetFinalPath();
+            if (physical is null)
+                error = FileOperationErrorCode.VerificationMismatch;
+            else if (!PathComparison.AreEqual(physical, destParent))
+                error = parents.HoldChain(physical, sourceId);
+
+            if (PathComparison.IsSameOrDescendant(displayDest, displaySource))
+                error = FileOperationErrorCode.DestinationInsideSource;
         }
+
+        if (error != FileOperationErrorCode.None)
+            return FileOperationResult.Failure(kind, error, sourcePath: displaySource, targetPath: displayDest);
 
         if (ReparsePointInspector.Inspect(displayDest).Exists)
         {
@@ -86,28 +107,5 @@ internal static class TransferPreconditions
         }
 
         return null;
-    }
-
-    private static bool IsDestinationInsideSourceByIdentity(string sourceDir, string destParent)
-    {
-        if (!FileIdentity.TryGet(sourceDir, out var sourceId))
-            return false;
-
-        var current = destParent;
-        while (!string.IsNullOrEmpty(current))
-        {
-            if (FileIdentity.TryGet(current, out var candidateId) &&
-                FileIdentity.SameId(candidateId, sourceId))
-            {
-                return true;
-            }
-
-            var next = PathComparison.GetParentPath(current);
-            if (next is null || PathComparison.AreEqual(next, current))
-                break;
-            current = next;
-        }
-
-        return false;
     }
 }

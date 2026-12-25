@@ -3,7 +3,7 @@ using Paelyx.Twyx.Application.Paths;
 
 namespace Paelyx.Twyx.Application.Navigation.Tree;
 
-internal sealed class BranchNode(BranchNode? parent, int indexInParent, string path, int childDepth)
+internal sealed class BranchNode(BranchNode? parent, int indexInParent, string path, int childDepth, Action<BranchNode> restartRead)
 {
     public BranchNode? Parent { get; } = parent;
     public int IndexInParent { get; internal set; } = indexInParent;
@@ -21,10 +21,10 @@ internal sealed class BranchNode(BranchNode? parent, int indexInParent, string p
     public List<BranchNode> Children { get; } = [];
 
     public bool IsCurrentRequest(DirectoryReadRequest request) =>
-        IsAttached && PendingRead == request;
+        IsAttached && PendingRead == request && request.Path == Path;
 
     public bool IsCurrentRefresh(DirectoryReadRequest request) =>
-        IsAttached && PendingRefresh == request;
+        IsAttached && PendingRefresh == request && request.Path == Path;
 
     public BranchNode? FindChild(int entryIndex)
     {
@@ -94,6 +94,8 @@ internal sealed class BranchNode(BranchNode? parent, int indexInParent, string p
         if (PathComparison.TryRewritePrefix(Path, oldPrefix, newPrefix, out var updated))
         {
             Path = updated;
+            if (PendingRead is not null || PendingRefresh is not null)
+                restartRead(this);
             changed = true;
         }
 

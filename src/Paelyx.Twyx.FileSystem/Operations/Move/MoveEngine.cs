@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Paelyx.Twyx.Application.Navigation.Refresh;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.Application.Paths;
+using Paelyx.Twyx.FileSystem.Inspection;
 using Paelyx.Twyx.FileSystem.Interop;
 using Paelyx.Twyx.FileSystem.Operations.Copy;
 
@@ -20,7 +21,8 @@ internal static class MoveEngine
         var displaySource = Win32PathHelper.ToDisplayPath(sourcePath);
         var displayDest = Win32PathHelper.ToDisplayPath(destinationPath);
 
-        var precheck = TransferPreconditions.Validate(FileOperationKind.Move, displaySource, displayDest, out var sourceInspection);
+        using var parents = new DirectoryGuard();
+        var precheck = TransferPreconditions.Validate(FileOperationKind.Move, displaySource, displayDest, parents, out var sourceInspection, out _);
         if (precheck is not null)
             return precheck;
 
@@ -76,11 +78,6 @@ internal static class MoveEngine
         var sourceParent = PathComparison.GetParentPath(displaySource)!;
         var destParent = PathComparison.GetParentPath(displayDest)!;
 
-        // Pre-check ReadOnly files, unsupported reparse points, and directory ADS before making any changes.
-        var preScanErr = CrossVolumeMovePreScanner.Scan(displaySource, isDirectory, token);
-        if (preScanErr is not null)
-            return preScanErr;
-
         // Step 1: Perform full copy and publish before touching source.
         var copyExec = CopyEngine.ExecuteCopy(
             FileOperationKind.Move,
@@ -88,7 +85,7 @@ internal static class MoveEngine
             displayDest,
             reportProgress,
             token,
-            captureSnapshot: true);
+            captureSnapshot: true, expectedDirectory: isDirectory);
 
         if (!copyExec.Result.Succeeded || copyExec.Snapshot is null)
             return copyExec.Result;

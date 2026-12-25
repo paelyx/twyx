@@ -17,23 +17,32 @@ internal static class CopyEngine
         Action<FileOperationProgress> reportProgress,
         CancellationToken token,
         bool captureSnapshot = false,
-        Action<string>? beforeCleanupHookForTest = null)
+        Action<string>? beforeCleanupHookForTest = null,
+        bool? expectedDirectory = null)
     {
         var displaySource = Win32PathHelper.ToDisplayPath(sourcePath);
         var displayDest = Win32PathHelper.ToDisplayPath(destinationPath);
 
-        var precheck = TransferPreconditions.Validate(kind, displaySource, displayDest, out var sourceInspection);
+        using var parents = new DirectoryGuard();
+        var precheck = TransferPreconditions.Validate(kind, displaySource, displayDest, parents, out var sourceInspection, out var sourceId);
         if (precheck is not null)
             return new CopyExecutionResult(precheck, null);
+
+        if (expectedDirectory is { } directory && sourceInspection.IsDirectory != directory)
+            return new CopyExecutionResult(FileOperationResult.Failure(
+                kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource), null);
 
         var destParent = PathComparison.GetParentPath(displayDest)!;
 
         // 1. Scan source tree (including empty directories), rejecting unsupported reparse points before writing.
         reportProgress(new FileOperationProgress(kind, FileOperationPhase.Scanning, IsIndeterminate: true, CanCancel: true));
 
-        var scan = CopySourceScanner.Scan(kind, displaySource, sourceInspection.IsDirectory, reportProgress, token);
+        var scan = CopySourceScanner.Scan(kind, displaySource, sourceInspection.IsDirectory, sourceId, reportProgress, token);
         if (scan.Error is not null)
             return new CopyExecutionResult(scan.Error, null);
+
+        if (token.IsCancellationRequested)
+            return new CopyExecutionResult(CreateCancelFailure(kind, displaySource, displayDest), null);
 
         // 2. Stage copy next to destination with a short unique name (~twyx-<random>.tmp).
         // Track ONLY objects actually created by Twyx along with their verified FileObjectId.
@@ -107,7 +116,7 @@ internal static class CopyEngine
 
     private static FileOperationResult? CopySingleFileRoot(CopyTransferState state, ScannedFile file, CancellationToken token)
     {
-        var copyErr = CopySingleFile(state, file.FullPath, state.StagingPath, file.Name, token, out var createdDstId);
+        var copyErr = CopySingleFile(state, file, state.StagingPath, token, out var createdDstId);
         if (copyErr is not null)
             return copyErr;
 
@@ -153,6 +162,10 @@ internal static class CopyEngine
         foreach (var dir in scan.Directories)
         {
             token.ThrowIfCancellationRequested();
+            using var guard = new DirectoryGuard();
+            if (dir.VerifyAndHold(guard, state.Kind, FileOperationPhase.Copying) is { } changed)
+                return changed;
+
             if (dir.RelativePath.Length == 0)
                 continue;
 
@@ -205,7 +218,7 @@ internal static class CopyEngine
         {
             token.ThrowIfCancellationRequested();
             var stagedFile = Path.Combine(state.StagingPath, file.RelativePath);
-            var copyErr = CopySingleFile(state, file.FullPath, stagedFile, file.Name, token, out var createdFileId);
+            var copyErr = CopySingleFile(state, file, stagedFile, token, out var createdFileId);
             if (copyErr is not null)
                 return copyErr;
 
@@ -240,13 +253,33 @@ internal static class CopyEngine
 
     private static FileOperationResult? CopySingleFile(
         CopyTransferState state,
-        string sourceFile,
+        ScannedFile file,
         string destFile,
-        string itemName,
         CancellationToken token,
         out FileObjectId? createdDestId)
     {
+        createdDestId = null;
+        using var guard = new DirectoryGuard();
+        if (file.Parent?.VerifyAndHold(guard, state.Kind, FileOperationPhase.Copying) is { } changed)
+            return changed;
+
+        var sourceFile = file.FullPath;
         var srcWin32 = Win32PathHelper.ToExtendedPath(sourceFile);
+        using var source = Kernel32.CreateFileW(
+            srcWin32, Win32Constants.GenericRead, Win32Constants.FileShareRead, 0,
+            Win32Constants.OpenExisting, Win32Constants.FileFlagOpenReparsePoint, 0);
+        if (source.IsInvalid)
+            return Win32ErrorMapper.MapFailure(state.Kind, Marshal.GetLastPInvokeError(), sourceFile, destFile, FileOperationPhase.Copying);
+
+        FileOperationResult Mismatch() => FileOperationResult.Failure(
+            state.Kind, FileOperationErrorCode.VerificationMismatch, sourcePath: sourceFile,
+            targetPath: state.DisplayDest, failedPhase: FileOperationPhase.Copying);
+
+        if (!FileIdentity.TryGetFromHandle(source, out var actual) ||
+            !FileIdentity.SameId(file.Id, actual) || !DirectoryGuard.IsSupported(sourceFile, actual))
+            return Mismatch();
+
+        var sourceMismatch = false;
         var dstWin32 = Win32PathHelper.ToExtendedPath(destFile);
         var cancelFlag = 0;
         FileObjectId? capturedId = null;
@@ -270,6 +303,12 @@ internal static class CopyEngine
                 state.OwnedTracker.RecordCreated(destFile, id, isDirectory: false);
             }
 
+            if (!FileIdentity.TryGetFromRawHandle(hSourceFile, out var readId) || !FileIdentity.SameId(file.Id, readId))
+            {
+                sourceMismatch = true;
+                return Win32Constants.ProgressCancel;
+            }
+
             if (token.IsCancellationRequested)
             {
                 Volatile.Write(ref cancelFlag, 1);
@@ -283,7 +322,7 @@ internal static class CopyEngine
             state.ReportProgress(new FileOperationProgress(
                 state.Kind,
                 FileOperationPhase.Copying,
-                itemName,
+                file.Name,
                 totalSoFar,
                 state.TotalBytes,
                 state.CompletedItems,
@@ -298,6 +337,9 @@ internal static class CopyEngine
         CopyProgressRoutine callback = OnProgress;
         var ok = Kernel32.CopyFileExW(srcWin32, dstWin32, callback, 0, ref cancelFlag, Win32Constants.CopyFileFailIfExists);
         GC.KeepAlive(callback);
+
+        if (sourceMismatch)
+            return Mismatch();
 
         if (ok)
         {

@@ -33,43 +33,48 @@ internal static class TerminalText
     public static List<string> Wrap(string message, int maxColumns)
     {
         var result = new List<string>();
-        foreach (var rawLine in message.Replace("\r\n", "\n").Split('\n'))
+        foreach (var range in message.AsSpan().Split('\n'))
         {
-            if (rawLine.Length == 0)
-            {
-                result.Add("");
-                continue;
-            }
-
-            if (MeasureColumns(rawLine) <= maxColumns)
-            {
-                result.Add(rawLine);
-                continue;
-            }
-
-            var graphemes = GraphemeHelper.GetGraphemes(rawLine);
-            var current = "";
-            var cols = 0;
-            foreach (var g in graphemes)
-            {
-                var gCols = g.GetColumns();
-                if (cols > 0 && cols + gCols > maxColumns)
-                {
-                    result.Add(current);
-                    current = g;
-                    cols = gCols;
-                }
-                else
-                {
-                    current += g;
-                    cols += gCols;
-                }
-            }
-
-            if (current.Length > 0)
-                result.Add(current);
+            var line = message[range];
+            AppendWrappedLine(result, line.EndsWith('\r') ? line[..^1] : line, maxColumns);
         }
 
         return result;
+    }
+
+    public static void AppendWrappedLine(List<string> result, string line, int maxColumns)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxColumns);
+        if (line.Length == 0)
+        {
+            result.Add("");
+            return;
+        }
+
+        if (!line.AsSpan().ContainsAnyExceptInRange(' ', '~'))
+        {
+            for (var i = 0; i < line.Length; i += maxColumns)
+                result.Add(line.Substring(i, Math.Min(maxColumns, line.Length - i)));
+            return;
+        }
+
+        var start = 0;
+        var end = 0;
+        var columns = 0;
+        foreach (var grapheme in GraphemeHelper.GetGraphemes(line))
+        {
+            var width = grapheme.GetColumns();
+            if (columns > 0 && columns + width > maxColumns)
+            {
+                result.Add(line[start..end]);
+                start = end;
+                columns = 0;
+            }
+
+            end += grapheme.Length;
+            columns += width;
+        }
+
+        result.Add(line[start..]);
     }
 }

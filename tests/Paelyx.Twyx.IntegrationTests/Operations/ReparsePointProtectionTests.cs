@@ -1,6 +1,8 @@
 using FluentAssertions;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.FileSystem;
+using Paelyx.Twyx.FileSystem.Operations.Delete;
+using Paelyx.Twyx.FileSystem.Operations.Move;
 using Paelyx.Twyx.IntegrationTests.Infrastructure;
 using Xunit;
 
@@ -39,6 +41,131 @@ public class ReparsePointProtectionTests : IDisposable
 
         Directory.Exists(junction).Should().BeTrue();
         File.ReadAllText(payload).Should().Be("do not touch");
+    }
+
+    [Theory]
+    [InlineData("junction", false, 2)]
+    [InlineData("directory", false, 2)]
+    [InlineData("junction", false, 3)]
+    [InlineData("directory", false, 3)]
+    [InlineData("file", false, 3)]
+    [InlineData("junction", true, 3)]
+    [InlineData("directory", true, 3)]
+    [InlineData("file", true, 3)]
+    public void Transfer_RejectsSubstitutionBeforeTraversalOrAfterLastScanReport(string replacement, bool move, int replaceAfterItems)
+    {
+        var src = Path.Combine(_temp.RootPath, "src");
+        var sub = Directory.CreateDirectory(Path.Combine(src, "sub")).FullName;
+        var other = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "other")).FullName;
+        var dest = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "dest")).FullName;
+        var target = Path.Combine(dest, "copy");
+        var sample = Path.Combine(sub, "sample");
+        File.WriteAllText(sample, "first");
+        File.WriteAllText(Path.Combine(other, "sample"), "other");
+
+        void Replace(FileOperationProgress progress)
+        {
+            if (progress.Phase != FileOperationPhase.Scanning || progress.TotalItems != replaceAfterItems)
+                return;
+
+            if (replacement == "file")
+            {
+                File.Move(sample, sample + ".old");
+                File.WriteAllText(sample, "other");
+                return;
+            }
+
+            Directory.Move(sub, sub + ".old");
+            if (replacement == "junction")
+                _temp.CreateJunction(sub, other);
+            else
+                Directory.Move(other, sub);
+        }
+
+        var result = move
+            ? MoveEngine.ExecuteCrossVolumeMove(src, target, true, Replace, CancellationToken.None)
+            : _ops.Copy(src, target, Replace, CancellationToken.None);
+
+        result.ErrorCode.Should().Be(replacement == "junction"
+            ? FileOperationErrorCode.UnsupportedReparsePoint
+            : FileOperationErrorCode.VerificationMismatch);
+        Directory.EnumerateFileSystemEntries(dest).Should().BeEmpty();
+        File.ReadAllText(replacement == "file" ? sample + ".old" : Path.Combine(sub + ".old", "sample")).Should().Be("first");
+        File.ReadAllText(sample).Should().Be("other");
+    }
+
+    [Fact]
+    public void Copy_PinsSourceDirectoriesWhileTransferringFile()
+    {
+        var src = Path.Combine(_temp.RootPath, "src");
+        var sub = Directory.CreateDirectory(Path.Combine(src, "sub")).FullName;
+        var dest = Path.Combine(_temp.RootPath, "copy");
+        File.WriteAllText(Path.Combine(sub, "file"), "first");
+        var attempted = false;
+        var moved = false;
+
+        var result = _ops.Copy(src, dest, progress =>
+        {
+            if (progress.Phase != FileOperationPhase.Copying || attempted)
+                return;
+            attempted = true;
+            try
+            {
+                Directory.Move(sub, sub + ".old");
+                moved = true;
+            }
+            catch (IOException)
+            {
+                // Windows refuses the rename while the directory is open without shared delete.
+            }
+        }, CancellationToken.None);
+
+        attempted.Should().BeTrue();
+        moved.Should().BeFalse();
+        result.Succeeded.Should().BeTrue();
+        File.ReadAllText(Path.Combine(dest, "sub", "file")).Should().Be("first");
+        Directory.Move(sub, sub + ".old");
+    }
+
+    [Fact]
+    public void Copy_RejectsJunctionAboveDestinationParentInsideSource()
+    {
+        var src = Path.Combine(_temp.RootPath, "src");
+        var inside = Directory.CreateDirectory(Path.Combine(src, "inside")).FullName;
+        var alias = Path.Combine(_temp.RootPath, "alias");
+        _temp.CreateJunction(alias, src);
+
+        var result = _ops.Copy(src, Path.Combine(alias, "inside", "copy"), _ => { }, CancellationToken.None);
+
+        result.ErrorCode.Should().Be(FileOperationErrorCode.UnsupportedReparsePoint);
+        Directory.EnumerateFileSystemEntries(inside).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("sub")]
+    [InlineData(@"parent\sub")]
+    public void Delete_RejectsJunctionAncestorAtPreparationAndBeforeFirstDeletion(string relative)
+    {
+        var src = Path.Combine(_temp.RootPath, "src");
+        var moved = src + ".moved";
+        var sub = Path.Combine(src, relative);
+        Directory.CreateDirectory(Path.Combine(sub, "empty"));
+        File.WriteAllText(Path.Combine(sub, "file"), "keep");
+        var prepared = _ops.PrepareDeletion(sub, true, FileOperationKind.DeletePermanently, CancellationToken.None);
+
+        var result = DeleteEngine.ExecuteDeletePermanently(prepared.PreparedDeletion!, _ => { }, CancellationToken.None, () =>
+        {
+            Directory.Move(src, moved);
+            _temp.CreateJunction(src, moved);
+        });
+
+        result.ErrorCode.Should().Be(FileOperationErrorCode.UnsupportedReparsePoint);
+        result.DeletedCount.Should().Be(0);
+        var retry = _ops.PrepareDeletion(sub, true, FileOperationKind.DeletePermanently, CancellationToken.None);
+        retry.ErrorCode.Should().Be(FileOperationErrorCode.UnsupportedReparsePoint);
+        retry.PreparedDeletion.Should().BeNull();
+        Directory.Exists(Path.Combine(moved, relative, "empty")).Should().BeTrue();
+        File.ReadAllText(Path.Combine(moved, relative, "file")).Should().Be("keep");
     }
 
     public void Dispose() => _temp.Dispose();

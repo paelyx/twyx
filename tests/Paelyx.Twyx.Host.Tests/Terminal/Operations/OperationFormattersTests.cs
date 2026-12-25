@@ -48,6 +48,22 @@ public class OperationFormattersTests
     }
 
     [Fact]
+    public void Wrap_PreservesGraphemesEmptyLinesAndColumnBoundaries()
+    {
+        TerminalText.Wrap("abcd\r\n\n界e\u0301аб", 3).Should().Equal("abc", "d", "", "界e\u0301", "аб");
+    }
+
+    [Fact]
+    public void FormatErrorDialog_KeepsRemainingPathsSeparateFromSummary()
+    {
+        var result = FileOperationResult.Failure(FileOperationKind.Move, FileOperationErrorCode.PartialCompletion,
+            remainingPaths: [@"D:\first", @"D:\last"]);
+        var (_, message) = OperationMessageFormatter.FormatErrorDialog(result);
+
+        message.Should().Contain("Remaining original items (2)").And.NotContain(@"D:\");
+    }
+
+    [Fact]
     public void FormatProgress_UsesCustomCancelKeyAndDegradesOnNarrowBorder()
     {
         CommandKeyBindings.TryBuild(

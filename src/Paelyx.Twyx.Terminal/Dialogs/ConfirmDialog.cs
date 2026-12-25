@@ -1,6 +1,5 @@
 using Paelyx.Twyx.Terminal.Rendering;
 using Terminal.Gui.App;
-using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;
 
 namespace Paelyx.Twyx.Terminal.Dialogs;
@@ -19,15 +18,6 @@ internal sealed class ConfirmDialog : TwyxDialog
         int height)
         : base(title, width, height)
     {
-        var label = new Label
-        {
-            X = 1,
-            Y = 1,
-            Width = Dim.Fill(1),
-            Height = Dim.Fill(2),
-            Text = string.Join('\n', wrappedLines)
-        };
-
         var confirmButton = new Button { Text = confirmLabel, IsDefault = !defaultToCancel };
         var cancelButton = new Button { Text = cancelLabel, IsDefault = defaultToCancel };
 
@@ -45,7 +35,7 @@ internal sealed class ConfirmDialog : TwyxDialog
             App?.RequestStop();
         };
 
-        Add(label);
+        AddMessage(wrappedLines, height);
         if (defaultToCancel)
         {
             AddButton(cancelButton);

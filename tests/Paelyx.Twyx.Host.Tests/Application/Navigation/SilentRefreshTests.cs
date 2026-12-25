@@ -475,6 +475,155 @@ public class SilentRefreshTests
         scope.FindDeletedAncestor(@"D:\work\gone2").Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Refresh_FailedOpenKeepsNewFolderAndUserSelection(bool openCompletesFirst)
+    {
+        var nav = new DirectoryNavigation(@"D:\root");
+        nav.InitialRead.Complete(new([new("locked", true)]));
+        var pane = nav.Active;
+        var scope = new RefreshScope(new([pane.Path], pane.CaptureAnchor(), RefreshSelectionKind.SelectName,
+            pane.Path, "added"));
+        var refresh = pane.PrepareSilentRefresh(scope, _ => throw new InvalidOperationException()).Single();
+        var open = nav.Execute(Open, 10)!;
+        var updated = new DirectoryListing([new("added", true), new("locked", true)]);
+
+        if (openCompletesFirst)
+            open.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+        refresh.Complete(updated);
+        if (!openCompletesFirst)
+            open.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+
+        pane.OpenError.Should().Be(DirectoryReadError.AccessDenied);
+        pane.VisibleListing.Should().BeSameAs(updated);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("locked");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Rename_RestartsPendingExpansionOrRefreshAndRejectsLateOldResult(bool loading)
+    {
+        var nav = new DirectoryNavigation(@"D:\root");
+        nav.InitialRead.Complete(new([new("old", true)]));
+        var pane = nav.Active;
+        var followUps = new List<DirectoryReadRequest>();
+        pane.SetFollowUpEnqueuer(followUps.Add);
+        var old = nav.Execute(Expand, 10)!;
+        if (!loading)
+        {
+            old.Complete(new([new("initial", false)]));
+            old = pane.PrepareSilentRefresh(new(new([old.Path])), followUps.Add).Single();
+        }
+
+        var rename = new PathRename(old.Path, @"D:\root\renamed");
+        pane.ApplyPathRewrite(rename);
+        var parent = pane.PrepareSilentRefresh(new(new([pane.Path], RenamedPath: rename)), followUps.Add).Single();
+        parent.Complete(new([new("renamed", true)]));
+        old.Complete(new([new("stale", false)])).Should().BeFalse();
+        old.IsCancelled.Should().BeTrue();
+        var restarted = followUps.Single();
+        restarted.Path.Should().Be(rename.NewPath);
+        restarted.Complete(new([new("fresh", false)]));
+        pane.EntryAt(1).FullPath.Should().Be(@"D:\root\renamed\fresh");
+    }
+
+    [Fact]
+    public void Rename_RejectsOldBranchResultDeferredDuringFailedOpen()
+    {
+        var nav = new DirectoryNavigation(@"D:\root");
+        nav.InitialRead.Complete(new([new("old", true)]));
+        var pane = nav.Active;
+        var followUps = new List<DirectoryReadRequest>();
+        var old = nav.Execute(Expand, 10)!;
+        var open = nav.Execute(Open, 10)!;
+        var rename = new PathRename(old.Path, @"D:\root\renamed");
+        pane.PrepareSilentRefresh(new(new([pane.Path], RenamedPath: rename)), followUps.Add).Should().BeEmpty();
+        old.Complete(new([new("stale", false)]));
+
+        open.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+
+        old.IsCancelled.Should().BeTrue();
+        followUps.Single(r => r.Path == pane.Path).Complete(new([new("renamed", true)]));
+        followUps.Single(r => r.Path == rename.NewPath).Complete(new([new("fresh", false)]));
+        pane.EntryAt(1).FullPath.Should().Be(@"D:\root\renamed\fresh");
+    }
+
+    [Theory]
+    [InlineData("dir", "lower")]
+    [InlineData("DIR", "upper")]
+    [InlineData("Dir", null)]
+    public void Refresh_NeverRebindsTwoBranchesToSameSurvivingDirectory(string survivor, string? expectedChild)
+    {
+        var nav = new DirectoryNavigation(@"D:\root");
+        nav.InitialRead.Complete(new([new("dir", true), new("DIR", true)]));
+        nav.Execute(Expand, 10)!.Complete(new([new("lower", false)]));
+        nav.Execute(Down, 10);
+        nav.Execute(Down, 10);
+        nav.Execute(Expand, 10)!.Complete(new([new("upper", false)]));
+
+        var root = nav.Active.PrepareFullRefresh().Single(request => request.Path == nav.Active.Path);
+        root.Complete(new([new(survivor, true)]));
+
+        nav.Active.EntryCount.Should().Be(expectedChild is null ? 1 : 2);
+        if (expectedChild is not null)
+            nav.Active.EntryAt(1).FullPath.Should().Be(Path.Combine(nav.Active.Path, survivor, expectedChild));
+    }
+
+    [Fact]
+    public void Rename_AncestorRestartsPendingGrandchildReadAtItsNewPath()
+    {
+        var nav = new DirectoryNavigation(@"D:\root");
+        nav.InitialRead.Complete(new([new("old", true)]));
+        var followUps = new List<DirectoryReadRequest>();
+        nav.Active.SetFollowUpEnqueuer(followUps.Add);
+        nav.Execute(Expand, 10)!.Complete(new([new("child", true)]));
+        nav.Execute(Down, 10);
+        var old = nav.Execute(Expand, 10)!;
+
+        nav.Active.ApplyPathRewrite(new(@"D:\root\old", @"D:\root\new"));
+
+        old.IsCancelled.Should().BeTrue();
+        var restarted = followUps.Single();
+        restarted.Path.Should().Be(@"D:\root\new\child");
+        restarted.Complete(new([new("fresh", false)]));
+        nav.Active.EntryAt(2).FullPath.Should().Be(@"D:\root\new\child\fresh");
+    }
+
+    [Fact]
+    public void Refresh_RenameAndCreateKeepCaseDistinctBranchesAndSelectionSeparate()
+    {
+        var nav = new DirectoryNavigation(@"D:\root");
+        var root = new DirectoryListing([new("dir", true), new("DIR", true)]);
+        nav.InitialRead.Complete(root);
+        var pane = nav.Active;
+        var children = new DirectoryListing([new("file", false)]);
+        nav.Execute(Expand, 10)!.Complete(children);
+        nav.Execute(Down, 10);
+        nav.Execute(Down, 10);
+        nav.Execute(Expand, 10)!.Complete(children);
+        nav.Execute(Down, 10);
+        foreach (var request in pane.PrepareFullRefresh())
+            request.Complete(request.Path == pane.Path ? root : children);
+
+        pane.EntryAt(1).FullPath.Should().Be(@"D:\root\dir\file");
+        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\DIR\file");
+
+        var create = new RefreshScope(new([@"D:\root\DIR"], pane.CaptureAnchor(), RefreshSelectionKind.SelectName,
+            @"D:\root\DIR", "NEW"));
+        foreach (var request in pane.PrepareSilentRefresh(create, _ => { }))
+            request.Complete(request.Path == @"D:\root\DIR" ? new([new("new", true), new("NEW", true)]) : children);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\DIR\NEW");
+
+        var rename = new PathRename(@"D:\root\DIR", @"D:\root\renamed");
+        pane.ApplyPathRewrite(rename);
+        var parent = pane.PrepareSilentRefresh(new(new([pane.Path], RenamedPath: rename)), _ => { }).Single();
+        parent.Complete(new([new("renamed", true), new("dir", true)]));
+        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\renamed\NEW");
+        pane.EntryAt(4).FullPath.Should().Be(@"D:\root\dir\file");
+    }
+
     private static void Drain(Queue<Action> posted)
     {
         while (posted.Count > 0)

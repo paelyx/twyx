@@ -81,8 +81,6 @@ internal static class OperationMessageFormatter
         {
             sb.AppendLine();
             sb.AppendLine(CultureInfo.InvariantCulture, $"Remaining original items ({remaining.Count}):");
-            foreach (var item in remaining)
-                sb.Append("  ").AppendLine(item);
         }
 
         return (title, sb.ToString().TrimEnd());

@@ -60,32 +60,31 @@ internal sealed class TreeRowIndex(int initialCount)
 
     public int? FindRow(BranchNode root, string parentPath, string entryName)
     {
-        if (root.Children.Count == 0)
-        {
-            if (!PathComparison.AreEqual(root.Path, parentPath))
-                return null;
-
-            var entries = root.Listing!.Entries;
-            for (var i = 0; i < entries.Length; i++)
-            {
-                if (string.Equals(entries[i].Name, entryName, StringComparison.OrdinalIgnoreCase))
-                    return i;
-            }
-
+        if (!PathComparison.IsSameOrDescendant(parentPath, root.Path))
             return null;
+
+        var owner = root;
+        if (!PathComparison.AreEqual(parentPath, root.Path))
+        {
+            var suffix = PathComparison.Normalize(parentPath)[PathComparison.Normalize(root.Path).Length..];
+            foreach (var name in suffix.Split('\\', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (owner.Listing?.FindEntryIndex(name) is not int index || owner.FindChild(index) is not { } child)
+                    return null;
+                owner = child;
+            }
         }
+
+        if (owner.Listing?.FindEntryIndex(entryName) is not int entryIndex)
+            return null;
+        if (root.Children.Count == 0)
+            return entryIndex;
 
         foreach (var segment in _segments)
         {
-            if (!PathComparison.AreEqual(segment.Owner.Path, parentPath))
-                continue;
-
-            var entries = segment.Owner.Listing!.Entries;
-            for (var offset = 0; offset < segment.Count; offset++)
-            {
-                if (string.Equals(entries[segment.EntryOffset + offset].Name, entryName, StringComparison.OrdinalIgnoreCase))
-                    return segment.StartRow + offset;
-            }
+            var offset = entryIndex - segment.EntryOffset;
+            if (segment.Owner == owner && offset >= 0 && offset < segment.Count)
+                return segment.StartRow + offset;
         }
 
         return null;

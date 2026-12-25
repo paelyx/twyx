@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Drawing;
 using Terminal.Gui.App;
 using Terminal.Gui.Drivers;
@@ -9,6 +10,8 @@ namespace Paelyx.Twyx.Terminal.Dialogs;
 
 internal abstract class TwyxDialog : Dialog
 {
+    // Border and shadow occupy three rows, the button area three more, and the message starts at Y = 1.
+    private const int MessageOverhead = 7;
     private static readonly Rectangle DefaultScreen = new(0, 0, 80, 24);
 
     protected TwyxDialog(string title, int width, int height)
@@ -28,7 +31,38 @@ internal abstract class TwyxDialog : Dialog
     protected static int ComputeHeight(IApplication app, int lineCount, int minHeight = 8)
     {
         var screen = app.Driver?.Screen ?? DefaultScreen;
-        return Math.Clamp(lineCount + 6, minHeight, Math.Max(minHeight, screen.Height - 2));
+        return Math.Clamp(lineCount + MessageOverhead, minHeight, Math.Max(minHeight, screen.Height - 2));
+    }
+
+    protected void AddMessage(IReadOnlyList<string> wrappedLines, int height)
+    {
+        if (wrappedLines.Count <= height - MessageOverhead)
+        {
+            var label = new Label
+            {
+                X = 1,
+                Y = 1,
+                Width = Dim.Fill(1),
+                Height = Dim.Fill(),
+                HotKeySpecifier = new System.Text.Rune(0xffff),
+                Text = string.Join('\n', wrappedLines)
+            };
+            label.TextFormatter.MultiLine = true;
+            label.TextFormatter.WordWrap = false;
+            Add(label);
+            return;
+        }
+
+        var listView = new ListView
+        {
+            X = 1,
+            Y = 1,
+            Width = Dim.Fill(1),
+            Height = Dim.Fill(),
+            CanFocus = true
+        };
+        listView.SetSource(new ObservableCollection<string>(wrappedLines));
+        Add(listView);
     }
 
     protected virtual void OnCancelRequested()

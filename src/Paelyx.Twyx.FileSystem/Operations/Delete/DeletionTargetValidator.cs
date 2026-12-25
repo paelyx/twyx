@@ -29,6 +29,11 @@ internal static class DeletionTargetValidator
                 win32Error: win32,
                 refreshPlan: new OperationRefreshPlan([parent]));
 
+        using var parents = new DirectoryGuard();
+        var parentError = parents.HoldChain(parent);
+        if (parentError != FileOperationErrorCode.None)
+            return Failure(parentError);
+
         var inspection = ReparsePointInspector.Inspect(display);
         if (!inspection.Exists)
         {

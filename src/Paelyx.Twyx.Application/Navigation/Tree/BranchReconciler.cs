@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using Paelyx.Twyx.Application.Navigation.Refresh;
 using Paelyx.Twyx.Application.Paths;
 
@@ -42,7 +41,7 @@ internal static class BranchReconciler
     /// </summary>
     public static bool ApplyPathRename(BranchNode root, PathRename rename, out bool structureChanged)
     {
-        if (PathComparison.IsSameOrDescendant(root.Path, rename.OldPath))
+        if (PathComparison.TryRewritePrefix(root.Path, rename.OldPath, rename.NewPath, out _))
         {
             structureChanged = false;
             return root.RewritePaths(rename.OldPath, rename.NewPath);
@@ -50,7 +49,7 @@ internal static class BranchReconciler
 
         var oldParent = PathComparison.GetParentPath(rename.OldPath);
         var newParent = PathComparison.GetParentPath(rename.NewPath);
-        var sameParent = oldParent is not null && newParent is not null && PathComparison.AreEqual(oldParent, newParent);
+        var sameParent = oldParent is not null && newParent is not null && oldParent == newParent;
 
         structureChanged = ApplyRenameToChildren(root, rename, sameParent);
         return structureChanged;
@@ -59,8 +58,7 @@ internal static class BranchReconciler
     public static bool TryReconcileNode(
         BranchNode root,
         BranchNode node,
-        DirectoryListing newListing,
-        PathRename? renamedPath)
+        DirectoryListing newListing)
     {
         if (!node.IsAttached)
             return false;
@@ -74,18 +72,60 @@ internal static class BranchReconciler
             return true;
         }
 
+        var oldListing = node.Listing!;
         var oldChildren = new List<BranchNode>(node.Children);
         node.Children.Clear();
         node.Listing = newListing;
         node.Error = null;
 
         var newEntries = newListing.Entries;
-        var indexByName = BuildDirectoryIndex(newEntries);
+        if (oldChildren.Count != 0)
+            ReattachChildren(node, oldListing, newListing, oldChildren);
+
+        if (node != root)
+            node.State = newEntries.IsEmpty ? BranchState.Empty : BranchState.Expanded;
+
+        return true;
+    }
+
+    private static void ReattachChildren(
+        BranchNode node, DirectoryListing oldListing, DirectoryListing newListing, List<BranchNode> oldChildren)
+    {
+        var newEntries = newListing.Entries;
+        // Index only expanded names, even when the parent contains hundreds of thousands of entries.
+        var exact = new Dictionary<string, int>(StringComparer.Ordinal);
+        var folded = new Dictionary<string, (int PreviousCount, int? Index)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var child in oldChildren)
+        {
+            var name = PathComparison.GetEntryName(child.Path);
+            exact[name] = -1;
+            folded[name] = default;
+        }
+
+        // Do not transfer a disappearing sibling's expansion to a surviving case variant.
+        foreach (var entry in oldListing.Entries)
+        {
+            if (folded.TryGetValue(entry.Name, out var seen))
+                folded[entry.Name] = (seen.PreviousCount + 1, null);
+        }
+
+        for (var i = 0; i < newEntries.Length; i++)
+        {
+            var name = newEntries[i].Name;
+            if (exact.ContainsKey(name))
+                exact[name] = i;
+            if (folded.TryGetValue(name, out var seen))
+                folded[name] = (seen.PreviousCount, seen.PreviousCount <= 1 && seen.Index is null ? i : -1);
+        }
 
         foreach (var child in oldChildren)
         {
-            if (!TryResolveChildLookupName(child, node.Path, renamedPath, out var lookupName) ||
-                !indexByName.TryGetValue(lookupName, out var newIndex))
+            var name = PathComparison.GetEntryName(child.Path);
+            var newIndex = exact[name];
+            if (newIndex < 0)
+                newIndex = folded[name].Index ?? -1;
+
+            if (newIndex < 0 || !newEntries[newIndex].IsDirectory || node.FindChild(newIndex) is not null)
             {
                 child.CancelAndDetach();
                 continue;
@@ -100,81 +140,27 @@ internal static class BranchReconciler
 
             node.InsertChild(child);
         }
-
-        if (node != root)
-            node.State = newEntries.IsEmpty ? BranchState.Empty : BranchState.Expanded;
-
-        return true;
     }
 
     private static bool ApplyRenameToChildren(BranchNode parent, PathRename rename, bool sameParent)
     {
-        var changed = false;
-        for (var i = parent.Children.Count - 1; i >= 0; i--)
-        {
-            var child = parent.Children[i];
-            if (PathComparison.AreEqual(child.Path, rename.OldPath))
-            {
-                if (sameParent)
-                {
-                    changed |= child.RewritePaths(rename.OldPath, rename.NewPath);
-                }
-                else
-                {
-                    child.CancelAndDetach();
-                    parent.Children.RemoveAt(i);
-                    changed = true;
-                }
-            }
-            else if (PathComparison.IsSameOrDescendant(rename.OldPath, child.Path))
-            {
-                changed |= ApplyRenameToChildren(child, rename, sameParent);
-            }
-        }
-
-        return changed;
-    }
-
-    private static Dictionary<string, int> BuildDirectoryIndex(ImmutableArray<DirectoryEntry> entries)
-    {
-        var indexByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        for (var i = 0; i < entries.Length; i++)
-        {
-            if (entries[i].IsDirectory)
-                indexByName.TryAdd(entries[i].Name, i);
-        }
-
-        return indexByName;
-    }
-
-    private static bool TryResolveChildLookupName(
-        BranchNode child,
-        string parentPath,
-        PathRename? renamedPath,
-        out string lookupName)
-    {
-        // Never match a child whose path no longer belongs under this parent directory.
-        var childParent = PathComparison.GetParentPath(child.Path);
-        if (childParent is null || !PathComparison.AreEqual(childParent, parentPath))
-        {
-            lookupName = "";
+        if (parent.Listing is null || !PathComparison.IsSameOrDescendant(rename.OldPath, parent.Path))
             return false;
-        }
 
-        if (renamedPath is not null && PathComparison.AreEqual(child.Path, renamedPath.OldPath))
-        {
-            var renamedNewParent = PathComparison.GetParentPath(renamedPath.NewPath);
-            if (renamedNewParent is null || !PathComparison.AreEqual(renamedNewParent, parentPath))
-            {
-                lookupName = "";
-                return false;
-            }
+        var suffix = PathComparison.Normalize(rename.OldPath)[PathComparison.Normalize(parent.Path).Length..].TrimStart('\\');
+        var separator = suffix.IndexOf('\\');
+        var name = separator < 0 ? suffix : suffix[..separator];
+        if (parent.Listing.FindEntryIndex(name) is not int index || parent.FindChild(index) is not { } child)
+            return false;
 
-            lookupName = PathComparison.GetEntryName(renamedPath.NewPath);
-            return true;
-        }
+        if (separator >= 0)
+            return ApplyRenameToChildren(child, rename, sameParent);
 
-        lookupName = PathComparison.GetEntryName(child.Path);
+        if (sameParent)
+            return child.RewritePaths(child.Path, rename.NewPath);
+
+        child.CancelAndDetach();
+        parent.RemoveChild(child);
         return true;
     }
 }

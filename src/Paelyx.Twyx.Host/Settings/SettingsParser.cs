@@ -23,25 +23,16 @@ internal static class SettingsParser
         TerminalSettings defaults,
         bool strictEmbedded)
     {
-        JsonDocument document;
+        Dictionary<string, string?>? rawKeybindings = null;
+        var showKeyHints = defaults.ShowKeyHints;
         try
         {
-            document = JsonDocument.Parse(json, ParseOptions);
-        }
-        catch (JsonException ex)
-        {
-            return Fallback(path, FormatJsonSyntaxError(ex), defaults);
-        }
-
-        using (document)
-        {
+            using var document = JsonDocument.Parse(json, ParseOptions);
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
                 return Fallback(path, "Settings root must be a JSON object.", defaults);
 
             int? schemaVersion = null;
-            Dictionary<string, string?>? rawKeybindings = null;
-            var showKeyHints = defaults.ShowKeyHints;
 
             foreach (var property in root.EnumerateObject())
             {
@@ -78,23 +69,32 @@ internal static class SettingsParser
                     string.Create(CultureInfo.InvariantCulture, $"Unsupported schemaVersion {schemaVersion}. Expected {SupportedSchemaVersion}."),
                     defaults);
             }
-
-            if (!TryBuildKeyBindings(
-                rawKeybindings,
-                defaults,
-                strictEmbedded,
-                out var bindings,
-                out var bindingsError,
-                out var nonFatalWarning))
-            {
-                return Fallback(path, bindingsError, defaults);
-            }
-
-            return new TerminalSettings(
-                bindings,
-                showKeyHints,
-                nonFatalWarning is not null ? new SettingsWarning(path, nonFatalWarning, UsedDefaults: false) : null);
         }
+        catch (JsonException ex)
+        {
+            return Fallback(path, FormatJsonSyntaxError(ex), defaults);
+        }
+        catch (InvalidOperationException) when (!strictEmbedded)
+        {
+            // Escaped unpaired surrogates can fail either during parsing or lazy string decoding.
+            return Fallback(path, "Invalid Unicode in JSON property name or value.", defaults);
+        }
+
+        if (!TryBuildKeyBindings(
+            rawKeybindings,
+            defaults,
+            strictEmbedded,
+            out var bindings,
+            out var bindingsError,
+            out var nonFatalWarning))
+        {
+            return Fallback(path, bindingsError, defaults);
+        }
+
+        return new TerminalSettings(
+            bindings,
+            showKeyHints,
+            nonFatalWarning is not null ? new SettingsWarning(path, nonFatalWarning, UsedDefaults: false) : null);
     }
 
     public static TerminalSettings Fallback(string path, string reason, TerminalSettings defaults) =>

@@ -48,7 +48,7 @@ public static class PathComparison
         var normOld = Normalize(oldPrefix);
         var normNew = Normalize(newPrefix);
 
-        if (!IsSameOrDescendant(normPath, normOld))
+        if (!IsSameOrDescendant(normPath, normOld) || !normPath.StartsWith(normOld, StringComparison.Ordinal))
         {
             rewritten = path;
             return false;

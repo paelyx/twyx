@@ -244,9 +244,9 @@ internal sealed class DestinationDialog : TwyxDialog
             return;
         }
 
-        if (resolution.AppendedSourceName)
+        if (!string.Equals(inputText, resolution.ResolvedPath, StringComparison.Ordinal))
         {
-            _errorLabel.Text = TerminalText.Clip("Target is inside a folder. Press Enter again to confirm.", _innerWidth);
+            _errorLabel.Text = TerminalText.Clip("Press Enter again to confirm this target.", _innerWidth);
             _input.SetFocus();
             SetNeedsDraw();
             return;

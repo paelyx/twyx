@@ -16,19 +16,11 @@ internal static class VerifiedItemDeleter
         win32Error = null;
 
         // 1. Verify parent directory has NOT been swapped (e.g. replaced with a junction).
-        var parentInspection = ReparsePointInspector.Inspect(item.ParentPath);
-        if (!parentInspection.Exists || !parentInspection.IsDirectory || parentInspection.IsUnsupportedReparsePoint)
+        using var parents = new DirectoryGuard();
+        var parentError = parents.HoldChain(item.ParentPath, expected: item.ExpectedParentId);
+        if (parentError != FileOperationErrorCode.None)
         {
-            errorCode = parentInspection.IsUnsupportedReparsePoint
-                ? FileOperationErrorCode.UnsupportedReparsePoint
-                : FileOperationErrorCode.VerificationMismatch;
-            return false;
-        }
-
-        if (!FileIdentity.TryGet(item.ParentPath, out var actualParentId) ||
-            !FileIdentity.SameId(actualParentId, item.ExpectedParentId))
-        {
-            errorCode = FileOperationErrorCode.VerificationMismatch;
+            errorCode = parentError;
             return false;
         }
 

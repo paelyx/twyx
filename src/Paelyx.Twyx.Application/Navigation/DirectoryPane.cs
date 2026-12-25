@@ -7,7 +7,7 @@ namespace Paelyx.Twyx.Application.Navigation;
 
 public sealed class DirectoryPane
 {
-    private readonly List<DeferredBranchCompletion> _deferredBranchCompletions = [];
+    private readonly List<Action> _deferredCompletions = [];
     private readonly List<RefreshScope> _deferredRefreshes = [];
     private readonly PaneViewport _viewport = new();
     private Action<DirectoryReadRequest>? _enqueueFollowUp;
@@ -68,15 +68,17 @@ public sealed class DirectoryPane
             return false;
 
         _pendingRead = null;
-        CancelPendingFallbackRead();
 
         if (listing.Error is not null && _tree is not null)
         {
             OpenError = listing.Error;
-            ApplyDeferredBranchCompletions();
+            // Redirect pending reads before accepting any queued results from the old paths.
+            FlushDeferredRefreshes();
+            foreach (var complete in _deferredCompletions.ToArray())
+                complete();
+            _deferredCompletions.Clear();
             _viewport.EnsureCursorInView(_viewport.Rows);
             ContentVersion++;
-            FlushDeferredRefreshes();
             return true;
         }
 
@@ -210,14 +212,15 @@ public sealed class DirectoryPane
 
     private void ReplaceTree(string path, DirectoryListing listing, bool clearOpenError = false)
     {
+        CancelPendingFallbackRead();
         _tree?.CancelAllPendingReads();
-        _deferredBranchCompletions.Clear();
+        _deferredCompletions.Clear();
         RefreshError = null;
         if (clearOpenError)
             OpenError = null;
 
         Path = path;
-        _tree = new DirectoryTree(path, listing);
+        _tree = new DirectoryTree(path, listing, RestartRead);
         _viewport.Reset(!listing.Entries.IsEmpty);
     }
 
@@ -293,8 +296,14 @@ public sealed class DirectoryPane
         DirectoryListing listing,
         Action<DirectoryReadRequest> enqueueFollowUp)
     {
-        if (expectedTree != _tree || _pendingRead is not null || _pendingFallbackRead != request || request.IsCancelled)
+        if (expectedTree != _tree || _pendingFallbackRead != request || request.IsCancelled)
             return false;
+
+        if (_pendingRead is not null)
+        {
+            _deferredCompletions.Add(() => CompleteFallbackAncestorRead(expectedTree, request, listing, enqueueFollowUp));
+            return false;
+        }
 
         _pendingFallbackRead = null;
 
@@ -324,8 +333,14 @@ public sealed class DirectoryPane
         DirectoryListing listing,
         OperationRefreshPlan plan)
     {
-        if (tree != _tree || _pendingRead is not null || request.IsCancelled || !node.IsCurrentRefresh(request))
+        if (tree != _tree || request.IsCancelled || !node.IsCurrentRefresh(request))
             return false;
+
+        if (_pendingRead is not null)
+        {
+            _deferredCompletions.Add(() => CompleteSilentRefresh(tree, node, request, listing, plan));
+            return false;
+        }
 
         node.PendingRefresh = null;
 
@@ -340,7 +355,7 @@ public sealed class DirectoryPane
         var oldCursor = Cursor;
         var oldTop = Top;
 
-        if (!tree.TryReconcileNode(node, listing, plan.RenamedPath))
+        if (!tree.TryReconcileNode(node, listing))
             return false;
 
         if (node == tree.Root)
@@ -376,8 +391,6 @@ public sealed class DirectoryPane
         if (SelectedEntry is not { Entry.IsDirectory: true } selected)
             return null;
 
-        CancelPendingFallbackRead();
-        _tree?.Root.CancelAllRefreshes();
         _pendingRead = new DirectoryReadRequest(selected.FullPath, Complete);
         return _pendingRead;
     }
@@ -389,8 +402,6 @@ public sealed class DirectoryPane
         if (string.IsNullOrEmpty(parent))
             return null;
 
-        CancelPendingFallbackRead();
-        _tree?.Root.CancelAllRefreshes();
         var child = PathComparison.GetEntryName(current);
         _pendingRead = new DirectoryReadRequest(parent, (request, listing) => Complete(request, listing, child));
         return _pendingRead;
@@ -459,22 +470,11 @@ public sealed class DirectoryPane
 
         if (_pendingRead is not null)
         {
-            _deferredBranchCompletions.Add(new(node, request, listing));
+            _deferredCompletions.Add(() => ApplyBranchCompletion(node, request, listing));
             return false;
         }
 
         return ApplyBranchCompletion(node, request, listing);
-    }
-
-    private void ApplyDeferredBranchCompletions()
-    {
-        if (_deferredBranchCompletions.Count == 0)
-            return;
-
-        foreach (var deferred in _deferredBranchCompletions)
-            ApplyBranchCompletion(deferred.Node, deferred.Request, deferred.Listing);
-
-        _deferredBranchCompletions.Clear();
     }
 
     private bool ApplyBranchCompletion(
@@ -501,23 +501,26 @@ public sealed class DirectoryPane
 
     private void SelectChild(string child, int rows)
     {
-        if (Listing is null)
-            return;
-
-        var entries = Listing.Entries;
-        for (var i = 0; i < entries.Length; i++)
-        {
-            var entry = entries[i];
-            if (entry.IsDirectory && string.Equals(entry.Name, child, StringComparison.OrdinalIgnoreCase))
-            {
-                _viewport.MoveToAndEnsureVisible(i, EntryCount, rows);
-                break;
-            }
-        }
+        if (Listing?.FindEntryIndex(child) is int index && Listing.Entries[index].IsDirectory)
+            _viewport.MoveToAndEnsureVisible(index, EntryCount, rows);
     }
 
-    private readonly record struct DeferredBranchCompletion(
-        BranchNode Node,
-        DirectoryReadRequest Request,
-        DirectoryListing Listing);
+    private void RestartRead(BranchNode node)
+    {
+        if (_tree is not { } tree || _enqueueFollowUp is null)
+            return;
+
+        if (node.PendingRead is { } pending)
+        {
+            pending.Cancel();
+            node.PendingRead = new DirectoryReadRequest(node.Path, (req, listing) => CompleteBranch(tree, node, req, listing));
+            _enqueueFollowUp(node.PendingRead);
+        }
+
+        if (node.PendingRefresh is not null)
+        {
+            node.CancelRefresh();
+            _enqueueFollowUp(CreateBranchRefreshRequest(tree, node, new OperationRefreshPlan([node.Path])));
+        }
+    }
 }
