@@ -270,6 +270,31 @@ public class MainWindowTests : IDisposable
         Assert.Equal(5, _session.Left.EntryCount); // top0, top1, A, ▾ S, s-child
     }
 
+    [Theory]
+    [InlineData(Open)]
+    [InlineData(Parent)]
+    public async Task Draw_FailedTransitionAfterShrinkingWindowKeepsCursorVisibleAndTabSafe(NavigationCommand transition)
+    {
+        await Prepare(Listing(10), width: 80, height: 12); // 10 content rows
+        await Step(End); // Cursor = 9, Top = 0
+
+        _reads.Enqueue(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+        await Step(transition);
+
+        // Shrink window while directory read is in flight (3 content rows)
+        Resize(80, 5);
+        CompareFrame();
+
+        // Transition fails -> restores list with cursor clamped into the 3-row viewport
+        CompleteRead();
+        Assert.Equal(9, _session.Left.Cursor);
+        Assert.Equal(7, _session.Left.Top);
+
+        // Switching pane must draw cleanly without IndexOutOfRangeException
+        await Step(SwitchPane);
+        await Step(SwitchPane);
+    }
+
     private static DirectoryListing Listing(int count) =>
         new([.. Enumerable.Range(0, count).Select(i =>
             new DirectoryEntry($"file-{i}-\u6587A\uFF9E\U0001F469\u200D\U0001F4BBe\u0301", true))]);

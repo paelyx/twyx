@@ -551,6 +551,58 @@ public class DirectoryTreeNavigationTests
         Assert.Equal((102, 100), (session.Left.Cursor, session.Left.Top));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Expand_SecondCompletionBelowCursorAndBoundaryBranchJumpPreserveScreenRow(bool completeAFirst)
+    {
+        var navigation = new DirectoryNavigation("root");
+        navigation.InitialRead.Complete(new DirectoryListing([
+            new("A", true),
+            new("B", true),
+            new("C", true)
+        ]));
+        var pane = navigation.Left;
+        var hundred = new DirectoryListing([.. Enumerable.Range(0, 100).Select(i => new DirectoryEntry($"a{i}", false))]);
+        var one = new DirectoryListing([new("c0", false)]);
+
+        // Start expanding A (row 0) and C (row 2), then park cursor on B (row 1, Top = 0)
+        var reqA = navigation.Execute(Expand, 10)!;
+        navigation.Execute(End, 10);
+        var reqC = navigation.Execute(Expand, 10)!;
+        navigation.Execute(Up, 10);
+        Assert.Equal((1, 0), (pane.Cursor, pane.Top));
+
+        if (completeAFirst)
+        {
+            reqA.Complete(hundred);
+            Assert.Equal((101, 100), (pane.Cursor, pane.Top));
+            reqC.Complete(one);
+        }
+        else
+        {
+            reqC.Complete(one);
+            Assert.Equal((1, 0), (pane.Cursor, pane.Top));
+            reqA.Complete(hundred);
+        }
+
+        // B remains on screen row 1 (Cursor=101, Top=100) regardless of completion order
+        Assert.Equal("B", pane.SelectedEntry!.Value.Entry.Name);
+        Assert.Equal((101, 100), (pane.Cursor, pane.Top));
+
+        // Move to last expanded folder C (row 102) and press Ctrl+↓ with no target below: Top stays 100
+        navigation.Execute(Down, 10);
+        Assert.Equal("C", pane.SelectedEntry!.Value.Entry.Name);
+        Assert.Equal((102, 100), (pane.Cursor, pane.Top));
+        navigation.Execute(BranchDown, 10);
+        Assert.Equal((102, 100), (pane.Cursor, pane.Top));
+
+        // Second → on C enters c0 without snapping Top down
+        navigation.Execute(Expand, 10);
+        Assert.Equal("c0", pane.SelectedEntry!.Value.Entry.Name);
+        Assert.Equal((103, 100), (pane.Cursor, pane.Top));
+    }
+
     [Fact]
     public void Open_CancelledBranchRequestReleasesOldTreeForGarbageCollection()
     {

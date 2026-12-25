@@ -100,6 +100,9 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
     private void DrawEntry(Rectangle bounds, int index, bool selected)
     {
         var row = index - pane.Top;
+        if ((uint)row >= (uint)_canvas.RowCapacity)
+            return;
+
         var text = DirectoryPaneFormatter.Entry(pane.EntryAt(index), bounds.Width, selected);
         _canvas.DrawRow(bounds, row, text, selected);
     }

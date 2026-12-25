@@ -45,6 +45,7 @@ public sealed class DirectoryPane
         {
             OpenError = listing.Error;
             ApplyDeferredBranchCompletions();
+            EnsureCursorInView(_rows);
             ContentVersion++;
             return true;
         }
@@ -132,7 +133,7 @@ public sealed class DirectoryPane
             if (rows > 0)
             {
                 Cursor = index + 1;
-                EnsureVisible(rows);
+                EnsureCursorInView(rows);
             }
             return null;
         }
@@ -168,8 +169,11 @@ public sealed class DirectoryPane
             return;
         }
 
+        if (target.Value == index)
+            return;
+
         Cursor = target.Value;
-        EnsureVisible(rows);
+        EnsureCursorInView(rows);
     }
 
     private bool CompleteBranch(
@@ -221,11 +225,7 @@ public sealed class DirectoryPane
             {
                 if (_rows >= 2 && cursor + 1 >= Top + _rows)
                     Top = cursor + 2 - _rows;
-                EnsureVisible(_rows);
-            }
-            else
-            {
-                EnsureVisible(_rows);
+                EnsureCursorInView(_rows);
             }
         }
 
