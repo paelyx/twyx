@@ -32,6 +32,9 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
         if (_disposed || _loader is null)
             return Task.CompletedTask;
 
+        if (command == NavigationCommand.Refresh)
+            return RefreshPaneAsync(Active);
+
         var before = Selection;
         var request = _navigation.Execute(command, _rows);
         if (request is not null || before != Selection)
@@ -55,10 +58,11 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
                 _onChanged?.Invoke();
         }
 
+        var scope = new RefreshScope(plan);
         var tasks = new List<Task>();
         foreach (var pane in new[] { Left, Right })
         {
-            var requests = pane.PrepareSilentRefresh(plan, EnqueueFollowUp);
+            var requests = pane.PrepareSilentRefresh(scope, EnqueueFollowUp);
             foreach (var request in requests)
                 tasks.Add(loader.LoadAsync(request));
         }
@@ -71,8 +75,7 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
         if (_disposed || _loader is null)
             return Task.CompletedTask;
 
-        var request = pane.PrepareFullRefresh();
-        return request is null ? Task.CompletedTask : _loader.LoadAsync(request);
+        return Task.WhenAll(pane.PrepareFullRefresh().Select(_loader.LoadAsync));
     }
 
     private void EnqueueFollowUp(DirectoryReadRequest followUp)

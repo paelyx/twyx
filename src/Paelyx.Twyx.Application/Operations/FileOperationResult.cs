@@ -16,7 +16,9 @@ public sealed record FileOperationResult(
     string? StoppedPath = null,
     string? CleanupFailedPath = null,
     int? Win32Error = null,
-    FileOperationPhase? FailedPhase = null)
+    FileOperationPhase? FailedPhase = null,
+    DeletionTarget? PreparedDeletion = null,
+    MoveStopReason? MoveStopReason = null)
 {
     public static FileOperationResult Success(
         FileOperationKind kind,

@@ -12,13 +12,12 @@ public sealed class WindowsRecycleBin : IRecycleBin
 
     private const uint SigdnFileSysPath = 0x80058000;
     private const int CopyEngineEUserCancelled = unchecked((int)0x80270000);
-    private const int ErrorAccessDenied = 5;
 
-    public FileOperationResult Recycle(string targetPath, CancellationToken token) =>
-        RecycleInternal(targetPath, token, out _);
+    public FileOperationResult Recycle(DeletionTarget target, CancellationToken token) =>
+        RecycleInternal(target, token, out _);
 
     internal static FileOperationResult RecycleInternal(
-        string targetPath,
+        DeletionTarget target,
         CancellationToken token,
         out RecycledItemHandle? recycledHandle,
         Func<string, string, string, bool, (FileOperationResult Result, RecycledItemHandle? Handle)>? shellInvoker = null)
@@ -26,65 +25,15 @@ public sealed class WindowsRecycleBin : IRecycleBin
         recycledHandle = null;
         token.ThrowIfCancellationRequested();
 
-        var displayTarget = Win32PathHelper.ToDisplayPath(targetPath);
+        if (DeleteEngine.VerifyTarget(target, FileOperationKind.Recycle) is { } failure)
+            return failure;
 
-        // Check UNC / network paths BEFORE touching the disk or network!
-        if (displayTarget.StartsWith(@"\\", StringComparison.Ordinal))
-        {
-            return FileOperationResult.Failure(
-                FileOperationKind.Recycle,
-                FileOperationErrorCode.RecycleBinUnavailable,
-                sourcePath: displayTarget,
-                failedPhase: FileOperationPhase.Recycling);
-        }
-
-        // Shell APIs normalize away trailing dots/spaces and could target a neighbor file (e.g. "a" instead of "a.").
-        // Refuse before invoking Shell.
-        if (Win32PathHelper.HasAmbiguousTrailingDotOrSpace(displayTarget))
-        {
-            return FileOperationResult.Failure(
-                FileOperationKind.Recycle,
-                FileOperationErrorCode.RecycleBinUnavailable,
-                sourcePath: displayTarget,
-                failedPhase: FileOperationPhase.Recycling);
-        }
-
-        var parentDir = PathComparison.GetParentPath(displayTarget);
-        if (string.IsNullOrEmpty(parentDir))
-        {
-            return FileOperationResult.Failure(
-                FileOperationKind.Recycle,
-                FileOperationErrorCode.InvalidPath,
-                sourcePath: displayTarget,
-                failedPhase: FileOperationPhase.Recycling);
-        }
-
-        var inspection = ReparsePointInspector.Inspect(displayTarget);
-        if (!inspection.Exists)
-        {
-            return FileOperationResult.Failure(
-                FileOperationKind.Recycle,
-                inspection.Win32Error == ErrorAccessDenied
-                    ? FileOperationErrorCode.AccessDenied
-                    : FileOperationErrorCode.NotFound,
-                sourcePath: displayTarget,
-                win32Error: inspection.Win32Error,
-                failedPhase: FileOperationPhase.Recycling);
-        }
-
-        if (inspection.IsUnsupportedReparsePoint)
-        {
-            return FileOperationResult.Failure(
-                FileOperationKind.Recycle,
-                FileOperationErrorCode.UnsupportedReparsePoint,
-                sourcePath: displayTarget,
-                failedPhase: FileOperationPhase.Recycling);
-        }
-
+        var displayTarget = target.Path;
+        var parentDir = PathComparison.GetParentPath(displayTarget)!;
         var shellPath = Win32PathHelper.ToShellPath(displayTarget);
         if (shellInvoker is not null)
         {
-            var custom = shellInvoker(shellPath, displayTarget, parentDir, inspection.IsDirectory);
+            var custom = shellInvoker(shellPath, displayTarget, parentDir, target.IsDirectory);
             recycledHandle = custom.Handle;
             return custom.Result;
         }
@@ -95,7 +44,7 @@ public sealed class WindowsRecycleBin : IRecycleBin
 
         var staThread = new Thread(() =>
         {
-            staResult = ExecuteOnSta(shellPath, displayTarget, parentDir, inspection.IsDirectory, out staHandle);
+            staResult = ExecuteOnSta(shellPath, target, parentDir, out staHandle);
         })
         {
             IsBackground = true,
@@ -118,12 +67,12 @@ public sealed class WindowsRecycleBin : IRecycleBin
 
     private static FileOperationResult ExecuteOnSta(
         string shellPath,
-        string displayTarget,
+        DeletionTarget target,
         string parentDir,
-        bool isDirectory,
         out RecycledItemHandle? handle)
     {
         handle = null;
+        var displayTarget = target.Path;
         try
         {
             var hr = SHCreateItemFromParsingName(shellPath, 0, in IidIShellItem, out var item);
@@ -164,6 +113,9 @@ public sealed class WindowsRecycleBin : IRecycleBin
             IShellItem? recycledItem = null;
             try
             {
+                if (DeleteEngine.VerifyTarget(target, FileOperationKind.Recycle) is { } failure)
+                    return failure;
+
                 // Flags = 0 (TSF_NORMAL): NEVER pass TSF_DELETE_RECYCLE_IF_POSSIBLE!
                 hr = transferSource.RecycleItem(item, parent, flags: 0, out recycledItem);
             }
@@ -185,7 +137,7 @@ public sealed class WindowsRecycleBin : IRecycleBin
                     refreshPlan: new OperationRefreshPlan(
                         [parentDir],
                         SelectionKind: RefreshSelectionKind.KeepPositionAfterRemoval,
-                        DeletedPath: isDirectory ? displayTarget : null));
+                        DeletedPath: target.IsDirectory ? displayTarget : null));
             }
 
             var effectiveHr = sink.LastFailureHr ?? hr;

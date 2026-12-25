@@ -81,10 +81,10 @@ internal sealed class OperationCoordinator : IDisposable
                 StartTransferFlow(FileOperationKind.Move);
                 break;
             case FileCommand.Recycle:
-                StartRecycleFlow();
+                StartDeletion(FileOperationKind.Recycle);
                 break;
             case FileCommand.DeletePermanently:
-                StartDeletePermanentlyFlow();
+                StartDeletion(FileOperationKind.DeletePermanently);
                 break;
         }
     }
@@ -334,102 +334,47 @@ internal sealed class OperationCoordinator : IDisposable
         }
     }
 
-    private void StartRecycleFlow()
+    private void StartDeletion(FileOperationKind kind)
     {
-        if (_recycleBin is null)
-            return;
-
         var active = _session.Active;
-        if (!active.IsReadyForEntryOperation || active.SelectedEntry is not { } selected)
-            return;
-
-        var anchor = active.CaptureAnchor();
-        var message = selected.Entry.IsDirectory
-            ? $"Move this folder and all its contents to Recycle Bin?\n\n{selected.FullPath}"
-            : $"Move to Recycle Bin?\n\n{selected.FullPath}";
-
-        var confirmed = false;
-        RunModal(() =>
-        {
-            confirmed = ConfirmDialog.Show(
-                _app,
-                "Move to Recycle Bin?",
-                message,
-                confirmLabel: "Move to Recycle Bin",
-                cancelLabel: "Cancel",
-                defaultToCancel: true);
-        });
-
-        if (!confirmed)
+        if ((kind == FileOperationKind.Recycle && _recycleBin is null) ||
+            !active.IsReadyForEntryOperation || active.SelectedEntry is not { } selected)
             return;
 
         ClearStatusTimer();
-        var initialProgress = new FileOperationProgress(
-            FileOperationKind.Recycle,
-            FileOperationPhase.Recycling,
-            selected.Entry.Name,
-            IsIndeterminate: true,
-            CanCancel: false);
-
-        if (_runner.TryStart(
-            FileOperationKind.Recycle,
-            (_, token) => _recycleBin.Recycle(selected.FullPath, token),
-            out var operationId,
-            initialProgress))
-        {
-            _contexts[operationId] = new OperationContext(anchor);
-        }
-        else
-        {
-            ShowTransientStatus("Operation in progress");
-        }
+        if (_runner.TryStart(kind,
+                (_, token) => _operations.PrepareDeletion(selected.FullPath, selected.Entry.IsDirectory, kind, token),
+                out var id, new FileOperationProgress(kind, FileOperationPhase.Scanning, IsIndeterminate: true, CanCancel: true)))
+            _contexts[id] = new OperationContext(active.CaptureAnchor());
     }
 
-    private void StartDeletePermanentlyFlow()
+    private void ConfirmDeletion(FileOperationKind kind, DeletionTarget target, OperationContext context)
     {
-        var active = _session.Active;
-        if (!active.IsReadyForEntryOperation || active.SelectedEntry is not { } selected)
+        if (_disposed || _exitPending)
             return;
 
-        var anchor = active.CaptureAnchor();
-        var message = selected.Entry.IsDirectory
-            ? $"Delete this folder and all its contents permanently? This cannot be undone.\n\n{selected.FullPath}"
-            : $"Delete permanently? This cannot be undone.\n\n{selected.FullPath}";
+        var recycle = kind == FileOperationKind.Recycle;
+        var label = recycle ? "Move to Recycle Bin" : "Delete permanently";
+        var message = target.IsDirectory
+            ? recycle ? "Move this folder and all its contents to Recycle Bin?" : "Delete this folder and all its contents permanently?"
+            : label + "?";
+        if (!recycle)
+            message += " This cannot be undone.";
 
         var confirmed = false;
-        RunModal(() =>
-        {
-            confirmed = ConfirmDialog.Show(
-                _app,
-                "Delete permanently?",
-                message,
-                confirmLabel: "Delete permanently",
-                cancelLabel: "Cancel",
-                defaultToCancel: true);
-        });
-
+        RunModal(() => confirmed = ConfirmDialog.Show(_app, label + "?", $"{message}\n\n{target.Path}",
+            confirmLabel: label, cancelLabel: "Cancel", defaultToCancel: true));
         if (!confirmed)
             return;
 
-        ClearStatusTimer();
-        var initialProgress = new FileOperationProgress(
-            FileOperationKind.DeletePermanently,
-            FileOperationPhase.Scanning,
-            IsIndeterminate: true,
-            CanCancel: true);
+        var initial = new FileOperationProgress(kind,
+            recycle ? FileOperationPhase.Recycling : FileOperationPhase.Scanning,
+            Path.GetFileName(target.Path), IsIndeterminate: true, CanCancel: !recycle);
 
-        if (_runner.TryStart(
-            FileOperationKind.DeletePermanently,
-            (report, token) => _operations.DeletePermanently(selected.FullPath, report, token),
-            out var operationId,
-            initialProgress))
-        {
-            _contexts[operationId] = new OperationContext(anchor);
-        }
-        else
-        {
-            ShowTransientStatus("Operation in progress");
-        }
+        if (_runner.TryStart(kind, (report, token) => recycle
+                ? _recycleBin!.Recycle(target, token)
+                : _operations.DeletePermanently(target, report, token), out var id, initial))
+            _contexts[id] = context;
     }
 
     private void HandleProgress(FileOperationProgress? progress)
@@ -456,6 +401,15 @@ internal sealed class OperationCoordinator : IDisposable
             return;
 
         _contexts.Remove(operationId, out var ctx);
+
+        if (result.PreparedDeletion is { } target)
+        {
+            if (_exitPending)
+                _app.RequestStop();
+            else if (ctx is not null)
+                EnqueueOrShowDialog(() => ConfirmDeletion(result.Kind, target, ctx));
+            return;
+        }
 
         if (result.RefreshPlan is { } plan)
         {

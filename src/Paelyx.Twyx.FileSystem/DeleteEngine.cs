@@ -20,63 +20,70 @@ internal static partial class DeleteEngine
     private const uint FileAttributeDirectory = 0x00000010;
     private const uint FileAttributeReparsePoint = 0x00000400;
 
+    internal static FileOperationResult Prepare(string path, bool isDirectory, FileOperationKind kind)
+    {
+        var display = Win32PathHelper.ToDisplayPath(path);
+        if (kind == FileOperationKind.Recycle &&
+            (display.StartsWith(@"\\", StringComparison.Ordinal) || Win32PathHelper.HasAmbiguousTrailingDotOrSpace(display)))
+            return FileOperationResult.Failure(kind, FileOperationErrorCode.RecycleBinUnavailable, sourcePath: display);
+
+        if (PathComparison.GetParentPath(display) is not { Length: > 0 } parent)
+            return FileOperationResult.Failure(kind, FileOperationErrorCode.InvalidPath, sourcePath: display);
+
+        FileOperationResult Failure(FileOperationErrorCode error, int? win32 = null) =>
+            FileOperationResult.Failure(kind, error, sourcePath: display, win32Error: win32,
+                refreshPlan: new OperationRefreshPlan([parent]));
+
+        var inspection = ReparsePointInspector.Inspect(display);
+        if (!inspection.Exists)
+            return Failure(inspection.Win32Error == ErrorAccessDenied
+                ? FileOperationErrorCode.AccessDenied : FileOperationErrorCode.NotFound, inspection.Win32Error);
+        if (inspection.IsUnsupportedReparsePoint)
+            return Failure(FileOperationErrorCode.UnsupportedReparsePoint);
+        if (!FileIdentity.TryGet(display, out var id))
+            return Failure(FileOperationErrorCode.IoError, Marshal.GetLastPInvokeError());
+
+        if (inspection.IsDirectory != isDirectory || ((id.Attributes & FileAttributeDirectory) != 0) != isDirectory)
+            return Failure(FileOperationErrorCode.VerificationMismatch);
+        if (kind == FileOperationKind.DeletePermanently && !isDirectory && (id.Attributes & FileAttributeReadOnly) != 0)
+            return Failure(FileOperationErrorCode.ReadOnlyProtected);
+
+        var target = new DeletionTarget(display, isDirectory, id.VolumeSerialNumber,
+            ((ulong)id.FileIndexHigh << 32) | id.FileIndexLow);
+        return new FileOperationResult(kind, Succeeded: true, SourcePath: display, PreparedDeletion: target);
+    }
+
+    internal static FileOperationResult? VerifyTarget(DeletionTarget target, FileOperationKind kind)
+    {
+        var current = Prepare(target.Path, target.IsDirectory, kind);
+        if (!current.Succeeded)
+            return current;
+
+        return current.PreparedDeletion == target ? null : FileOperationResult.Failure(
+            kind, FileOperationErrorCode.VerificationMismatch, sourcePath: target.Path,
+            refreshPlan: new OperationRefreshPlan([PathComparison.GetParentPath(target.Path)!]));
+    }
+
     public static FileOperationResult ExecuteDeletePermanently(
-        string targetPath,
+        DeletionTarget target,
         Action<FileOperationProgress> reportProgress,
         CancellationToken token,
         Action? beforeDeleteHookForTest = null)
     {
         token.ThrowIfCancellationRequested();
+        if (VerifyTarget(target, FileOperationKind.DeletePermanently) is { } failure)
+            return failure;
 
-        var displayTarget = Win32PathHelper.ToDisplayPath(targetPath);
-        var parentDir = PathComparison.GetParentPath(displayTarget);
-        if (string.IsNullOrEmpty(parentDir))
-        {
-            return FileOperationResult.Failure(
-                FileOperationKind.DeletePermanently,
-                FileOperationErrorCode.InvalidPath,
-                sourcePath: displayTarget);
-        }
-
-        var inspection = ReparsePointInspector.Inspect(displayTarget);
-        if (!inspection.Exists)
-        {
-            return FileOperationResult.Failure(
-                FileOperationKind.DeletePermanently,
-                inspection.Win32Error == ErrorAccessDenied
-                    ? FileOperationErrorCode.AccessDenied
-                    : FileOperationErrorCode.NotFound,
-                sourcePath: displayTarget,
-                win32Error: inspection.Win32Error);
-        }
-
-        if (inspection.IsUnsupportedReparsePoint)
-        {
-            return FileOperationResult.Failure(
-                FileOperationKind.DeletePermanently,
-                FileOperationErrorCode.UnsupportedReparsePoint,
-                sourcePath: displayTarget);
-        }
-
-        if (!inspection.IsDirectory && inspection.IsReadOnly)
-        {
-            return FileOperationResult.Failure(
-                FileOperationKind.DeletePermanently,
-                FileOperationErrorCode.ReadOnlyProtected,
-                sourcePath: displayTarget);
-        }
-
+        var displayTarget = target.Path;
+        var parentDir = PathComparison.GetParentPath(displayTarget)!;
         if (!FileIdentity.TryGet(parentDir, out var rootParentId))
         {
             var err = Marshal.GetLastPInvokeError();
             return FileSystemOperations.MapWin32Failure(FileOperationKind.DeletePermanently, err == 0 ? ErrorAccessDenied : err, parentDir, null, FileOperationPhase.Scanning);
         }
 
-        if (!FileIdentity.TryGet(displayTarget, out var rootTargetId))
-        {
-            var err = Marshal.GetLastPInvokeError();
-            return FileSystemOperations.MapWin32Failure(FileOperationKind.DeletePermanently, err == 0 ? ErrorAccessDenied : err, displayTarget, null, FileOperationPhase.Scanning);
-        }
+        var rootTargetId = new FileObjectId(target.VolumeSerialNumber, (uint)(target.FileIndex >> 32),
+            (uint)target.FileIndex, target.IsDirectory ? FileAttributeDirectory : 0);
 
         // 1. Collect deletion plan from leaves to root with exact (ExpectedId, ExpectedParentId),
         // checking traversal, links, and ReadOnly before modifying anything.
@@ -87,7 +94,7 @@ internal static partial class DeleteEngine
             CanCancel: true));
 
         var items = new List<DeleteTarget>();
-        if (!inspection.IsDirectory)
+        if (!target.IsDirectory)
         {
             items.Add(new DeleteTarget(displayTarget, parentDir, IsDirectory: false, rootTargetId, rootParentId));
         }
@@ -99,6 +106,10 @@ internal static partial class DeleteEngine
         }
 
         beforeDeleteHookForTest?.Invoke();
+
+        // Descendants may have been collected under a replaced root during the scan.
+        if (target.IsDirectory && VerifyTarget(target, FileOperationKind.DeletePermanently) is { } changed)
+            return changed;
 
         // 2. Delete one verified item at a time from leaves to root by open handle, checking cancellation between items.
         var total = items.Count;
@@ -144,12 +155,10 @@ internal static partial class DeleteEngine
                     FileOperationKind.DeletePermanently,
                     code,
                     sourcePath: displayTarget,
-                    refreshPlan: deletedCount > 0
-                        ? new OperationRefreshPlan(
-                            [.. modifiedDirs],
-                            SelectionKind: RefreshSelectionKind.PreserveCurrent,
-                            DeletedPaths: deletedDirs.Count > 0 ? deletedDirs : null)
-                        : null,
+                    refreshPlan: new OperationRefreshPlan(
+                        [.. modifiedDirs, item.ParentPath],
+                        SelectionKind: RefreshSelectionKind.PreserveCurrent,
+                        DeletedPaths: deletedDirs.Count > 0 ? deletedDirs : null),
                     deletedCount: deletedCount,
                     stoppedPath: item.FullPath,
                     win32Error: itemWin32,
@@ -175,10 +184,9 @@ internal static partial class DeleteEngine
             FileOperationKind.DeletePermanently,
             sourcePath: displayTarget,
             refreshPlan: new OperationRefreshPlan(
-                [.. modifiedDirs],
+                [parentDir],
                 SelectionKind: RefreshSelectionKind.KeepPositionAfterRemoval,
-                DeletedPath: inspection.IsDirectory ? displayTarget : null,
-                DeletedPaths: deletedDirs.Count > 0 ? deletedDirs : null),
+                DeletedPath: target.IsDirectory ? displayTarget : null),
             deletedCount: deletedCount);
     }
 
@@ -290,6 +298,10 @@ internal static partial class DeleteEngine
         {
             token.ThrowIfCancellationRequested();
             var (currentDir, currentDirId, depth) = queue.Dequeue();
+            if (!FileIdentity.TryGet(currentDir, out var currentId) || !FileIdentity.SameId(currentId, currentDirId))
+                return FileOperationResult.Failure(FileOperationKind.DeletePermanently, FileOperationErrorCode.VerificationMismatch,
+                    sourcePath: currentDir, refreshPlan: new OperationRefreshPlan([rootParentDir]));
+
             FileOperationResult? entryError = null;
 
             var enumErr = Win32DirectoryEnumerator.Enumerate(currentDir, data =>

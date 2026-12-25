@@ -1,0 +1,52 @@
+namespace Paelyx.Twyx.Application.Navigation;
+
+internal sealed class RefreshScope
+{
+    private readonly HashSet<string> _deleted = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _affected = new(StringComparer.OrdinalIgnoreCase);
+
+    public RefreshScope(OperationRefreshPlan plan)
+    {
+        Plan = plan;
+        if (plan.DeletedPath is not null)
+            _deleted.Add(PathComparison.Normalize(plan.DeletedPath));
+        if (plan.DeletedPaths is not null)
+            foreach (var path in plan.DeletedPaths)
+                _deleted.Add(PathComparison.Normalize(path));
+
+        // Index only the highest removed directories and their surviving parents.
+        var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var deleted in _deleted)
+        {
+            var parent = PathComparison.GetParentPath(deleted);
+            if (parent is null || FindDeletedAncestor(parent) is not null)
+                continue;
+
+            roots.Add(deleted);
+            _affected.Add(parent);
+        }
+
+        _deleted = roots;
+        foreach (var path in plan.AffectedDirectories)
+        {
+            var normalized = PathComparison.Normalize(path);
+            if (FindDeletedAncestor(normalized) is null)
+                _affected.Add(normalized);
+        }
+    }
+
+    public OperationRefreshPlan Plan { get; }
+    public bool Affects(string path) => _affected.Contains(PathComparison.Normalize(path));
+
+    public string? FindDeletedAncestor(string path)
+    {
+        if (_deleted.Count == 0)
+            return null;
+
+        for (var current = PathComparison.Normalize(path); current is not null; current = PathComparison.GetParentPath(current))
+            if (_deleted.Contains(current))
+                return current;
+
+        return null;
+    }
+}

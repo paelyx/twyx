@@ -53,57 +53,31 @@ internal sealed class DirectoryTree
         return null;
     }
 
-    public List<BranchNode> FindRefreshTargets(
-        IReadOnlyCollection<string> affectedDirectories,
-        IReadOnlyCollection<string>? deletedPaths = null)
+    public IEnumerable<BranchNode> FindRefreshTargets(RefreshScope? scope = null)
     {
-        var targets = new List<BranchNode>();
-        CollectRefreshTargets(_root, affectedDirectories, deletedPaths, targets);
-        return targets;
-    }
-
-    private static void CollectRefreshTargets(
-        BranchNode node,
-        IReadOnlyCollection<string> affectedDirectories,
-        IReadOnlyCollection<string>? deletedPaths,
-        List<BranchNode> targets)
-    {
-        if (!node.IsAttached)
-            return;
-
-        var matchesAffected = false;
-        foreach (var dir in affectedDirectories)
+        var pending = new Stack<BranchNode>();
+        pending.Push(_root);
+        while (pending.TryPop(out var node))
         {
-            if (PathComparison.AreEqual(node.Path, dir))
-            {
-                matchesAffected = true;
-                break;
-            }
-        }
+            if (!node.IsAttached)
+                continue;
 
-        if (!matchesAffected && deletedPaths is not null)
-        {
-            foreach (var deleted in deletedPaths)
+            if (scope is null || scope.Affects(node.Path))
             {
-                var deletedParent = PathComparison.GetParentPath(deleted);
-                if (deletedParent is not null && PathComparison.AreEqual(node.Path, deletedParent))
+                if (node.State == BranchState.Loading)
                 {
-                    matchesAffected = true;
-                    break;
+                    if (scope is null)
+                        yield return node;
+                    else
+                        node.NeedsRefreshAfterLoad = true;
                 }
+                else if (node.Listing is not null && node.State is BranchState.Expanded or BranchState.Empty)
+                    yield return node;
             }
-        }
 
-        if (matchesAffected)
-        {
-            if (node.State == BranchState.Loading)
-                node.NeedsRefreshAfterLoad = true;
-            else if (node.Listing is not null && node.State is BranchState.Expanded or BranchState.Empty)
-                targets.Add(node);
+            foreach (var child in node.Children)
+                pending.Push(child);
         }
-
-        foreach (var child in node.Children)
-            CollectRefreshTargets(child, affectedDirectories, deletedPaths, targets);
     }
 
     /// <summary>

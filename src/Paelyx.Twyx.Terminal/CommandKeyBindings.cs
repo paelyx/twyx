@@ -68,6 +68,7 @@ public sealed class CommandKeyBindings
         nonFatalWarning = null;
         var merged = new Dictionary<FileCommand, KeyGesture>(baseDefaults?._byCommand ?? FallbackGestures);
         var explicitlySet = new HashSet<FileCommand>();
+        List<string>? deferredWarnings = null;
 
         if (overrides is not null)
         {
@@ -93,12 +94,19 @@ public sealed class CommandKeyBindings
                     return false;
                 }
 
+                if (gesture == new KeyGesture(KeyCode.R, Ctrl: true))
+                {
+                    merged.Remove(command);
+                    deferredWarnings ??= [];
+                    deferredWarnings.Add($"Ctrl+R is reserved for Refresh. The '{name}' command was left unbound.");
+                    continue;
+                }
+
                 merged[command] = gesture;
             }
         }
 
         // Handle backward-compatible defaults whose key is already taken by an explicit user binding.
-        List<string>? deferredWarnings = null;
         foreach (var compatCommand in BackwardCompatibleDefaults)
         {
             if (explicitlySet.Contains(compatCommand) || !merged.TryGetValue(compatCommand, out var defaultGesture))
@@ -154,7 +162,14 @@ public sealed class CommandKeyBindings
     {
         result = null;
         var emptyBase = new CommandKeyBindings(new Dictionary<FileCommand, KeyGesture>());
-        return TryBuild(rawBindings, out result, out error, out _, emptyBase);
+        if (!TryBuild(rawBindings, out result, out error, out var warning, emptyBase))
+            return false;
+        if (warning is null)
+            return true;
+
+        result = null;
+        error = warning;
+        return false;
     }
 
     public KeyGesture? GetGesture(FileCommand command) =>

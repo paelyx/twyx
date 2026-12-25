@@ -388,6 +388,89 @@ public class SilentRefreshTests
         session.Right.EntryAt(0).Entry.Name.Should().Be("keep.txt");
     }
 
+    [Fact]
+    public async Task Refresh_MoveAboveCursorPreservesNewSelectionAndScreenRowInBothPanes()
+    {
+        var root = new DirectoryListing([new("first", false), new("old", true), new("keep.txt", false),
+            new("second", false), new("third", false), new("last", false)]);
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\A", (path, _) => path == @"D:\A" ? root
+            : new DirectoryListing([new("a", false), new("b", false), new("c", false)]));
+        session.Resize(2);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+        await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        var anchor = session.Left.CaptureAnchor();
+
+        for (var i = 0; i < 2; i++)
+        {
+            if (i == 1)
+            {
+                await session.ExecuteAsync(Down);
+                await session.ExecuteAsync(Expand);
+                Drain(posted);
+            }
+            for (var j = 0; j < 4; j++)
+                await session.ExecuteAsync(Down);
+            await session.ExecuteAsync(SwitchPane);
+        }
+
+        root = new DirectoryListing(root.Entries.RemoveAt(1));
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan([@"D:\A", @"D:\B"], anchor,
+            RefreshSelectionKind.KeepPositionAfterRemoval, RenamedPath: new PathRename(@"D:\A\old", @"D:\B\old")));
+        Drain(posted);
+
+        foreach (var pane in new[] { session.Left, session.Right })
+        {
+            pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\A\keep.txt");
+            (pane.Cursor - pane.Top).Should().Be(1);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Refresh_RereadsExpandedChildAndIgnoresSupersededResponses(bool stillLoading)
+    {
+        var name = "before.txt";
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\Root", (path, _) => path == @"D:\Root"
+            ? new DirectoryListing([new("sub", true)]) : new DirectoryListing([new(name, false)]));
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+        await session.ExecuteAsync(Expand);
+        if (!stillLoading)
+        {
+            Drain(posted);
+            await session.ExecuteAsync(Refresh);
+        }
+        var stale = posted.ToArray();
+        posted.Clear();
+        name = "after.txt";
+        await session.ExecuteAsync(Refresh);
+        Drain(posted);
+        foreach (var action in stale) action();
+
+        session.Left.EntryAt(1).FullPath.Should().Be(@"D:\Root\sub\after.txt");
+        session.Right.EntryCount.Should().Be(1);
+    }
+
+    [Fact]
+    public void RefreshScope_IndexesSurvivingParentsAndFindsHighestDeletedAncestor()
+    {
+        var deleted = Enumerable.Range(0, 5000).Select(i => $@"D:\work\gone\child{i}").Append(@"D:\work\gone").ToArray();
+        var scope = new RefreshScope(new OperationRefreshPlan([.. deleted, @"E:\other\"], DeletedPaths: deleted));
+
+        scope.Affects(@"d:\WORK").Should().BeTrue();
+        scope.Affects(@"D:\work\gone").Should().BeFalse();
+        scope.Affects(@"E:\other").Should().BeTrue();
+        scope.FindDeletedAncestor(@"D:\work\gone\child77\nested").Should().Be(@"D:\work\gone");
+        scope.FindDeletedAncestor(@"D:\work\gone2").Should().BeNull();
+    }
+
     private static void Drain(Queue<Action> posted)
     {
         while (posted.Count > 0)

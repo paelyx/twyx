@@ -290,11 +290,17 @@ public sealed partial class FileSystemOperations : IFileOperations
         CancellationToken token) =>
         MoveEngine.ExecuteMove(sourcePath, destinationPath, reportProgress, token);
 
+    public FileOperationResult PrepareDeletion(string path, bool isDirectory, FileOperationKind kind, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        return DeleteEngine.Prepare(path, isDirectory, kind);
+    }
+
     public FileOperationResult DeletePermanently(
-        string targetPath,
+        DeletionTarget target,
         Action<FileOperationProgress> reportProgress,
         CancellationToken token) =>
-        DeleteEngine.ExecuteDeletePermanently(targetPath, reportProgress, token);
+        DeleteEngine.ExecuteDeletePermanently(target, reportProgress, token);
 
     internal static FileOperationResult? TryTwoStepCaseRename(
         string parentDir,

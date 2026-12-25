@@ -22,8 +22,10 @@ public interface IFileOperations
         Action<FileOperationProgress> reportProgress,
         CancellationToken token);
 
+    FileOperationResult PrepareDeletion(string path, bool isDirectory, FileOperationKind kind, CancellationToken token);
+
     FileOperationResult DeletePermanently(
-        string targetPath,
+        DeletionTarget target,
         Action<FileOperationProgress> reportProgress,
         CancellationToken token);
 }

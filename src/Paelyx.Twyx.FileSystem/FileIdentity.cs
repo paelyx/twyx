@@ -12,18 +12,13 @@ internal static partial class FileIdentity
     private const int FileBasicInfo = 0;
     private const int FileDispositionInfo = 4;
 
+    internal static SafeFileHandle OpenForInspection(string path) =>
+        CreateFileW(Win32PathHelper.ToExtendedPath(path), 0, FileShareAll, 0, OpenExisting,
+            FileFlagBackupSemantics | FileFlagOpenReparsePoint, 0);
+
     public static bool TryGet(string path, out FileObjectId id)
     {
-        var extended = Win32PathHelper.ToExtendedPath(path);
-        using var handle = CreateFileW(
-            extended,
-            dwDesiredAccess: 0,
-            FileShareAll,
-            0,
-            OpenExisting,
-            FileFlagBackupSemantics | FileFlagOpenReparsePoint,
-            0);
-
+        using var handle = OpenForInspection(path);
         if (handle.IsInvalid)
         {
             id = default;

@@ -40,12 +40,14 @@ public class DestinationAndRunnerTests
             input,
             StubProbe);
 
-        result.IsValid.Should().BeTrue(result.ErrorDetail);
+        result.IsValid.Should().BeTrue();
         result.ResolvedPath.Should().Be(expected);
     }
 
     [Theory]
     [InlineData("", FileOperationErrorCode.InvalidPath)]
+    [InlineData("bad\0path", FileOperationErrorCode.InvalidPath)]
+    [InlineData("file. ", FileOperationErrorCode.InvalidPath)]
     [InlineData("C:name.zip", FileOperationErrorCode.InvalidPath)]
     [InlineData(@"\name.zip", FileOperationErrorCode.InvalidPath)]
     [InlineData(@"missing\", FileOperationErrorCode.ParentNotFound)]
@@ -66,6 +68,36 @@ public class DestinationAndRunnerTests
         result.ErrorCode.Should().Be(expectedError);
     }
 
+    [Theory]
+    [InlineData(@"item", @"E:\dir.\item")]
+    [InlineData(@"sub\..\item", @"E:\dir.\item")]
+    [InlineData(@"..\dir \item", @"E:\dir \item")]
+    [InlineData(@"E:\dir.\.\item", @"E:\dir.\item")]
+    [InlineData(@"\\server\share\dir.\item", @"\\server\share\dir.\item")]
+    public void DestinationPathResolver_PreservesExistingNames(string input, string expected)
+    {
+        var result = DestinationPathResolver.Resolve(@"D:\src", @"E:\dir.", input,
+            path => path == Path.GetDirectoryName(expected) ? PathProbeKind.Directory : PathProbeKind.Missing);
+
+        result.ResolvedPath.Should().Be(expected);
+    }
+
+    [Fact]
+    public void DestinationPathResolver_CancellationDuringProbeSkipsAllRemainingLookups()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var calls = new List<string>();
+        var resolve = () => DestinationPathResolver.Resolve(@"D:\src", @"E:\dir", "item", path =>
+        {
+            calls.Add(path);
+            cancellation.Cancel();
+            return PathProbeKind.Missing;
+        }, cancellation.Token);
+
+        resolve.Should().Throw<OperationCanceledException>();
+        calls.Should().Equal(@"E:\dir\item");
+    }
+
     [Fact]
     public void DestinationPathResolver_RejectsFolderInsideItself()
     {
@@ -77,6 +109,21 @@ public class DestinationAndRunnerTests
 
         result.IsValid.Should().BeFalse();
         result.ErrorCode.Should().Be(FileOperationErrorCode.DestinationInsideSource);
+    }
+
+    [Theory]
+    [InlineData(MoveStopReason.DestinationMissing, "a destination item is missing")]
+    [InlineData(MoveStopReason.DestinationChanged, "no longer matches")]
+    [InlineData(MoveStopReason.VerificationFailed, "could not be verified")]
+    [InlineData(MoveStopReason.VerifiedFileRemovalFailed, "matched its copy")]
+    public void PartialMove_ReportsFailureWithoutPromisingDestinationIsIntact(MoveStopReason reason, string expected)
+    {
+        var result = FileOperationResult.Failure(FileOperationKind.Move, FileOperationErrorCode.PartialCompletion,
+            sourcePath: @"D:\empty-src", targetPath: @"E:\empty-dst") with { MoveStopReason = reason };
+
+        var (_, message) = OperationProgressFormatter.FormatErrorDialog(result);
+
+        message.Should().Contain(expected).And.NotContain("preserved");
     }
 
     [Fact]

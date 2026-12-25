@@ -194,6 +194,9 @@ public sealed class FileOperationRunner : IDisposable
                     if (_disposed || _generation != generation)
                         return;
 
+                    if (_isCancelling && result.PreparedDeletion is not null)
+                        result = FileOperationResult.Failure(kind, FileOperationErrorCode.Cancelled, cancelled: true);
+
                     _isRunning = false;
                     _isCancelling = false;
                     _activeKind = null;

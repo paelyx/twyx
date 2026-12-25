@@ -3,7 +3,7 @@ namespace Paelyx.Twyx.Application.Navigation;
 public sealed class DirectoryPane
 {
     private readonly List<DeferredBranchCompletion> _deferredBranchCompletions = [];
-    private readonly List<OperationRefreshPlan> _deferredRefreshes = [];
+    private readonly List<RefreshScope> _deferredRefreshes = [];
     private Action<DirectoryReadRequest>? _enqueueFollowUp;
     private DirectoryReadRequest? _pendingRead;
     private DirectoryReadRequest? _pendingFallbackRead;
@@ -97,6 +97,9 @@ public sealed class DirectoryPane
         if (_pendingRead is not null || _tree is null)
             return false;
 
+        var selection = SelectedEntry;
+        var oldCursor = Cursor;
+        var oldTop = Top;
         var changed = false;
         if (PathComparison.TryRewritePrefix(Path, rename.OldPath, rename.NewPath, out var updatedRoot))
         {
@@ -109,12 +112,7 @@ public sealed class DirectoryPane
 
         if (changed)
         {
-            if (Cursor is int index && _tree.Count > 0)
-                Cursor = Math.Clamp(index, 0, _tree.Count - 1);
-            else if (_tree.Count == 0)
-                Cursor = null;
-
-            EnsureVisible(_rows);
+            UpdateSelectionAfterRefresh(_tree, new OperationRefreshPlan([], RenamedPath: rename), selection, oldCursor, oldTop);
             ContentVersion++;
         }
 
@@ -122,39 +120,59 @@ public sealed class DirectoryPane
     }
 
     internal List<DirectoryReadRequest> PrepareSilentRefresh(
-        OperationRefreshPlan plan,
+        RefreshScope scope,
         Action<DirectoryReadRequest> enqueueFollowUp)
     {
         _enqueueFollowUp = enqueueFollowUp;
-        var requests = new List<DirectoryReadRequest>();
 
         // If a directory transition read is currently in flight, defer this refresh until Complete() finishes
         // so neither the newly loaded listing nor a restored listing on error becomes stale!
         if (_pendingRead is not null)
         {
-            _deferredRefreshes.Add(plan);
-            return requests;
+            _deferredRefreshes.Add(scope);
+            return [];
         }
 
         if (_tree is null)
-            return requests;
+            return [];
 
-        var deletedList = CollectDeletedPaths(plan);
-        if (FindDeletedAncestor(Path, deletedList) is { } deletedAncestor)
+        if (scope.FindDeletedAncestor(Path) is { } deletedAncestor)
         {
             var ancestor = PathComparison.GetParentPath(deletedAncestor);
             if (!string.IsNullOrEmpty(ancestor))
             {
                 var fallbackRequest = StartFallbackAncestorRead(_tree, ancestor, enqueueFollowUp);
-                requests.Add(fallbackRequest);
-                return requests;
+                return [fallbackRequest];
             }
         }
 
-        var tree = _tree;
-        var targets = tree.FindRefreshTargets(plan.AffectedDirectories, deletedList);
-        foreach (var node in targets)
+        return PrepareRefreshRequests(_tree, scope.Plan, scope);
+    }
+
+    internal List<DirectoryReadRequest> PrepareFullRefresh()
+    {
+        if (_pendingRead is not null || _tree is null)
+            return [];
+
+        OpenError = null;
+        return PrepareRefreshRequests(_tree, new OperationRefreshPlan([Path]), null);
+    }
+
+    private List<DirectoryReadRequest> PrepareRefreshRequests(DirectoryTree tree, OperationRefreshPlan plan, RefreshScope? scope)
+    {
+        var requests = new List<DirectoryReadRequest>();
+        foreach (var node in tree.FindRefreshTargets(scope))
         {
+            if (node.State == BranchState.Loading)
+            {
+                node.PendingRead?.Cancel();
+                node.NeedsRefreshAfterLoad = false;
+                node.PendingRead = new DirectoryReadRequest(node.Path,
+                    (req, listing) => CompleteBranch(tree, node, req, listing));
+                requests.Add(node.PendingRead);
+                continue;
+            }
+
             node.CancelRefresh();
             var request = new DirectoryReadRequest(
                 node.Path,
@@ -164,22 +182,6 @@ public sealed class DirectoryPane
         }
 
         return requests;
-    }
-
-    internal DirectoryReadRequest? PrepareFullRefresh()
-    {
-        if (_pendingRead is not null || _tree is null)
-            return null;
-
-        var tree = _tree;
-        var node = tree.Root;
-        node.CancelRefresh();
-        var plan = new OperationRefreshPlan([Path]);
-        var request = new DirectoryReadRequest(
-            Path,
-            (req, listing) => CompleteSilentRefresh(tree, node, req, listing, plan));
-        node.PendingRefresh = request;
-        return request;
     }
 
     private void FlushDeferredRefreshes()
@@ -193,46 +195,15 @@ public sealed class DirectoryPane
         var pending = _deferredRefreshes.ToList();
         _deferredRefreshes.Clear();
 
-        foreach (var plan in pending)
+        foreach (var scope in pending)
         {
-            if (plan.RenamedPath is { } rename)
+            if (scope.Plan.RenamedPath is { } rename)
                 ApplyPathRewrite(rename);
 
-            var requests = PrepareSilentRefresh(plan, _enqueueFollowUp);
+            var requests = PrepareSilentRefresh(scope, _enqueueFollowUp);
             foreach (var request in requests)
                 _enqueueFollowUp(request);
         }
-    }
-
-    private static List<string>? CollectDeletedPaths(OperationRefreshPlan plan)
-    {
-        if (plan.DeletedPath is null && (plan.DeletedPaths is null || plan.DeletedPaths.Count == 0))
-            return null;
-
-        var list = new List<string>();
-        if (plan.DeletedPath is not null)
-            list.Add(plan.DeletedPath);
-        if (plan.DeletedPaths is not null)
-            list.AddRange(plan.DeletedPaths);
-        return list;
-    }
-
-    private static string? FindDeletedAncestor(string currentPath, List<string>? deletedPaths)
-    {
-        if (deletedPaths is null)
-            return null;
-
-        string? highestAncestor = null;
-        foreach (var deleted in deletedPaths)
-        {
-            if (!PathComparison.IsSameOrDescendant(currentPath, deleted))
-                continue;
-
-            if (highestAncestor is null || deleted.Length < highestAncestor.Length)
-                highestAncestor = deleted;
-        }
-
-        return highestAncestor;
     }
 
     private DirectoryReadRequest StartFallbackAncestorRead(
@@ -416,8 +387,6 @@ public sealed class DirectoryPane
         DirectoryReadRequest? request = null;
         switch (command)
         {
-            case NavigationCommand.Refresh:
-                return PrepareFullRefresh();
             case NavigationCommand.Parent:
                 request = OpenParent();
                 break;

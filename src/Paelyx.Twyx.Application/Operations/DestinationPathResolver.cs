@@ -4,118 +4,91 @@ namespace Paelyx.Twyx.Application.Operations;
 
 public static class DestinationPathResolver
 {
+    private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
+
     public static DestinationResolution Resolve(
         string sourcePath,
         string baseDirectory,
         string? rawInput,
-        Func<string, PathProbeKind> probe)
+        Func<string, PathProbeKind> probe,
+        CancellationToken token = default)
     {
+        PathProbeKind Probe(string path)
+        {
+            token.ThrowIfCancellationRequested();
+            return probe(path);
+        }
+
         if (string.IsNullOrWhiteSpace(rawInput))
-            return Invalid(FileOperationErrorCode.InvalidPath, "Destination path must not be empty.");
+            return Invalid(FileOperationErrorCode.InvalidPath);
 
-        var input = rawInput.Trim();
+        var input = rawInput.Replace('/', '\\');
+        if (Path.IsPathRooted(input) && !Path.IsPathFullyQualified(input))
+            return Invalid(FileOperationErrorCode.InvalidPath);
 
-        // Reject drive-relative paths such as "C:name" or root-relative "\name"
-        if (IsDriveRelative(input))
-            return Invalid(FileOperationErrorCode.InvalidPath, "Drive-relative paths such as 'C:name' are not supported.");
-
-        if (input.StartsWith('\\') && !input.StartsWith(@"\\", StringComparison.Ordinal))
-            return Invalid(FileOperationErrorCode.InvalidPath, "Root-relative paths are not supported. Specify a full path or relative path.");
-
-        if (input.StartsWith('/') && !input.StartsWith("//", StringComparison.Ordinal))
-            return Invalid(FileOperationErrorCode.InvalidPath, "Root-relative paths are not supported. Specify a full path or relative path.");
-
-        var hadTrailingSeparator = input.EndsWith('\\') || input.EndsWith('/');
-        var normalizedInput = input.Replace('/', '\\');
-
-        string candidate;
-        try
-        {
-            candidate = Path.IsPathFullyQualified(normalizedInput)
-                ? Path.GetFullPath(normalizedInput)
-                : Path.GetFullPath(Path.Combine(baseDirectory, normalizedInput));
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return Invalid(FileOperationErrorCode.InvalidPath, $"Invalid destination path: {ex.Message}");
-        }
-
+        var candidate = ResolveSegments(Path.Combine(baseDirectory, input));
         var sourceName = Path.GetFileName(Path.TrimEndingDirectorySeparator(sourcePath));
-        if (string.IsNullOrEmpty(sourceName))
-            return Invalid(FileOperationErrorCode.InvalidPath, "Cannot operate on a root directory.");
+        if (candidate is null || string.IsNullOrEmpty(sourceName))
+            return Invalid(FileOperationErrorCode.InvalidPath);
 
-        var probed = probe(candidate);
-        string resolved;
+        var appendName = Probe(candidate) == PathProbeKind.Directory;
+        if (!appendName && input.EndsWith('\\'))
+            return Invalid(FileOperationErrorCode.ParentNotFound);
 
-        if (probed == PathProbeKind.Directory)
-        {
-            resolved = Path.Combine(PathComparison.Normalize(candidate), sourceName);
-        }
-        else if (hadTrailingSeparator)
-        {
-            return Invalid(
-                FileOperationErrorCode.ParentNotFound,
-                $"Destination directory does not exist: {PathComparison.Normalize(candidate)}");
-        }
-        else
-        {
-            resolved = PathComparison.Normalize(candidate);
-        }
-
-        var finalName = Path.GetFileName(Path.TrimEndingDirectorySeparator(resolved));
-        var nameError = EntryNameValidator.ValidateSingleName(finalName);
-        if (nameError is not null)
-            return Invalid(FileOperationErrorCode.InvalidPath, $"Invalid destination name '{finalName}'.");
+        var resolved = appendName ? Path.Combine(candidate, sourceName) : candidate;
+        if (EntryNameValidator.ValidateSingleName(Path.GetFileName(resolved)) is not null)
+            return Invalid(FileOperationErrorCode.InvalidPath);
 
         var parentDir = PathComparison.GetParentPath(resolved);
         if (string.IsNullOrEmpty(parentDir))
-            return Invalid(FileOperationErrorCode.InvalidPath, "Invalid destination parent directory.");
-
-        var parentKind = probe(parentDir);
-        if (parentKind != PathProbeKind.Directory)
-        {
-            return Invalid(
-                FileOperationErrorCode.ParentNotFound,
-                $"Destination folder does not exist: {parentDir}");
-        }
+            return Invalid(FileOperationErrorCode.InvalidPath);
+        if (Probe(parentDir) != PathProbeKind.Directory)
+            return Invalid(FileOperationErrorCode.ParentNotFound);
 
         if (PathComparison.AreEqual(sourcePath, resolved))
-        {
-            return Invalid(
-                FileOperationErrorCode.SameObject,
-                "Source and destination are the same path.");
-        }
+            return Invalid(FileOperationErrorCode.SameObject);
 
-        var sourceKind = probe(sourcePath);
-        if (sourceKind == PathProbeKind.Directory &&
-            PathComparison.IsSameOrDescendant(resolved, sourcePath))
-        {
-            return Invalid(
-                FileOperationErrorCode.DestinationInsideSource,
-                "Cannot place a folder inside itself.");
-        }
+        if (Probe(sourcePath) == PathProbeKind.Directory && PathComparison.IsSameOrDescendant(resolved, sourcePath))
+            return Invalid(FileOperationErrorCode.DestinationInsideSource);
 
-        var targetKind = probe(resolved);
-        var exists = targetKind is PathProbeKind.File or PathProbeKind.Directory or PathProbeKind.UnsupportedReparsePoint;
-        if (exists)
-        {
-            return new DestinationResolution(
-                IsValid: false,
-                ResolvedPath: resolved,
-                ErrorCode: FileOperationErrorCode.NameAlreadyExists,
-                ErrorDetail: "Name already exists",
-                TargetAlreadyExists: true);
-        }
+        if (Probe(resolved) is PathProbeKind.File or PathProbeKind.Directory or PathProbeKind.UnsupportedReparsePoint)
+            return new(false, resolved, FileOperationErrorCode.NameAlreadyExists, TargetAlreadyExists: true);
 
-        return new DestinationResolution(IsValid: true, ResolvedPath: resolved);
+        return new(true, resolved, AppendedSourceName: appendName);
     }
 
-    private static bool IsDriveRelative(string input) =>
-        input.Length >= 2 &&
-        char.IsAsciiLetter(input[0]) &&
-        input[1] == ':' &&
-        (input.Length == 2 || input[2] is not ('\\' or '/'));
+    // GetFullPath trims significant dots and spaces in existing Windows directory names.
+    private static string? ResolveSegments(string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || path.Contains('\0') ||
+            path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal))
+            return null;
 
-    private static DestinationResolution Invalid(FileOperationErrorCode code, string detail) =>
-        new(IsValid: false, ResolvedPath: null, ErrorCode: code, ErrorDetail: detail);
+        var root = Path.GetPathRoot(path)!;
+        if (root.StartsWith(@"\\", StringComparison.Ordinal) && root[2..].Split('\\') is not [{ Length: > 0 }, { Length: > 0 }])
+            return null;
+
+        var segments = new List<string>();
+        foreach (var segment in path[root.Length..].Split('\\'))
+        {
+            if (segment is "" or ".")
+                continue;
+
+            if (segment == "..")
+            {
+                if (segments.Count > 0)
+                    segments.RemoveAt(segments.Count - 1);
+                continue;
+            }
+
+            if (segment.IndexOfAny(InvalidNameChars) >= 0)
+                return null;
+
+            segments.Add(segment);
+        }
+
+        return Path.Join(root, string.Join('\\', segments));
+    }
+
+    private static DestinationResolution Invalid(FileOperationErrorCode code) => new(false, null, code);
 }

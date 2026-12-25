@@ -13,7 +13,7 @@ public static class DirectoryReader
         try
         {
             var items = new FileSystemEnumerable<DirectoryEntry>(
-                path,
+                Win32PathHelper.ToExtendedPath(path),
                 static (ref FileSystemEntry item) => new DirectoryEntry(item.FileName.ToString(), item.IsDirectory),
                 new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false });
 

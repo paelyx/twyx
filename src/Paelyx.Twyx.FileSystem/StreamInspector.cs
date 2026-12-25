@@ -8,6 +8,8 @@ internal static partial class StreamInspector
     private const int ErrorInvalidFunction = 1;
     private const int ErrorHandleEof = 38;
     private const int ErrorNotSupported = 50;
+    private const int ErrorInvalidParameter = 87;
+    private const uint FileNamedStreams = 0x00040000;
 
     public static StreamEnumerationResult EnumerateAlternateDataStreams(string path)
     {
@@ -19,10 +21,8 @@ internal static partial class StreamInspector
             if (err == ErrorHandleEof)
                 return new StreamEnumerationResult(StreamEnumerationStatus.Ok, new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase));
 
-            if (err is ErrorInvalidFunction or ErrorNotSupported)
-                return new StreamEnumerationResult(StreamEnumerationStatus.UnsupportedByFileSystem, new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase), err);
-
-            return new StreamEnumerationResult(StreamEnumerationStatus.Error, new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase), err);
+            var status = ClassifyFailure(err, err == ErrorInvalidParameter ? SupportsNamedStreams(path) : null);
+            return new StreamEnumerationResult(status, new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase), err);
         }
 
         var map = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
@@ -52,6 +52,26 @@ internal static partial class StreamInspector
             FindClose(handle);
         }
     }
+
+    internal static StreamEnumerationStatus ClassifyFailure(int error, bool? supportsNamedStreams) =>
+        error is ErrorInvalidFunction or ErrorNotSupported || (error == ErrorInvalidParameter && supportsNamedStreams == false)
+            ? StreamEnumerationStatus.UnsupportedByFileSystem
+            : StreamEnumerationStatus.Error;
+
+    private static bool? SupportsNamedStreams(string path)
+    {
+        using var handle = FileIdentity.OpenForInspection(path);
+        if (handle.IsInvalid || !GetVolumeInformationByHandleW(handle, 0, 0, 0, 0, out var flags, 0, 0))
+            return null;
+
+        return (flags & FileNamedStreams) != 0;
+    }
+
+    [LibraryImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetVolumeInformationByHandleW(
+        Microsoft.Win32.SafeHandles.SafeFileHandle handle, nint volumeName, uint volumeNameSize,
+        nint serialNumber, nint maximumComponentLength, out uint flags, nint fileSystemName, uint fileSystemNameSize);
 
     private static unsafe string ExtractStreamName(in Win32FindStreamData data)
     {

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Operations;
@@ -43,8 +44,10 @@ public class OperationCoordinatorTests
         confirmedExplicitly.Should().BeTrue();
     }
 
-    [Fact]
-    public async Task RecycleCommand_UsesOnlyRecyclePortAndNeverCallsPermanentDelete()
+    [Theory]
+    [InlineData(FileCommand.Recycle, @"C:\Work")]
+    [InlineData(FileCommand.DeletePermanently, @"C:\Work.")]
+    public async Task Deletion_UsesOnlyRequestedPortWithExactPreparedTarget(FileCommand command, string directory)
     {
         using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
         app.Keyboard.KeyBindings.Clear();
@@ -55,29 +58,30 @@ public class OperationCoordinatorTests
             FileOperationErrorCode.RecycleBinUnavailable,
             "Recycle Bin unavailable"));
 
-        using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("doc.txt", false)]));
+        using var session = new NavigationSession(directory, (_, _) => new DirectoryListing([new("doc.txt", false)]));
         using var window = new MainWindow(session, TerminalTheme.Default) { App = app };
-        var posted = new Queue<Action>();
-        await session.StartAsync(posted.Enqueue, window.NavigationChanged);
-        while (posted.Count > 0) posted.Dequeue()();
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default, ops, bin, posted.Enqueue);
+        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default, ops, bin, posted.Add);
+        coordinator.HandleCommand(command);
+        posted.TryTake(out var prepared, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        bin.Calls.Should().BeEmpty();
 
-        // Confirm recycle dialog explicitly via Tab + Enter
         app.Invoke(() =>
         {
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
         });
-        coordinator.HandleCommand(FileCommand.Recycle);
+        prepared!();
+        posted.TryTake(out _, TimeSpan.FromSeconds(5)).Should().BeTrue();
 
-        // Wait for background recycle to finish and post completion
-        var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (posted.Count == 0 && DateTime.UtcNow < deadline)
-            await Task.Delay(10);
-
-        bin.Calls.Should().ContainSingle().Which.Should().Be(@"C:\Work\doc.txt");
-        ops.DeleteCalls.Should().BeEmpty();
+        var expected = new DeletionTarget(Path.Combine(directory, "doc.txt"), false, 1, 42);
+        var requested = command == FileCommand.Recycle ? bin.Calls : ops.DeleteCalls;
+        var other = command == FileCommand.Recycle ? ops.DeleteCalls : bin.Calls;
+        requested.Should().Equal(expected);
+        other.Should().BeEmpty();
     }
 
     [Fact]
@@ -125,6 +129,99 @@ public class OperationCoordinatorTests
 
         coordinator.IsOperationRunning.Should().BeFalse();
         ops.WasCancelled.Should().BeTrue();
+    }
+
+    [Fact]
+    public void DestinationDialog_EarlyEnterOnFolderRequiresConfirmationOfNewPreview()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        using var posted = new BlockingCollection<Action>();
+        using var dialog = new DestinationDialog("Move", "Move", @"C:\Work\a.txt", @"E:\Backup",
+            path => path is @"E:\Backup" or @"E:\Backup\2026" ? PathProbeKind.Directory : PathProbeKind.Missing,
+            posted.Add);
+        app.Invoke(() =>
+        {
+            posted.TryTake(out var initial, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            initial!();
+            dialog.PreviewText.Should().Contain(@"E:\Backup\a.txt");
+
+            dialog.InputField.Text = "2026";
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            posted.TryTake(out var updated, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            updated!();
+
+            dialog.ResolvedDestination.Should().BeNull();
+            dialog.PreviewText.Should().Contain(@"E:\Backup\2026\a.txt");
+            dialog.ErrorText.Should().Contain("Enter again");
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+
+        app.Run(dialog);
+
+        dialog.ResolvedDestination.Should().Be(@"E:\Backup\2026\a.txt");
+    }
+
+    [Fact]
+    public void DestinationDialog_RapidEditsAndEscStopQueuedAndInFlightProbes()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var finished = new ManualResetEventSlim();
+        var calls = new ConcurrentQueue<string>();
+        using var dialog = new DestinationDialog("Copy", "Copy", @"C:\a.txt", @"E:\Backup", path =>
+        {
+            calls.Enqueue(path);
+            started.Set();
+            release.Wait(TimeSpan.FromSeconds(5));
+            finished.Set();
+            return PathProbeKind.Missing;
+        }, app.Invoke);
+        app.Invoke(() =>
+        {
+            for (var i = 0; i < 10; i++)
+                dialog.InputField.Text = $"item{i}";
+            started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+            dialog.InputField.Text = "another";
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        try
+        {
+            app.Run(dialog);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        finished.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        calls.Should().Equal(@"E:\Backup\item9");
+        dialog.ResolvedDestination.Should().BeNull();
+    }
+
+    [Fact]
+    public void DestinationDialog_ReportsProbeErrorInEnglishAndPreservesInput()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        using var posted = new BlockingCollection<Action>();
+        using var dialog = new DestinationDialog("Copy", "Copy", @"C:\a.txt", @"E:\Backup",
+            _ => throw new IOException("Ошибка чтения"), posted.Add);
+        app.Invoke(() =>
+        {
+            dialog.InputField.Text = "папка";
+            posted.TryTake(out var completed, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            completed!();
+            dialog.ErrorText.Should().Be("Could not check the destination path.");
+            dialog.InputField.Text.Should().Be("папка");
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        app.Run(dialog);
+        dialog.ResolvedDestination.Should().BeNull();
     }
 
     [Fact]
@@ -213,7 +310,9 @@ public class OperationCoordinatorTests
         public FileOperationResult CreateEmptyFile(string p, string f, CancellationToken t) => FileOperationResult.Success(FileOperationKind.CreateFile);
         public FileOperationResult CreateDirectory(string p, string f, CancellationToken t) => FileOperationResult.Success(FileOperationKind.CreateDirectory);
         public FileOperationResult Move(string s, string d, Action<FileOperationProgress> r, CancellationToken t) => FileOperationResult.Success(FileOperationKind.Move);
-        public FileOperationResult DeletePermanently(string s, Action<FileOperationProgress> r, CancellationToken t) => FileOperationResult.Success(FileOperationKind.DeletePermanently);
+        public FileOperationResult PrepareDeletion(string path, bool isDirectory, FileOperationKind kind, CancellationToken token) =>
+            new(kind, true, PreparedDeletion: new DeletionTarget(path, isDirectory, 1, 42));
+        public FileOperationResult DeletePermanently(DeletionTarget s, Action<FileOperationProgress> r, CancellationToken t) => FileOperationResult.Success(FileOperationKind.DeletePermanently);
         public FileOperationResult Copy(string s, string d, Action<FileOperationProgress> r, CancellationToken token)
         {
             started.Set();
@@ -231,7 +330,7 @@ public class OperationCoordinatorTests
 
     private sealed class StubFileOperations : IFileOperations
     {
-        public List<string> DeleteCalls { get; } = [];
+        public List<DeletionTarget> DeleteCalls { get; } = [];
         public List<(string Parent, string Name)> CreateDirCalls { get; } = [];
         public PathProbeKind ProbePath(string path) => PathProbeKind.Missing;
         public FileOperationResult Rename(string sourcePath, string newName, bool isDirectory, CancellationToken token) =>
@@ -255,7 +354,9 @@ public class OperationCoordinatorTests
             FileOperationResult.Success(FileOperationKind.Copy);
         public FileOperationResult Move(string sourcePath, string destinationPath, Action<FileOperationProgress> reportProgress, CancellationToken token) =>
             FileOperationResult.Success(FileOperationKind.Move);
-        public FileOperationResult DeletePermanently(string targetPath, Action<FileOperationProgress> reportProgress, CancellationToken token)
+        public FileOperationResult PrepareDeletion(string path, bool isDirectory, FileOperationKind kind, CancellationToken token) =>
+            new(kind, true, PreparedDeletion: new DeletionTarget(path, isDirectory, 1, 42));
+        public FileOperationResult DeletePermanently(DeletionTarget targetPath, Action<FileOperationProgress> reportProgress, CancellationToken token)
         {
             DeleteCalls.Add(targetPath);
             return FileOperationResult.Success(FileOperationKind.DeletePermanently);
@@ -264,8 +365,8 @@ public class OperationCoordinatorTests
 
     private sealed class StubRecycleBin(FileOperationResult result) : IRecycleBin
     {
-        public List<string> Calls { get; } = [];
-        public FileOperationResult Recycle(string targetPath, CancellationToken token)
+        public List<DeletionTarget> Calls { get; } = [];
+        public FileOperationResult Recycle(DeletionTarget targetPath, CancellationToken token)
         {
             Calls.Add(targetPath);
             return result;

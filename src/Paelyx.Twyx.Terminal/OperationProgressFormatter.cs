@@ -221,9 +221,16 @@ internal static class OperationProgressFormatter
                 FileOperationKind.Rename when !string.IsNullOrEmpty(result.CleanupFailedPath) =>
                     "Case rename failed and could not roll back. The item remains at the temporary path below.",
                 FileOperationKind.Move when result.Cancelled =>
-                    "Move was cancelled while removing originals. The destination copy was preserved.",
-                FileOperationKind.Move =>
-                    "Move stopped before removing all originals. The destination copy was preserved.",
+                    "Move cancelled after copying. Check the destination before removing any originals.",
+                FileOperationKind.Move => result.MoveStopReason switch
+                {
+                    MoveStopReason.DestinationMissing => "Move stopped because a destination item is missing.",
+                    MoveStopReason.DestinationChanged => "Move stopped because the destination no longer matches the copy.",
+                    MoveStopReason.SourceChanged => "Move stopped because the source changed or could not be verified.",
+                    MoveStopReason.VerifiedFileRemovalFailed => "The file matched its copy, but the original could not be removed.",
+                    MoveStopReason.RemovalFailed => "Move stopped because an original item could not be removed.",
+                    _ => "Move stopped because the source and destination could not be verified."
+                },
                 FileOperationKind.DeletePermanently when result.Cancelled =>
                     "Permanent deletion was cancelled. Items already deleted cannot be recovered.",
                 FileOperationKind.DeletePermanently =>
@@ -244,7 +251,7 @@ internal static class OperationProgressFormatter
             FileOperationErrorCode.UnsupportedReparsePoint => "Symbolic links, junctions, and unsupported reparse points are not supported.",
             FileOperationErrorCode.UnsupportedDirectoryStreams => "Folders with alternate data streams cannot be moved across volumes.",
             FileOperationErrorCode.RecycleBinUnavailable => "Recycle Bin unavailable. The original item was left in place.",
-            FileOperationErrorCode.VerificationMismatch => "Item changed or failed verification. The original item was preserved.",
+            FileOperationErrorCode.VerificationMismatch => "The item changed or could not be verified. No items were deleted.",
             FileOperationErrorCode.Cancelled => "Operation cancelled.",
             FileOperationErrorCode.OperationInProgress => "Operation in progress.",
             FileOperationErrorCode.InvalidPath => "Invalid path or item name.",

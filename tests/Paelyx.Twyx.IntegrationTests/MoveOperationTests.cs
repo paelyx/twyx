@@ -110,7 +110,22 @@ public class MoveOperationTests : IDisposable
 
         result.Succeeded.Should().BeFalse();
         result.ErrorCode.Should().Be(FileOperationErrorCode.PartialCompletion);
+        result.MoveStopReason.Should().Be(MoveStopReason.DestinationMissing);
+        result.StoppedPath.Should().Be(dstDir);
         Directory.Exists(srcDir).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(87, false, true)]
+    [InlineData(87, true, false)]
+    [InlineData(87, null, false)]
+    [InlineData(5, false, false)]
+    [InlineData(1, null, true)]
+    [InlineData(50, null, true)]
+    public void StreamEnumeration_DistinguishesUnsupportedVolumeFromInvalidCall(int code, bool? streams, bool unsupported)
+    {
+        StreamInspector.ClassifyFailure(code, streams).Should().Be(unsupported
+            ? StreamEnumerationStatus.UnsupportedByFileSystem : StreamEnumerationStatus.Error);
     }
 
     [Fact]
@@ -151,6 +166,7 @@ public class MoveOperationTests : IDisposable
 
         result.Succeeded.Should().BeFalse();
         result.ErrorCode.Should().Be(FileOperationErrorCode.PartialCompletion);
+        result.MoveStopReason.Should().Be(MoveStopReason.VerificationFailed);
         File.ReadAllText(src).Should().Be("XXXX-YYYY-ZZZZ");
         File.ReadAllText(dst).Should().Be("AAAA-BBBB-CCCC");
         result.RemainingPaths.Should().Contain(src);
@@ -202,9 +218,56 @@ public class MoveOperationTests : IDisposable
 
         result.Succeeded.Should().BeFalse();
         result.ErrorCode.Should().Be(FileOperationErrorCode.PartialCompletion);
-        File.Exists(origFile).Should().BeFalse();
+        result.DeletedCount.Should().Be(0);
+        result.MoveStopReason.Should().Be(MoveStopReason.SourceChanged);
+        File.ReadAllText(origFile).Should().Be("original");
         File.ReadAllText(lateFile).Should().Be("brand new");
         File.ReadAllText(Path.Combine(dstDir, "orig.txt")).Should().Be("original");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CrossVolumeMove_ChecksEntireDestinationBeforeFirstRemoval(bool replace)
+    {
+        var src = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "src")).FullName;
+        var dst = Path.Combine(_temp.RootPath, "dst");
+        File.WriteAllText(Path.Combine(src, "first"), "one");
+        File.WriteAllText(Path.Combine(src, "last"), "two");
+
+        var result = MoveEngine.ExecuteCrossVolumeMove(src, dst, true, _ => { }, CancellationToken.None, snapshot =>
+        {
+            var last = snapshot.Files[^1].DestinationPath;
+            File.Move(last, Path.Combine(_temp.RootPath, "saved"));
+            if (replace)
+                File.WriteAllText(last, "two");
+        });
+
+        result.MoveStopReason.Should().Be(replace ? MoveStopReason.DestinationChanged : MoveStopReason.DestinationMissing);
+        result.DeletedCount.Should().Be(0);
+        File.ReadAllText(Path.Combine(src, "first")).Should().Be("one");
+        File.ReadAllText(Path.Combine(src, "last")).Should().Be("two");
+    }
+
+    [Fact]
+    public void CrossVolumeMove_LeavesNewFileWhenItAppearsAfterFirstRemoval()
+    {
+        var src = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "src")).FullName;
+        var dst = Path.Combine(_temp.RootPath, "dst");
+        File.WriteAllText(Path.Combine(src, "original"), "one");
+        var late = Path.Combine(src, "late");
+
+        var result = MoveEngine.ExecuteCrossVolumeMove(src, dst, true, p =>
+        {
+            if (p.Phase == FileOperationPhase.RemovingOriginals && p.ItemsProcessed == 1)
+                File.WriteAllText(late, "two");
+        }, CancellationToken.None);
+
+        result.ErrorCode.Should().Be(FileOperationErrorCode.PartialCompletion);
+        result.DeletedCount.Should().Be(1);
+        result.MoveStopReason.Should().Be(MoveStopReason.RemovalFailed);
+        File.ReadAllText(late).Should().Be("two");
+        File.ReadAllText(Path.Combine(dst, "original")).Should().Be("one");
     }
 
     [Fact]

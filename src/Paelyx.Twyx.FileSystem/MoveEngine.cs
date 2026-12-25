@@ -112,6 +112,32 @@ internal static partial class MoveEngine
         var snapshot = copyExec.Snapshot;
         beforeVerificationHook?.Invoke(snapshot);
 
+        reportProgress(new FileOperationProgress(FileOperationKind.Move, FileOperationPhase.Verifying,
+            IsIndeterminate: true, CanCancel: true));
+        try
+        {
+            if (MoveSnapshotVerifier.FindMismatch(snapshot, destination: false, token) is { } sourceMismatch)
+                return StopBeforeRemoval(sourceMismatch, MoveStopReason.SourceChanged);
+            if (MoveSnapshotVerifier.FindMismatch(snapshot, destination: true, token) is { } destMismatch)
+                return StopBeforeRemoval(destMismatch,
+                    MoveSnapshotVerifier.DestinationFailure(destMismatch, MoveStopReason.DestinationChanged));
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return StopBeforeRemoval(displaySource, null);
+        }
+
+        FileOperationResult StopBeforeRemoval(string path, MoveStopReason? reason)
+        {
+            var originals = new List<string>();
+            CollectRemaining(originals, snapshot.Files, 0, snapshot.DirectoriesBottomUp, 0);
+            return FileOperationResult.Failure(FileOperationKind.Move, FileOperationErrorCode.PartialCompletion,
+                sourcePath: displaySource, targetPath: displayDest,
+                refreshPlan: new OperationRefreshPlan([sourceParent, destParent]),
+                remainingPaths: originals, stoppedPath: path, cancelled: reason is null,
+                failedPhase: FileOperationPhase.Verifying) with { MoveStopReason = reason };
+        }
+
         // Allocate ONE reusable buffer pair lazily for the entire move operation (avoids LOH churn on small files).
         byte[]? srcBuf = null;
         byte[]? dstBuf = null;
@@ -125,6 +151,7 @@ internal static partial class MoveEngine
         var deletedSubtrees = new List<string>();
         var totalVerifyBytes = snapshot.Files.Sum(static f => f.Size);
         long verifiedBytesSoFar = 0;
+        MoveStopReason? reason = null;
         var failed = false;
         var wasCancelled = false;
         var failurePhase = FileOperationPhase.Verifying;
@@ -165,8 +192,13 @@ internal static partial class MoveEngine
                 failed = true;
                 wasCancelled = verifyResult == VerifyDeleteOutcome.Cancelled;
                 failurePhase = FileOperationPhase.Verifying;
+                if (!wasCancelled)
+                    reason = MoveSnapshotVerifier.DestinationFailure(file.DestinationPath,
+                        verifyResult == VerifyDeleteOutcome.RemovalFailed ? MoveStopReason.VerifiedFileRemovalFailed : MoveStopReason.VerificationFailed);
+                if (verifyResult == VerifyDeleteOutcome.RemovalFailed)
+                    failurePhase = FileOperationPhase.RemovingOriginals;
                 failureWin32 = fileWin32;
-                stoppedPath = file.SourcePath;
+                stoppedPath = reason == MoveStopReason.DestinationMissing ? file.DestinationPath : file.SourcePath;
                 CollectRemaining(remaining, snapshot.Files, i, snapshot.DirectoriesBottomUp, 0);
                 break;
             }
@@ -206,8 +238,9 @@ internal static partial class MoveEngine
                 {
                     failed = true;
                     failurePhase = FileOperationPhase.RemovingOriginals;
+                    reason = MoveSnapshotVerifier.DestinationFailure(dir.DestinationPath, MoveStopReason.RemovalFailed);
                     failureWin32 = dirWin32;
-                    stoppedPath = dir.SourcePath;
+                    stoppedPath = reason == MoveStopReason.DestinationMissing ? dir.DestinationPath : dir.SourcePath;
                     CollectRemaining(remaining, snapshot.Files, snapshot.Files.Count, snapshot.DirectoriesBottomUp, d);
                     break;
                 }
@@ -244,7 +277,7 @@ internal static partial class MoveEngine
                 stoppedPath: stoppedPath,
                 cancelled: wasCancelled,
                 win32Error: failureWin32,
-                failedPhase: failurePhase);
+                failedPhase: failurePhase) with { MoveStopReason = reason };
         }
 
         return FileOperationResult.Success(
@@ -437,7 +470,7 @@ internal static partial class MoveEngine
             if (!FileIdentity.TryMarkForDeletion(srcHandle, out var delErr))
             {
                 win32Error = delErr;
-                return VerifyDeleteOutcome.Failed;
+                return VerifyDeleteOutcome.RemovalFailed;
             }
 
             return VerifyDeleteOutcome.Deleted;
@@ -735,7 +768,7 @@ internal static partial class MoveEngine
     }
 
     internal enum CompareOutcome { Equal, Different, Cancelled }
-    private enum VerifyDeleteOutcome { Deleted, Failed, Cancelled }
+    private enum VerifyDeleteOutcome { Deleted, Failed, RemovalFailed, Cancelled }
 
     [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     private static partial SafeFileHandle CreateFileW(

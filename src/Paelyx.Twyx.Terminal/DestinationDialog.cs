@@ -20,6 +20,8 @@ internal sealed class DestinationDialog : TwyxDialog
     private readonly Label _previewLabel;
     private readonly Label _errorLabel;
 
+    private readonly SemaphoreSlim _probeSlot = new(1, 1);
+    private CancellationTokenSource? _pendingProbe;
     private long _inputVersion;
     private long _validatedVersion;
     private long? _pendingSubmitVersion;
@@ -120,7 +122,7 @@ internal sealed class DestinationDialog : TwyxDialog
         {
             if (!args.Value)
             {
-                _closed = true;
+                StopResolving();
                 return;
             }
 
@@ -141,9 +143,22 @@ internal sealed class DestinationDialog : TwyxDialog
 
     private void CloseWithoutResult()
     {
-        _closed = true;
+        StopResolving();
         ResolvedDestination = null;
         App?.RequestStop();
+    }
+
+    private void CancelProbe()
+    {
+        _pendingProbe?.Cancel();
+        _pendingProbe?.Dispose();
+        _pendingProbe = null;
+    }
+
+    private void StopResolving()
+    {
+        _closed = true;
+        CancelProbe();
     }
 
     private void ScheduleResolve()
@@ -151,39 +166,57 @@ internal sealed class DestinationDialog : TwyxDialog
         if (_closed)
             return;
 
+        CancelProbe();
         var version = ++_inputVersion;
         _pendingSubmitVersion = null;
         var inputText = _input.Text ?? "";
-
         if (string.IsNullOrWhiteSpace(inputText))
         {
-            ApplyResolution(version, inputText, new DestinationResolution(
-                IsValid: false,
-                ResolvedPath: null,
-                ErrorCode: FileOperationErrorCode.InvalidPath,
-                ErrorDetail: "Destination path must not be empty."));
+            ApplyResolution(version, inputText, new(false, null, FileOperationErrorCode.InvalidPath));
             return;
         }
 
         _previewLabel.Text = "Checking…";
         _errorLabel.Text = "";
+        _pendingProbe = new CancellationTokenSource();
+        _ = ResolveAsync(version, inputText, _pendingProbe.Token);
+    }
 
-        _ = Task.Run(() =>
+    private async Task ResolveAsync(long version, string inputText, CancellationToken token)
+    {
+        try
         {
-            var resolution = DestinationPathResolver.Resolve(_sourcePath, _baseDirectory, inputText, _probe);
-            _post(() =>
+            await Task.Delay(75, token).ConfigureAwait(false);
+            await _probeSlot.WaitAsync(token).ConfigureAwait(false);
+            DestinationResolution resolution;
+            try
             {
-                if (_closed || version != _inputVersion)
-                    return;
+                resolution = DestinationPathResolver.Resolve(_sourcePath, _baseDirectory, inputText, _probe, token);
+            }
+            catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException or UnauthorizedAccessException)
+            {
+                resolution = new(false, null, FileOperationErrorCode.IoError);
+            }
+            finally
+            {
+                _probeSlot.Release();
+            }
 
-                ApplyResolution(version, inputText, resolution);
-            });
-        });
+            if (!token.IsCancellationRequested)
+                _post(() =>
+                {
+                    if (!_closed && version == _inputVersion)
+                        ApplyResolution(version, inputText, resolution);
+                });
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            // A newer edit or closing the dialog invalidated this preview.
+        }
     }
 
     private void ApplyResolution(long version, string inputText, DestinationResolution resolution)
     {
-        var previousShown = _validatedResolution?.ResolvedPath;
         _validatedVersion = version;
         _validatedInputText = inputText;
         _validatedResolution = resolution;
@@ -208,22 +241,15 @@ internal sealed class DestinationDialog : TwyxDialog
             return;
         }
 
-        // Only auto-submit if the resolved path matches what the user typed (or was already previewed).
-        // If resolving appended the source name (meaning changed to a folder), keep open so user confirms the shown target!
-        var expectedLiteral = ComputeLiteralCandidate(inputText);
-        var meaningChanged = previousShown is null &&
-                             expectedLiteral is not null &&
-                             !PathComparison.AreEqual(expectedLiteral, resolution.ResolvedPath);
-
-        if (meaningChanged)
+        if (resolution.AppendedSourceName)
         {
-            _errorLabel.Text = TerminalText.Clip("Target resolved into folder; press Enter again to confirm.", _innerWidth);
+            _errorLabel.Text = TerminalText.Clip("Target is inside a folder. Press Enter again to confirm.", _innerWidth);
             _input.SetFocus();
             SetNeedsDraw();
             return;
         }
 
-        _closed = true;
+        StopResolving();
         ResolvedDestination = resolution.ResolvedPath;
         App?.RequestStop();
     }
@@ -246,28 +272,9 @@ internal sealed class DestinationDialog : TwyxDialog
         }
 
         // Confirm the EXACT previewed path without silently re-interpreting it on Enter.
-        _closed = true;
+        StopResolving();
         ResolvedDestination = confirmed.ResolvedPath;
         App?.RequestStop();
-    }
-
-    private string? ComputeLiteralCandidate(string inputText)
-    {
-        try
-        {
-            var trimmed = inputText.Trim().Replace('/', '\\');
-            if (trimmed.Length == 0)
-                return null;
-
-            return PathComparison.Normalize(
-                Path.IsPathFullyQualified(trimmed)
-                    ? Path.GetFullPath(trimmed)
-                    : Path.GetFullPath(Path.Combine(_baseDirectory, trimmed)));
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            return null;
-        }
     }
 
     private static string FormatDestinationError(DestinationResolution resolution) => resolution.ErrorCode switch
@@ -276,7 +283,8 @@ internal sealed class DestinationDialog : TwyxDialog
         FileOperationErrorCode.SameObject => "Source and destination are the same path.",
         FileOperationErrorCode.DestinationInsideSource => "Cannot place a folder inside itself.",
         FileOperationErrorCode.ParentNotFound => "Destination folder does not exist.",
-        _ => resolution.ErrorDetail ?? "Invalid destination path."
+        FileOperationErrorCode.IoError => "Could not check the destination path.",
+        _ => "Invalid destination path."
     };
 
     public static string? Show(

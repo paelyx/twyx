@@ -85,6 +85,30 @@ public class SettingsLoaderTests : IDisposable
     }
 
     [Fact]
+    public void Load_LegacyRefreshConflictLeavesOnlyConflictingCommandUnbound()
+    {
+        var path = Path.Combine(_tempDir.FullName, "settings.json");
+        const string json = """
+            {
+              "schemaVersion": 1,
+              "keybindings": { "copy": "ctrl+r", "deletePermanently": null, "move": "F9" },
+              "ui": { "showKeyHints": false }
+            }
+            """;
+        File.WriteAllText(path, json);
+
+        var loaded = SettingsLoader.Load(_tempDir.FullName);
+
+        loaded.Warning!.UsedDefaults.Should().BeFalse();
+        loaded.Warning.Reason.Should().Contain("Ctrl+R").And.Contain("Refresh").And.Contain("copy");
+        loaded.KeyBindings.GetGesture(FileCommand.Copy).Should().BeNull();
+        loaded.KeyBindings.GetGesture(FileCommand.DeletePermanently).Should().BeNull();
+        loaded.KeyBindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F9");
+        loaded.ShowKeyHints.Should().BeFalse();
+        File.ReadAllText(path).Should().Be(json);
+    }
+
+    [Fact]
     public void Parse_RejectsUnknownPropertiesDuplicatePropertiesWrongSchemaAndInvalidShortcuts()
     {
         var invalidCases = new[]
@@ -97,7 +121,6 @@ public class SettingsLoaderTests : IDisposable
             """{ "schemaVersion": 1, "keybindings": { "copy": "" } }""",
             """{ "schemaVersion": 1, "keybindings": { "copy": "F6" } }""",
             """{ "schemaVersion": 1, "keybindings": { "copy": "Q" } }""",
-            """{ "schemaVersion": 1, "keybindings": { "copy": "Ctrl+R" } }""",
             """{ "schemaVersion": 1, "keybindings": { "unknown": "F9" } }""",
             """{ not valid json"""
         };

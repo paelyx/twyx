@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using FluentAssertions;
+using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.FileSystem;
 using Xunit;
@@ -10,7 +11,12 @@ public class DeleteAndRecycleTests : IDisposable
 {
     private readonly TempTestDirectory _temp = new();
     private readonly FileSystemOperations _ops = new();
-    private readonly WindowsRecycleBin _recycleBin = new();
+    private DeletionTarget Prepare(string path, bool directory = false, FileOperationKind kind = FileOperationKind.DeletePermanently)
+    {
+        var result = _ops.PrepareDeletion(path, directory, kind, CancellationToken.None);
+        result.Succeeded.Should().BeTrue();
+        return result.PreparedDeletion!;
+    }
 
     [Fact]
     public void Win32PathHelper_PreservesVerbatimTrailingDotAndSpaceSegments()
@@ -20,6 +26,37 @@ public class DeleteAndRecycleTests : IDisposable
         Win32PathHelper.ToExtendedPath(Path.Combine(dir, "a.")).Should().Be($@"\\?\{dir}\a.");
         Win32PathHelper.ToExtendedPath(Path.Combine(dir, "a ")).Should().Be($@"\\?\{dir}\a ");
         Win32PathHelper.ToExtendedPath($@"{dir}\dir.\a.").Should().Be($@"\\?\{dir}\dir.\a.");
+    }
+
+    [Theory]
+    [InlineData("dir.")]
+    [InlineData("dir ")]
+    public async Task Navigation_OpenExpandAndCreateFolderUseSameExactDirectory(string name)
+    {
+        var plain = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "dir")).FullName;
+        File.WriteAllText(Path.Combine(plain, "plain-only"), "");
+        var exact = Path.Combine(_temp.RootPath, name);
+        var extended = Win32PathHelper.ToExtendedPath(exact);
+        Directory.CreateDirectory(extended);
+        File.WriteAllText(Path.Combine(extended, "exact-only"), "");
+
+        using var session = new NavigationSession(_temp.RootPath, DirectoryReader.Read);
+        session.Resize(10);
+        await session.StartAsync(action => action(), () => { });
+        if (session.Active.SelectedEntry!.Value.Entry.Name != name)
+            await session.ExecuteAsync(NavigationCommand.Down);
+        await session.ExecuteAsync(NavigationCommand.Expand);
+        session.Active.EntryAt(session.Active.Cursor!.Value + 1).FullPath.Should().Be(Path.Combine(exact, "exact-only"));
+        await session.ExecuteAsync(NavigationCommand.Open);
+        var selected = session.Active.SelectedEntry!.Value;
+        selected.FullPath.Should().Be(Path.Combine(exact, "exact-only"));
+        var result = _ops.CreateDirectory(selected.ParentPath, "created", CancellationToken.None);
+        result.Succeeded.Should().BeTrue();
+        await session.RefreshAfterOperationAsync(result.RefreshPlan! with { OriginAnchor = session.Active.CaptureAnchor() });
+
+        session.Active.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(exact, "created"));
+        Directory.Exists(Path.Combine(extended, "created")).Should().BeTrue();
+        Directory.GetFileSystemEntries(plain).Should().Equal(Path.Combine(plain, "plain-only"));
     }
 
     [Fact]
@@ -37,7 +74,7 @@ public class DeleteAndRecycleTests : IDisposable
         _temp.TrackVerbatimEntry(@"\\?\" + fileSpace);
 
         // Deleting "a." MUST delete ONLY "a." and leave "a" and "a " intact!
-        var delDot = _ops.DeletePermanently(fileDot, _ => { }, CancellationToken.None);
+        var delDot = _ops.DeletePermanently(Prepare(fileDot), _ => { }, CancellationToken.None);
         delDot.Succeeded.Should().BeTrue();
         File.Exists(@"\\?\" + fileDot).Should().BeFalse();
         File.ReadAllText(@"\\?\" + filePlain).Should().Be("plain");
@@ -59,7 +96,7 @@ public class DeleteAndRecycleTests : IDisposable
 
         // Recycle Bin refuses trailing dot/space path before invoking Shell!
         var shellCalled = false;
-        var recycleSpace = WindowsRecycleBin.RecycleInternal(fileSpace, CancellationToken.None, out _, (_, _, _, _) =>
+        var recycleSpace = WindowsRecycleBin.RecycleInternal(new DeletionTarget(fileSpace, false, 0, 0), CancellationToken.None, out _, (_, _, _, _) =>
         {
             shellCalled = true;
             return (FileOperationResult.Success(FileOperationKind.Recycle), null);
@@ -75,7 +112,7 @@ public class DeleteAndRecycleTests : IDisposable
     {
         var shellCalled = false;
         var result = WindowsRecycleBin.RecycleInternal(
-            @"\\nonexistent-twyx-host\share\file.txt",
+            new DeletionTarget(@"\\nonexistent-twyx-host\share\file.txt", false, 0, 0),
             CancellationToken.None,
             out _,
             (_, _, _, _) =>
@@ -95,7 +132,7 @@ public class DeleteAndRecycleTests : IDisposable
         var file = Path.Combine(_temp.RootPath, $"recycle-test-{Guid.NewGuid():N}.txt");
         File.WriteAllText(file, "recoverable payload");
 
-        var fileResult = WindowsRecycleBin.RecycleInternal(file, CancellationToken.None, out var fileHandle);
+        var fileResult = WindowsRecycleBin.RecycleInternal(Prepare(file, kind: FileOperationKind.Recycle), CancellationToken.None, out var fileHandle);
         fileResult.Succeeded.Should().BeTrue();
         File.Exists(file).Should().BeFalse();
         fileHandle.Should().NotBeNull();
@@ -115,10 +152,13 @@ public class DeleteAndRecycleTests : IDisposable
         File.WriteAllText(Path.Combine(dir, "a", "b", "f2.txt"), "2");
 
         var progress = new List<FileOperationProgress>();
-        var result = _ops.DeletePermanently(dir, progress.Add, CancellationToken.None);
+        var result = _ops.DeletePermanently(Prepare(dir, true), progress.Add, CancellationToken.None);
 
         result.Succeeded.Should().BeTrue();
         result.DeletedCount.Should().Be(6);
+        result.RefreshPlan!.AffectedDirectories.Should().Equal(_temp.RootPath);
+        result.RefreshPlan.DeletedPath.Should().Be(dir);
+        result.RefreshPlan.DeletedPaths.Should().BeNull();
         Directory.Exists(dir).Should().BeFalse();
         progress.Should().Contain(p => p.Phase == FileOperationPhase.Deleting && p.TotalItems == 6);
 
@@ -128,7 +168,7 @@ public class DeleteAndRecycleTests : IDisposable
             File.WriteAllText(Path.Combine(cancelDir, $"f{i}.txt"), "x");
 
         using var cts = new CancellationTokenSource();
-        var cancelled = _ops.DeletePermanently(cancelDir, p =>
+        var cancelled = _ops.DeletePermanently(Prepare(cancelDir, true), p =>
         {
             if (p.Phase == FileOperationPhase.Deleting && p.ItemsProcessed >= 2)
                 cts.Cancel();
@@ -143,6 +183,41 @@ public class DeleteAndRecycleTests : IDisposable
         Directory.Exists(cancelDir).Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData(FileOperationKind.DeletePermanently, true)]
+    [InlineData(FileOperationKind.DeletePermanently, false)]
+    [InlineData(FileOperationKind.Recycle, true)]
+    [InlineData(FileOperationKind.Recycle, false)]
+    public void Deletion_RejectsReplacementAfterConfirmationBeforeScanningOrShell(FileOperationKind kind, bool directory)
+    {
+        var path = Path.Combine(_temp.RootPath, "item");
+        File.WriteAllText(path, "original");
+        var target = Prepare(path, kind: kind);
+        File.Move(path, path + ".old");
+        if (directory)
+            Directory.CreateDirectory(path);
+        var replacement = directory ? Path.Combine(path, "child") : path;
+        File.WriteAllText(replacement, "keep");
+
+        var result = kind == FileOperationKind.Recycle
+            ? WindowsRecycleBin.RecycleInternal(target, CancellationToken.None, out _, (_, _, _, _) => throw new InvalidOperationException())
+            : _ops.DeletePermanently(target, _ => throw new InvalidOperationException(), CancellationToken.None);
+
+        result.ErrorCode.Should().Be(FileOperationErrorCode.VerificationMismatch);
+        result.RefreshPlan!.AffectedDirectories.Should().Contain(_temp.RootPath);
+        File.ReadAllText(replacement).Should().Be("keep");
+    }
+
+    [Fact]
+    public void PrepareDeletion_RejectsDirectoryWhenPanelShowsFile()
+    {
+        var path = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "folder")).FullName;
+        var result = _ops.PrepareDeletion(path, false, FileOperationKind.DeletePermanently, CancellationToken.None);
+
+        result.ErrorCode.Should().Be(FileOperationErrorCode.VerificationMismatch);
+        result.PreparedDeletion.Should().BeNull();
+    }
+
     [Fact]
     public void DeletePermanently_StopsWithoutDeletingWhenFileReplacedBetweenScanAndDelete()
     {
@@ -150,7 +225,7 @@ public class DeleteAndRecycleTests : IDisposable
         File.WriteAllText(target, "original");
 
         var result = DeleteEngine.ExecuteDeletePermanently(
-            target,
+            Prepare(target),
             _ => { },
             CancellationToken.None,
             beforeDeleteHookForTest: () =>
@@ -179,7 +254,7 @@ public class DeleteAndRecycleTests : IDisposable
         File.WriteAllText(outsideVictim, "precious outside file");
 
         var result = DeleteEngine.ExecuteDeletePermanently(
-            tree,
+            Prepare(tree, true),
             _ => { },
             CancellationToken.None,
             beforeDeleteHookForTest: () =>
@@ -213,7 +288,7 @@ public class DeleteAndRecycleTests : IDisposable
         File.SetAttributes(ro, FileAttributes.ReadOnly);
         _temp.TrackReadOnlyFile(ro);
 
-        var result = _ops.DeletePermanently(dir, _ => { }, CancellationToken.None);
+        var result = _ops.DeletePermanently(Prepare(dir, true), _ => { }, CancellationToken.None);
 
         result.Succeeded.Should().BeFalse();
         result.ErrorCode.Should().Be(FileOperationErrorCode.ReadOnlyProtected);
@@ -252,10 +327,10 @@ public class DeleteAndRecycleTests : IDisposable
         _ops.Rename(junction, "j-renamed", isDirectory: true, CancellationToken.None)
             .ErrorCode.Should().Be(FileOperationErrorCode.UnsupportedReparsePoint);
 
-        _ops.DeletePermanently(junction, _ => { }, CancellationToken.None)
+        _ops.PrepareDeletion(junction, true, FileOperationKind.DeletePermanently, CancellationToken.None)
             .ErrorCode.Should().Be(FileOperationErrorCode.UnsupportedReparsePoint);
 
-        _recycleBin.Recycle(junction, CancellationToken.None)
+        _ops.PrepareDeletion(junction, true, FileOperationKind.Recycle, CancellationToken.None)
             .ErrorCode.Should().Be(FileOperationErrorCode.UnsupportedReparsePoint);
 
         Directory.Exists(junction).Should().BeTrue();
