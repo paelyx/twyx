@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.FileSystem;
+using Paelyx.Twyx.FileSystem.Interop;
 using Paelyx.Twyx.FileSystem.Operations.Move;
 using Paelyx.Twyx.IntegrationTests.Infrastructure;
 using Xunit;
@@ -302,6 +303,46 @@ public class MoveOperationTests : IDisposable
         cancelResult.ErrorCode.Should().Be(FileOperationErrorCode.PartialCompletion);
         File.Exists(cancelSrc).Should().BeTrue();
         File.Exists(cancelDst).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Move_RejectsReplacementAfterValidation()
+    {
+        var src = Path.Combine(_temp.RootPath, "source");
+        var target = Path.Combine(_temp.RootPath, "target");
+        File.WriteAllText(src, "original");
+
+        var result = _ops.Move(src, target, progress =>
+        {
+            if (progress.Phase != FileOperationPhase.Moving)
+                return;
+            File.Move(src, src + ".saved");
+            File.WriteAllText(src, "replacement");
+        }, CancellationToken.None);
+
+        result.ErrorCode.Should().Be(FileOperationErrorCode.VerificationMismatch);
+        File.Exists(target).Should().BeFalse();
+        File.ReadAllText(src).Should().Be("replacement");
+        File.ReadAllText(src + ".saved").Should().Be("original");
+    }
+
+    [Fact]
+    public void CrossVolumeMove_RejectsSourceReplacementDuringHandoff()
+    {
+        var src = Path.Combine(_temp.RootPath, "src");
+        var dst = Path.Combine(_temp.RootPath, "dst");
+        File.WriteAllText(src, "original");
+        FileIdentity.TryGet(src, out var expected).Should().BeTrue();
+        File.Move(src, src + ".saved");
+        File.WriteAllText(src, "replacement");
+
+        var result = MoveEngine.ExecuteCrossVolumeMove(src, dst, false, _ => { }, CancellationToken.None,
+            expectedSource: expected);
+
+        result.ErrorCode.Should().Be(FileOperationErrorCode.VerificationMismatch);
+        File.Exists(dst).Should().BeFalse();
+        File.ReadAllText(src).Should().Be("replacement");
+        File.ReadAllText(src + ".saved").Should().Be("original");
     }
 
     public void Dispose() => _temp.Dispose();

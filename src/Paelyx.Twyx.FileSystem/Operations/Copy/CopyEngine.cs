@@ -18,7 +18,8 @@ internal static class CopyEngine
         CancellationToken token,
         bool captureSnapshot = false,
         Action<string>? beforeCleanupHookForTest = null,
-        bool? expectedDirectory = null)
+        bool? expectedDirectory = null,
+        FileObjectId? expectedSource = null)
     {
         var displaySource = Win32PathHelper.ToDisplayPath(sourcePath);
         var displayDest = Win32PathHelper.ToDisplayPath(destinationPath);
@@ -28,7 +29,8 @@ internal static class CopyEngine
         if (precheck is not null)
             return new CopyExecutionResult(precheck, null);
 
-        if (expectedDirectory is { } directory && sourceInspection.IsDirectory != directory)
+        if ((expectedDirectory is { } directory && sourceInspection.IsDirectory != directory) ||
+            (expectedSource is { } expected && !FileIdentity.SameId(expected, sourceId)))
             return new CopyExecutionResult(FileOperationResult.Failure(
                 kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource), null);
 
@@ -79,7 +81,7 @@ internal static class CopyEngine
             if (token.IsCancellationRequested)
                 return CleanupAndFail(CreateCancelFailure(kind, displaySource, displayDest), stagingPath, ownedTracker, beforeCleanupHookForTest);
 
-            var publishErr = PublishStaging(kind, displaySource, displayDest, stagingPath);
+            var publishErr = ownedTracker.Publish(kind, displaySource, displayDest, token);
             if (publishErr is not null)
                 return CleanupAndFail(publishErr, stagingPath, ownedTracker, beforeCleanupHookForTest);
 
@@ -123,16 +125,6 @@ internal static class CopyEngine
         if (state.CopiedFiles is null)
             return null;
 
-        if (!TryResolveDestinationId(createdDstId, state.StagingPath, out var finalDstId))
-        {
-            return FileOperationResult.Failure(
-                state.Kind,
-                FileOperationErrorCode.IoError,
-                sourcePath: state.DisplaySource,
-                targetPath: state.DisplayDest,
-                failedPhase: FileOperationPhase.Copying);
-        }
-
         state.CopiedFiles.Add(new CopiedFileRecord(
             file.FullPath,
             "",
@@ -140,13 +132,13 @@ internal static class CopyEngine
             file.Size,
             file.LastWriteTimeUtc,
             file.Id,
-            finalDstId));
+            createdDstId));
         return null;
     }
 
     private static FileOperationResult? CopyDirectoryTree(CopyTransferState state, CopyScanResult scan, CancellationToken token)
     {
-        // Record root staging directory for snapshot (its FileObjectId is preserved on same-volume MoveFileExW publish).
+        // Record root staging directory for snapshot (its FileObjectId is preserved on same-volume rename).
         if (state.CopiedDirs is not null && state.OwnedTracker.RootDirectoryId is { } rootDestId)
         {
             var rootSrc = scan.Directories[0];
@@ -170,6 +162,10 @@ internal static class CopyEngine
                 continue;
 
             var stagedDir = Path.Combine(state.StagingPath, dir.RelativePath);
+            if (!state.OwnedTracker.HoldParents(stagedDir, guard))
+                return FileOperationResult.Failure(state.Kind, FileOperationErrorCode.VerificationMismatch,
+                    sourcePath: dir.FullPath, targetPath: stagedDir, failedPhase: FileOperationPhase.Copying);
+
             var stagedDirWin32 = Win32PathHelper.ToExtendedPath(stagedDir);
             if (!Kernel32.CreateDirectoryW(stagedDirWin32, 0))
             {
@@ -227,16 +223,6 @@ internal static class CopyEngine
 
             if (state.CopiedFiles is not null)
             {
-                if (!TryResolveDestinationId(createdFileId, stagedFile, out var dstId))
-                {
-                    return FileOperationResult.Failure(
-                        state.Kind,
-                        FileOperationErrorCode.IoError,
-                        sourcePath: state.DisplaySource,
-                        targetPath: state.DisplayDest,
-                        failedPhase: FileOperationPhase.Copying);
-                }
-
                 state.CopiedFiles.Add(new CopiedFileRecord(
                     file.FullPath,
                     file.RelativePath,
@@ -244,7 +230,7 @@ internal static class CopyEngine
                     file.Size,
                     file.LastWriteTimeUtc,
                     file.Id,
-                    dstId));
+                    createdFileId));
             }
         }
 
@@ -256,9 +242,9 @@ internal static class CopyEngine
         ScannedFile file,
         string destFile,
         CancellationToken token,
-        out FileObjectId? createdDestId)
+        out FileObjectId createdDestId)
     {
-        createdDestId = null;
+        createdDestId = default;
         using var guard = new DirectoryGuard();
         if (file.Parent?.VerifyAndHold(guard, state.Kind, FileOperationPhase.Copying) is { } changed)
             return changed;
@@ -275,7 +261,8 @@ internal static class CopyEngine
             state.Kind, FileOperationErrorCode.VerificationMismatch, sourcePath: sourceFile,
             targetPath: state.DisplayDest, failedPhase: FileOperationPhase.Copying);
 
-        if (!FileIdentity.TryGetFromHandle(source, out var actual) ||
+        if (!state.OwnedTracker.HoldParents(destFile, guard) ||
+            !FileIdentity.TryGetFromHandle(source, out var actual) ||
             !FileIdentity.SameId(file.Id, actual) || !DirectoryGuard.IsSupported(sourceFile, actual))
             return Mismatch();
 
@@ -343,17 +330,14 @@ internal static class CopyEngine
 
         if (ok)
         {
-            if (capturedId is null && FileIdentity.TryGet(destFile, out var idAfter))
-            {
-                capturedId = idAfter;
-                state.OwnedTracker.RecordCreated(destFile, idAfter, isDirectory: false);
-            }
+            // Never adopt an object by name after the copy handle has closed.
+            if (capturedId is not { } verified)
+                return Mismatch() with { CleanupFailedPath = destFile };
 
-            createdDestId = capturedId;
+            createdDestId = verified;
             return null;
         }
 
-        createdDestId = capturedId;
         var err = Marshal.GetLastPInvokeError();
         if (err == Win32Constants.ErrorRequestAborted || token.IsCancellationRequested)
         {
@@ -367,33 +351,6 @@ internal static class CopyEngine
         }
 
         return Win32ErrorMapper.MapFailure(state.Kind, err, sourceFile, destFile, FileOperationPhase.Copying);
-    }
-
-    private static FileOperationResult? PublishStaging(
-        FileOperationKind kind,
-        string displaySource,
-        string displayDest,
-        string stagingPath)
-    {
-        if (ReparsePointInspector.Inspect(displayDest).Exists)
-        {
-            return FileOperationResult.Failure(
-                kind,
-                FileOperationErrorCode.NameAlreadyExists,
-                sourcePath: displaySource,
-                targetPath: displayDest,
-                failedPhase: FileOperationPhase.Copying);
-        }
-
-        var stagingWin32 = Win32PathHelper.ToExtendedPath(stagingPath);
-        var destWin32 = Win32PathHelper.ToExtendedPath(displayDest);
-        if (!Kernel32.MoveFileExW(stagingWin32, destWin32, dwFlags: 0))
-        {
-            var publishErr = Marshal.GetLastPInvokeError();
-            return Win32ErrorMapper.MapFailure(kind, publishErr, displaySource, displayDest, FileOperationPhase.Copying);
-        }
-
-        return null;
     }
 
     private static CopySnapshot? BuildSnapshot(
@@ -412,17 +369,6 @@ internal static class CopyEngine
             .ToList();
 
         return new CopySnapshot(isDirectory, displaySource, displayDest, dirsBottomUp, copiedFiles!);
-    }
-
-    private static bool TryResolveDestinationId(FileObjectId? capturedId, string path, out FileObjectId id)
-    {
-        if (capturedId is { } existing)
-        {
-            id = existing;
-            return true;
-        }
-
-        return FileIdentity.TryGet(path, out id);
     }
 
     private static FileOperationResult CreateCancelFailure(FileOperationKind kind, string displaySource, string displayDest) =>

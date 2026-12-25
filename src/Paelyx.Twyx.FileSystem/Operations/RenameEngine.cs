@@ -32,6 +32,11 @@ internal static class RenameEngine
                 sourcePath: displaySource);
         }
 
+        using var parents = new DirectoryGuard();
+        var parentError = parents.HoldChain(parentDir);
+        if (parentError != FileOperationErrorCode.None)
+            return FileOperationResult.Failure(FileOperationKind.Rename, parentError, sourcePath: displaySource);
+
         var inspection = ReparsePointInspector.Inspect(displaySource);
         if (!inspection.Exists)
         {
@@ -52,6 +57,13 @@ internal static class RenameEngine
                 sourcePath: displaySource);
         }
 
+        FileOperationResult Mismatch() => FileOperationResult.Failure(
+            FileOperationKind.Rename, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource,
+            refreshPlan: new OperationRefreshPlan([parentDir]));
+
+        if (inspection.IsDirectory != isDirectory)
+            return Mismatch();
+
         var oldName = PathComparison.GetEntryName(displaySource);
         var targetPath = Path.Combine(parentDir, newName);
 
@@ -64,8 +76,14 @@ internal static class RenameEngine
         }
 
         var isCaseOnly = string.Equals(oldName, newName, StringComparison.OrdinalIgnoreCase);
-        var srcWin32 = Win32PathHelper.ToExtendedPath(displaySource);
-        var dstWin32 = Win32PathHelper.ToExtendedPath(targetPath);
+        using var source = FileIdentity.OpenForRename(displaySource);
+        if (source.IsInvalid)
+            return Win32ErrorMapper.MapFailure(FileOperationKind.Rename, Marshal.GetLastPInvokeError(), displaySource, targetPath);
+
+        if (!FileIdentity.TryGetFromHandle(source, out var id) ||
+            ((id.Attributes & Win32Constants.FileAttributeDirectory) != 0) != isDirectory ||
+            !DirectoryGuard.IsSupported(displaySource, id))
+            return Mismatch();
 
         var targetInspection = ReparsePointInspector.Inspect(targetPath);
         if (targetInspection.Exists && (!isCaseOnly || !FileIdentity.AreSameObject(displaySource, targetPath)))
@@ -77,10 +95,9 @@ internal static class RenameEngine
                 targetPath: targetPath);
         }
 
-        if (Kernel32.MoveFileExW(srcWin32, dstWin32, dwFlags: 0))
+        var err = Kernel32.RenameWithoutReplace(source, targetPath);
+        if (err == 0)
             return CreateSuccessResult(parentDir, displaySource, targetPath, newName);
-
-        var err = Marshal.GetLastPInvokeError();
 
         if (isCaseOnly && err is Win32Constants.ErrorAlreadyExists or Win32Constants.ErrorFileExists)
         {
@@ -88,10 +105,8 @@ internal static class RenameEngine
                 parentDir,
                 displaySource,
                 targetPath,
-                srcWin32,
-                dstWin32,
                 newName,
-                static (src, dst) => Kernel32.MoveFileExW(src, dst, dwFlags: 0) ? 0 : Marshal.GetLastPInvokeError());
+                destination => Kernel32.RenameWithoutReplace(source, destination));
             if (twoStep is not null)
                 return twoStep;
         }
@@ -103,17 +118,13 @@ internal static class RenameEngine
         string parentDir,
         string displaySource,
         string targetPath,
-        string srcWin32,
-        string dstWin32,
         string newName,
-        Func<string, string, int> moveWin32)
+        Func<string, int> rename)
     {
         for (var attempt = 0; attempt < 8; attempt++)
         {
             var tempPath = Path.Combine(parentDir, Win32PathHelper.GenerateTempName());
-            var tempWin32 = Win32PathHelper.ToExtendedPath(tempPath);
-
-            var step1Err = moveWin32(srcWin32, tempWin32);
+            var step1Err = rename(tempPath);
             if (step1Err != 0)
             {
                 if (step1Err is Win32Constants.ErrorAlreadyExists or Win32Constants.ErrorFileExists)
@@ -121,12 +132,12 @@ internal static class RenameEngine
                 return Win32ErrorMapper.MapFailure(FileOperationKind.Rename, step1Err, displaySource, targetPath);
             }
 
-            var step2Err = moveWin32(tempWin32, dstWin32);
+            var step2Err = rename(targetPath);
             if (step2Err == 0)
                 return CreateSuccessResult(parentDir, displaySource, targetPath, newName);
 
             // Roll back temp name to original name and verify rollback succeeded.
-            var rollbackErr = moveWin32(tempWin32, srcWin32);
+            var rollbackErr = rename(displaySource);
             if (rollbackErr != 0)
             {
                 return FileOperationResult.Failure(

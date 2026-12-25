@@ -123,6 +123,8 @@ internal static class OperationMessageFormatter
             FileOperationErrorCode.DestinationInsideSource => "Cannot place a folder inside itself.",
             FileOperationErrorCode.SameObject => "Source and destination refer to the same item.",
             FileOperationErrorCode.UnsupportedReparsePoint => "Symbolic links, junctions, and unsupported reparse points are not supported.",
+            FileOperationErrorCode.UnsupportedDirectoryStreams when result.Kind == FileOperationKind.Copy =>
+                "Folders with alternate data streams cannot be copied.",
             FileOperationErrorCode.UnsupportedDirectoryStreams => "Folders with alternate data streams cannot be moved across volumes.",
             FileOperationErrorCode.RecycleBinUnavailable => "Recycle Bin unavailable. The original item was left in place.",
             FileOperationErrorCode.VerificationMismatch => "The item changed or could not be verified. No items were deleted.",

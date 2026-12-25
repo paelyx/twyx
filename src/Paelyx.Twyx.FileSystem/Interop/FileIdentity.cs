@@ -4,6 +4,14 @@ namespace Paelyx.Twyx.FileSystem.Interop;
 
 internal static class FileIdentity
 {
+    public static SafeFileHandle OpenForRename(string path, bool allowWrite = true) =>
+        Kernel32.CreateFileW(
+            Win32PathHelper.ToExtendedPath(path),
+            Win32Constants.DeleteAccess | Win32Constants.FileReadAttributes,
+            allowWrite ? Win32Constants.FileShareRead | Win32Constants.FileShareWrite : Win32Constants.FileShareRead,
+            0, Win32Constants.OpenExisting,
+            Win32Constants.FileFlagBackupSemantics | Win32Constants.FileFlagOpenReparsePoint, 0);
+
     public static SafeFileHandle OpenForInspection(string path) =>
         Kernel32.CreateFileW(
             Win32PathHelper.ToExtendedPath(path),

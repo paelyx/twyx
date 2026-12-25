@@ -15,6 +15,7 @@ public sealed class FileOperationRunner : IDisposable
     private bool _disposed;
     private bool _isRunning;
     private bool _isCancelling;
+    private bool _progressQueued;
     private FileOperationKind? _activeKind;
     private FileOperationProgress? _latestProgress;
     private FileOperationProgress? _lastPostedProgress;
@@ -210,20 +211,31 @@ public sealed class FileOperationRunner : IDisposable
 
     private void FlushProgress(long generation)
     {
-        FileOperationProgress? toPost;
         lock (_sync)
         {
-            if (!IsActiveGenerationLocked(generation, requireCts: true))
+            if (!IsActiveGenerationLocked(generation, requireCts: true) || _isCancelling || _progressQueued)
                 return;
 
-            if (_latestProgress is null || Equals(_latestProgress, _lastPostedProgress))
+            // Indeterminate progress drives the spinner even when the adapter is blocked.
+            if (_latestProgress is null || (!_latestProgress.IsIndeterminate && Equals(_latestProgress, _lastPostedProgress)))
                 return;
 
-            toPost = _latestProgress;
-            _lastPostedProgress = toPost;
+            _progressQueued = true;
         }
 
-        PostIfCurrent(generation, () => _onProgress(toPost));
+        PostIfCurrent(generation, () =>
+        {
+            FileOperationProgress? progress;
+            lock (_sync)
+            {
+                _progressQueued = false;
+                if (_isCancelling)
+                    return;
+                _lastPostedProgress = progress = _latestProgress;
+            }
+
+            _onProgress(progress);
+        });
     }
 
     private void PostIfCurrent(long generation, Action callback)
@@ -254,6 +266,7 @@ public sealed class FileOperationRunner : IDisposable
         _isRunning = false;
         _isCancelling = false;
         _activeKind = null;
+        _progressQueued = false;
         _latestProgress = null;
         _lastPostedProgress = null;
     }

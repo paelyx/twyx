@@ -175,5 +175,68 @@ public class CopyOperationTests : IDisposable
         File.ReadAllText(dst).Should().Be("existing precious content");
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("nested")]
+    public void Copy_RejectsDirectoryStreamsBeforeStaging(string relative)
+    {
+        var src = Path.Combine(_temp.RootPath, "src");
+        var dir = Directory.CreateDirectory(Path.Combine(src, relative)).FullName;
+        File.WriteAllText(dir + ":data", "metadata");
+        var dest = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "dest")).FullName;
+
+        var result = _ops.Copy(src, Path.Combine(dest, "copy"), _ => { }, CancellationToken.None);
+
+        result.ErrorCode.Should().Be(FileOperationErrorCode.UnsupportedDirectoryStreams);
+        result.SourcePath.Should().Be(dir);
+        File.ReadAllText(dir + ":data").Should().Be("metadata");
+        Directory.EnumerateFileSystemEntries(dest).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Copy_CleanupDoesNotReachOwnedFileThroughReplacedParent()
+    {
+        var src = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "src")).FullName;
+        var sub = Directory.CreateDirectory(Path.Combine(src, "sub")).FullName;
+        var outside = Path.Combine(_temp.RootPath, "moved");
+        File.WriteAllText(Path.Combine(sub, "first"), "original");
+        File.WriteAllText(Path.Combine(sub, "second"), "cancel here");
+        using var cts = new CancellationTokenSource();
+
+        var copy = CopyEngine.ExecuteCopy(FileOperationKind.Copy, src, Path.Combine(_temp.RootPath, "copy"),
+            progress =>
+            {
+                if (progress.Phase == FileOperationPhase.Copying && progress.CurrentItemName == "second")
+                    cts.Cancel();
+            }, cts.Token, beforeCleanupHookForTest: staging =>
+            {
+                var stagedSub = Path.Combine(staging, "sub");
+                Directory.Move(stagedSub, outside);
+                _temp.CreateJunction(stagedSub, outside);
+            });
+
+        copy.Result.Cancelled.Should().BeTrue();
+        copy.Result.CleanupFailedPath.Should().NotBeNull();
+        File.ReadAllText(Path.Combine(outside, "first")).Should().Be("original");
+    }
+
+    [Fact]
+    public void Copy_PublicationNeverOverwritesDestinationCreatedDuringTransfer()
+    {
+        var src = Path.Combine(_temp.RootPath, "src");
+        var dst = Path.Combine(_temp.RootPath, "dst");
+        File.WriteAllText(src, "original");
+
+        var result = _ops.Copy(src, dst, progress =>
+        {
+            if (progress.Phase == FileOperationPhase.Copying && !File.Exists(dst))
+                File.WriteAllText(dst, "foreign");
+        }, CancellationToken.None);
+
+        result.ErrorCode.Should().Be(FileOperationErrorCode.NameAlreadyExists);
+        File.ReadAllText(dst).Should().Be("foreign");
+        Directory.EnumerateFileSystemEntries(_temp.RootPath, "~twyx-*.tmp").Should().BeEmpty();
+    }
+
     public void Dispose() => _temp.Dispose();
 }

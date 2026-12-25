@@ -156,8 +156,11 @@ internal static class BranchReconciler
         if (separator >= 0)
             return ApplyRenameToChildren(child, rename, sameParent);
 
+        if (PathComparison.Normalize(child.Path) != PathComparison.Normalize(rename.OldPath))
+            return false;
+
         if (sameParent)
-            return child.RewritePaths(child.Path, rename.NewPath);
+            return child.RewritePaths(rename.OldPath, rename.NewPath);
 
         child.CancelAndDetach();
         parent.RemoveChild(child);

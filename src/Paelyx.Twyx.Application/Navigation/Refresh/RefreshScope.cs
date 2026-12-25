@@ -4,7 +4,7 @@ namespace Paelyx.Twyx.Application.Navigation.Refresh;
 
 internal sealed class RefreshScope
 {
-    private readonly HashSet<string> _deleted = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _deleted = new(StringComparer.Ordinal);
     private readonly HashSet<string> _affected = new(StringComparer.OrdinalIgnoreCase);
 
     public RefreshScope(OperationRefreshPlan plan)
@@ -19,7 +19,7 @@ internal sealed class RefreshScope
         }
 
         // Index only the highest removed directories and their surviving parents.
-        var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var roots = new HashSet<string>(StringComparer.Ordinal);
         foreach (var deleted in _deleted)
         {
             var parent = PathComparison.GetParentPath(deleted);

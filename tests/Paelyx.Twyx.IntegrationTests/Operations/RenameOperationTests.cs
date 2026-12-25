@@ -1,7 +1,6 @@
 using FluentAssertions;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.FileSystem;
-using Paelyx.Twyx.FileSystem.Interop;
 using Paelyx.Twyx.FileSystem.Operations;
 using Paelyx.Twyx.IntegrationTests.Infrastructure;
 using Xunit;
@@ -65,10 +64,8 @@ public class RenameOperationTests : IDisposable
             _temp.RootPath,
             src,
             dst,
-            Win32PathHelper.ToExtendedPath(src),
-            Win32PathHelper.ToExtendedPath(dst),
             "File.txt",
-            (_, _) =>
+            _ =>
             {
                 calls++;
                 return calls == 1 ? 0 : 183; // Step 1 moves to temp; step 2 & rollback both fail.
@@ -87,6 +84,23 @@ public class RenameOperationTests : IDisposable
         Directory.EnumerateFileSystemEntries(parent)
             .Select(Path.GetFileName)
             .Single(name => string.Equals(name, expected, StringComparison.OrdinalIgnoreCase))!;
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Rename_RejectsStaleEntryTypeAndRefreshesParent(bool wasDirectory)
+    {
+        var source = Path.Combine(_temp.RootPath, "old");
+        var file = wasDirectory ? source : Path.Combine(Directory.CreateDirectory(source).FullName, "child");
+        File.WriteAllText(file, "keep");
+
+        var result = _ops.Rename(source, "new", wasDirectory, CancellationToken.None);
+
+        result.ErrorCode.Should().Be(FileOperationErrorCode.VerificationMismatch);
+        result.RefreshPlan!.AffectedDirectories.Should().Equal(_temp.RootPath);
+        File.ReadAllText(file).Should().Be("keep");
+        Path.Exists(Path.Combine(_temp.RootPath, "new")).Should().BeFalse();
+    }
 
     public void Dispose() => _temp.Dispose();
 }

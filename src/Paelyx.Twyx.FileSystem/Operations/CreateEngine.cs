@@ -23,14 +23,9 @@ internal static class CreateEngine
                 targetPath: displayParent);
         }
 
-        var parentInspection = ReparsePointInspector.Inspect(displayParent);
-        if (!parentInspection.Exists || !parentInspection.IsDirectory)
-        {
-            return FileOperationResult.Failure(
-                FileOperationKind.CreateFile,
-                FileOperationErrorCode.ParentNotFound,
-                targetPath: displayParent);
-        }
+        using var parents = new DirectoryGuard();
+        if (CheckParent(parents, displayParent, FileOperationKind.CreateFile) is { } failure)
+            return failure;
 
         var targetPath = Path.Combine(displayParent, fileName);
         if (ReparsePointInspector.Inspect(targetPath).Exists)
@@ -101,17 +96,9 @@ internal static class CreateEngine
                 targetPath: displayParent);
         }
 
-        var parentInspection = ReparsePointInspector.Inspect(displayParent);
-        if (!parentInspection.Exists || !parentInspection.IsDirectory)
-        {
-            return FileOperationResult.Failure(
-                FileOperationKind.CreateDirectory,
-                parentInspection.Win32Error == Win32Constants.ErrorAccessDenied
-                    ? FileOperationErrorCode.AccessDenied
-                    : FileOperationErrorCode.ParentNotFound,
-                targetPath: displayParent,
-                win32Error: parentInspection.Win32Error == 0 ? null : parentInspection.Win32Error);
-        }
+        using var parents = new DirectoryGuard();
+        if (CheckParent(parents, displayParent, FileOperationKind.CreateDirectory) is { } failure)
+            return failure;
 
         var targetPath = Path.Combine(displayParent, folderName);
         if (ReparsePointInspector.Inspect(targetPath).Exists)
@@ -128,6 +115,26 @@ internal static class CreateEngine
 
         var err = Marshal.GetLastPInvokeError();
         return Win32ErrorMapper.MapFailure(FileOperationKind.CreateDirectory, err, null, targetPath);
+    }
+
+    private static FileOperationResult? CheckParent(DirectoryGuard parents, string parent, FileOperationKind kind)
+    {
+        var error = parents.HoldChain(parent);
+        if (error == FileOperationErrorCode.None)
+            return null;
+
+        if (error == FileOperationErrorCode.VerificationMismatch)
+        {
+            error = parents.OpenError switch
+            {
+                Win32Constants.ErrorAccessDenied or Win32Constants.ErrorSharingViolation => FileOperationErrorCode.AccessDenied,
+                Win32Constants.ErrorFileNotFound or Win32Constants.ErrorPathNotFound or 0 => FileOperationErrorCode.ParentNotFound,
+                _ => FileOperationErrorCode.IoError
+            };
+        }
+
+        return FileOperationResult.Failure(kind, error, targetPath: parent,
+            win32Error: parents.OpenError == 0 ? null : parents.OpenError);
     }
 
     private static FileOperationResult CreateSuccessResult(

@@ -40,7 +40,7 @@ internal sealed class DestinationDialog : TwyxDialog
         Func<string, PathProbeKind> probe,
         Action<Action> post,
         int width = 72)
-        : base(title, width, 12)
+        : base(title, width, 14)
     {
         _sourcePath = sourcePath;
         _baseDirectory = baseDirectory;
@@ -177,6 +177,7 @@ internal sealed class DestinationDialog : TwyxDialog
             return;
         }
 
+        FullPathPreview = null;
         _previewLabel.Text = "Checking…";
         _errorLabel.Text = "";
         _pendingProbe = new CancellationTokenSource();
@@ -224,8 +225,9 @@ internal sealed class DestinationDialog : TwyxDialog
         _validatedInputText = inputText;
         _validatedResolution = resolution;
 
-        _previewLabel.Text = resolution.ResolvedPath is not null
-            ? "Target: " + TerminalText.Clip(resolution.ResolvedPath, Math.Max(10, _innerWidth - 8), keepEnd: true)
+        FullPathPreview = resolution.ResolvedPath;
+        _previewLabel.Text = FullPathPreview is not null
+            ? FormatPathPreview(FullPathPreview, _innerWidth, "Target: ")
             : "";
 
         _errorLabel.Text = resolution.IsValid

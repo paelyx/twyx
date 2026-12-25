@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Drawing;
+using Paelyx.Twyx.Terminal.Rendering;
 using Terminal.Gui.App;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
@@ -65,6 +66,17 @@ internal abstract class TwyxDialog : Dialog
         Add(listView);
     }
 
+    protected string? FullPathPreview { get; set; }
+
+    protected static string FormatPathPreview(string path, int width, string prefix = "")
+    {
+        if (TerminalText.MeasureColumns(path) + prefix.Length <= width)
+            return prefix + path;
+
+        const string hint = " [F3 Full path]";
+        return prefix + TerminalText.Clip(path, width - prefix.Length - hint.Length, keepEnd: true) + hint;
+    }
+
     protected virtual void OnCancelRequested()
     {
         App?.RequestStop();
@@ -72,6 +84,13 @@ internal abstract class TwyxDialog : Dialog
 
     protected override bool OnKeyDownNotHandled(Key key)
     {
+        if (key.KeyCode == KeyCode.F3 && FullPathPreview is { } path && App is { } app)
+        {
+            MessageDialog.Show(app, "Full path", path);
+            SetNeedsDraw();
+            return true;
+        }
+
         if (key.KeyCode == KeyCode.Esc && !key.IsCtrl && !key.IsAlt && !key.IsShift)
         {
             OnCancelRequested();

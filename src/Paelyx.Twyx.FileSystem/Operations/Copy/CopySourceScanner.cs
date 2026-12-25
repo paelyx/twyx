@@ -48,17 +48,14 @@ internal static class CopySourceScanner
                 if (current.VerifyAndHold(guard, kind, FileOperationPhase.Scanning) is { } changed)
                     return CopyScanResult.Failed(changed);
 
-                if (kind == FileOperationKind.Move)
-                {
-                    var streams = StreamInspector.EnumerateAlternateDataStreams(current.FullPath);
-                    if (streams.Status == StreamEnumerationStatus.Error)
-                        return CopyScanResult.Failed(Win32ErrorMapper.MapFailure(
-                            kind, streams.Win32Error, current.FullPath, null, FileOperationPhase.Scanning));
-                    if (streams.Status == StreamEnumerationStatus.Ok && streams.AlternateStreams.Count > 0)
-                        return CopyScanResult.Failed(FileOperationResult.Failure(
-                            kind, FileOperationErrorCode.UnsupportedDirectoryStreams, sourcePath: current.FullPath,
-                            failedPhase: FileOperationPhase.Scanning));
-                }
+                var streams = StreamInspector.EnumerateAlternateDataStreams(current.FullPath);
+                if (streams.Status == StreamEnumerationStatus.Error)
+                    return CopyScanResult.Failed(Win32ErrorMapper.MapFailure(
+                        kind, streams.Win32Error, current.FullPath, null, FileOperationPhase.Scanning));
+                if (streams.Status == StreamEnumerationStatus.Ok && streams.AlternateStreams.Count > 0)
+                    return CopyScanResult.Failed(FileOperationResult.Failure(
+                        kind, FileOperationErrorCode.UnsupportedDirectoryStreams, sourcePath: current.FullPath,
+                        failedPhase: FileOperationPhase.Scanning));
 
                 if (ScanChildren(current) is { } failure)
                     return CopyScanResult.Failed(failure);

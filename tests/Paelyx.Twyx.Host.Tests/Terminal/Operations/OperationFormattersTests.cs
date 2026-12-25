@@ -48,6 +48,16 @@ public class OperationFormattersTests
     }
 
     [Fact]
+    public void FormatErrorDialog_ExplainsUnsupportedDirectoryStreamsForCopy()
+    {
+        var result = FileOperationResult.Failure(FileOperationKind.Copy, FileOperationErrorCode.UnsupportedDirectoryStreams);
+
+        var (_, message) = OperationMessageFormatter.FormatErrorDialog(result);
+
+        message.Should().Contain("alternate data streams cannot be copied");
+    }
+
+    [Fact]
     public void Wrap_PreservesGraphemesEmptyLinesAndColumnBoundaries()
     {
         TerminalText.Wrap("abcd\r\n\n界e\u0301аб", 3).Should().Equal("abc", "d", "", "界e\u0301", "аб");

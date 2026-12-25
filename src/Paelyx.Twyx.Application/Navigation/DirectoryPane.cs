@@ -12,6 +12,7 @@ public sealed class DirectoryPane
     private readonly PaneViewport _viewport = new();
     private Action<DirectoryReadRequest>? _enqueueFollowUp;
     private DirectoryReadRequest? _pendingRead;
+    private string? _pendingChild;
     private DirectoryReadRequest? _pendingFallbackRead;
     private DirectoryTree? _tree;
 
@@ -59,21 +60,20 @@ public sealed class DirectoryPane
     internal void SetFollowUpEnqueuer(Action<DirectoryReadRequest> enqueueFollowUp) =>
         _enqueueFollowUp = enqueueFollowUp;
 
-    internal bool Complete(DirectoryReadRequest request, DirectoryListing listing) =>
-        Complete(request, listing, child: null);
-
-    private bool Complete(DirectoryReadRequest request, DirectoryListing listing, string? child)
+    internal bool Complete(DirectoryReadRequest request, DirectoryListing listing)
     {
         if (_pendingRead != request)
             return false;
 
+        var child = _pendingChild;
+        _pendingChild = null;
         _pendingRead = null;
 
         if (listing.Error is not null && _tree is not null)
         {
             OpenError = listing.Error;
             // Redirect pending reads before accepting any queued results from the old paths.
-            FlushDeferredRefreshes();
+            FlushDeferredRefreshes(restoredTree: true);
             foreach (var complete in _deferredCompletions.ToArray())
                 complete();
             _deferredCompletions.Clear();
@@ -88,7 +88,7 @@ public sealed class DirectoryPane
             SelectChild(child, _viewport.Rows);
 
         ContentVersion++;
-        FlushDeferredRefreshes();
+        FlushDeferredRefreshes(restoredTree: false);
         return true;
     }
 
@@ -130,6 +130,15 @@ public sealed class DirectoryPane
         if (_pendingRead is not null)
         {
             _deferredRefreshes.Add(scope);
+            if (scope.Plan.RenamedPath is { } rename &&
+                PathComparison.TryRewritePrefix(_pendingRead.Path, rename.OldPath, rename.NewPath, out var redirected))
+            {
+                _pendingRead.Cancel();
+                _pendingRead = new DirectoryReadRequest(redirected, Complete);
+                ContentVersion++;
+                return [_pendingRead];
+            }
+
             return [];
         }
 
@@ -141,6 +150,16 @@ public sealed class DirectoryPane
             var ancestor = PathComparison.GetParentPath(deletedAncestor);
             if (!string.IsNullOrEmpty(ancestor))
                 return [StartFallbackAncestorRead(_tree, ancestor, enqueueFollowUp)];
+        }
+
+        if (_pendingFallbackRead is { } fallback)
+        {
+            if (scope.Plan.RenamedPath is { } moved &&
+                PathComparison.TryRewritePrefix(fallback.Path, moved.OldPath, moved.NewPath, out var target))
+                return [StartFallbackAncestorRead(_tree, target, enqueueFollowUp)];
+
+            if (scope.Affects(fallback.Path))
+                return [StartFallbackAncestorRead(_tree, fallback.Path, enqueueFollowUp)];
         }
 
         return PrepareRefreshRequests(_tree, scope.Plan, scope);
@@ -256,7 +275,7 @@ public sealed class DirectoryPane
         return request;
     }
 
-    private void FlushDeferredRefreshes()
+    private void FlushDeferredRefreshes(bool restoredTree)
     {
         if (_deferredRefreshes.Count == 0 || _enqueueFollowUp is null || _tree is null)
         {
@@ -269,7 +288,8 @@ public sealed class DirectoryPane
 
         foreach (var scope in pending)
         {
-            if (scope.Plan.RenamedPath is { } rename)
+            // A successful transition already read the redirected path.
+            if (restoredTree && scope.Plan.RenamedPath is { } rename)
                 ApplyPathRewrite(rename);
 
             foreach (var request in PrepareSilentRefresh(scope, _enqueueFollowUp))
@@ -402,8 +422,8 @@ public sealed class DirectoryPane
         if (string.IsNullOrEmpty(parent))
             return null;
 
-        var child = PathComparison.GetEntryName(current);
-        _pendingRead = new DirectoryReadRequest(parent, (request, listing) => Complete(request, listing, child));
+        _pendingChild = PathComparison.GetEntryName(current);
+        _pendingRead = new DirectoryReadRequest(parent, Complete);
         return _pendingRead;
     }
 

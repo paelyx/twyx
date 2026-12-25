@@ -1,6 +1,5 @@
 using Paelyx.Twyx.Application.Operations.Validation;
 using Paelyx.Twyx.Terminal.Operations;
-using Paelyx.Twyx.Terminal.Rendering;
 using Terminal.Gui.Drawing;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.ViewBase;
@@ -22,16 +21,17 @@ internal abstract class NamePromptDialog : TwyxDialog
         TextField input,
         string? initialError,
         int width)
-        : base(title, width, 10)
+        : base(title, width, 12)
     {
         _input = input;
+        FullPathPreview = parentPath;
 
         var pathLabel = new Label
         {
             X = 1,
             Y = 1,
             Width = Dim.Fill(1),
-            Text = TerminalText.Clip(parentPath, Math.Max(10, width - 6), keepEnd: true)
+            Text = FormatPathPreview(parentPath, width - 6)
         };
 
         _errorLabel = new Label

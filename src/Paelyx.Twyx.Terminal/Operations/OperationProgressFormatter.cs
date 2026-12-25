@@ -29,6 +29,8 @@ internal static class OperationProgressFormatter
             FileOperationPhase.Scanning => FormatScanning(progress, spinner, cancelHint, maxColumns),
             FileOperationPhase.Moving or FileOperationPhase.Recycling when progress.IsIndeterminate =>
                 AppendCancel($"{(progress.Phase == FileOperationPhase.Recycling ? "Recycling…" : "Moving…")} {spinner}", cancelHint, maxColumns),
+            FileOperationPhase.Verifying when progress.IsIndeterminate =>
+                AppendCancel($"Verifying… {spinner}", cancelHint, maxColumns),
             FileOperationPhase.Verifying => FormatVerifying(progress, cancelHint, maxColumns),
             FileOperationPhase.RemovingOriginals => FormatRemovingOriginals(progress, cancelHint, maxColumns),
             FileOperationPhase.Deleting => FormatDeleting(progress, cancelHint, maxColumns),

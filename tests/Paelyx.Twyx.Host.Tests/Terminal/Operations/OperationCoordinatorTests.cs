@@ -418,6 +418,126 @@ public class OperationCoordinatorTests
         ops.CreateDirCalls.Select(call => call.Name).Should().Equal(exit ? ["exists"] : new[] { "exists", "unique" });
     }
 
+    [Theory]
+    [InlineData(@"D:\", true)]
+    [InlineData(@"E:\", true)]
+    [InlineData(@"D:\", false)]
+    public void FullPath_F3ShowsUnclippedPathAndPreservesInput(string drive, bool transfer)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(80, 24);
+        using var posted = new BlockingCollection<Action>();
+        var folder = drive + new string('a', 90);
+        var input = transfer ? @"..\result.txt" : "новая";
+        var expected = transfer ? Path.Combine(folder, "result.txt") : folder;
+        string? preview = null;
+        app.Iteration += (_, _) =>
+        {
+            if (app.TopRunnableView is not MessageDialog details)
+                return;
+            preview = details.SubViews.OfType<Label>().Single().Text.Replace("\n", "");
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        };
+
+        app.Invoke(() =>
+        {
+            var field = transfer ? ((DestinationDialog)app.TopRunnableView!).InputField
+                : ((NewFolderDialog)app.TopRunnableView!).InputField;
+            field.Text = input;
+            if (transfer)
+            {
+                posted.TryTake(out var resolve, TimeSpan.FromSeconds(5)).Should().BeTrue();
+                resolve!();
+                ((DestinationDialog)app.TopRunnableView!).PreviewText.Should().Contain("F3");
+            }
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.F3));
+            field.Text.Should().Be(input);
+            field.HasFocus.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        if (transfer)
+            DestinationDialog.Show(app, "Move", "Move", @"C:\a.txt", Path.Combine(folder, "sub"),
+                path => path == folder ? PathProbeKind.Directory : PathProbeKind.Missing, posted.Add).Should().BeNull();
+        else
+            NewFolderDialog.Show(app, folder).Should().BeNull();
+
+        preview.Should().Be(expected);
+    }
+
+    [Fact]
+    public void MessageDialog_PagesRemainingPathsAndReachesLastItemFromKeyboard()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(80, 24);
+        var paths = Enumerable.Range(1, 65).Select(i => $@"D:\папка\{i}").ToArray();
+        var pages = new List<string>();
+        app.Iteration += (_, _) =>
+        {
+            if (app.TopRunnableView is not MessageDialog dialog || pages.Contains(dialog.Title))
+                return;
+            pages.Add(dialog.Title);
+            if (pages.Count == 1)
+            {
+                dialog.SubViews.OfType<ListView>().Single().Source!.Count.Should().Be(65);
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            }
+            else
+            {
+                dialog.SubViews.OfType<Label>().Single().Text.Should().Be(paths[^1]);
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+            }
+        };
+
+        MessageDialog.Show(app, "Failed", "Summary", paths);
+        pages.Should().Equal("Failed (1/2)", "Failed (2/2)");
+    }
+
+    [Fact]
+    public async Task RepeatedCommand_RestoresAndAnimatesProgressWhileCopyIsBlocked()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        using var started = new ManualResetEventSlim();
+        using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("big.bin", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default) { App = app };
+        await session.StartAsync(action => action(), window.NavigationChanged);
+        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default,
+            new BlockingCopyOperations(started), null, app.Invoke);
+        app.Invoke(() =>
+        {
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Backspace));
+            app.Keyboard.RaiseKeyDownEvent(new Key((KeyCode)'2'));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+
+        coordinator.HandleCommand(FileCommand.Copy);
+        started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        await WaitForFooter(text => text.StartsWith("Scanning"));
+        coordinator.HandleCommand(FileCommand.Copy);
+        window.FooterText.Should().Be("Operation in progress");
+        await WaitForFooter(text => text.StartsWith("Scanning"));
+        var firstFrame = window.FooterText;
+        await WaitForFooter(text => text.StartsWith("Scanning") && text != firstFrame);
+        coordinator.HandleCommand(FileCommand.CancelOperation);
+
+        async Task WaitForFooter(Func<string, bool> matches)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                app.TimedEvents?.RunTimers();
+                if (window.FooterText is { } text && matches(text))
+                    return;
+                await Task.Delay(10);
+            }
+            throw new TimeoutException(window.FooterText);
+        }
+    }
+
     private sealed class BlockingCopyOperations(ManualResetEventSlim started) : IFileOperations
     {
         public bool WasCancelled { get; private set; }

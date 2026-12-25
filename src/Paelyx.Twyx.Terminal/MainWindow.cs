@@ -24,7 +24,7 @@ internal sealed class MainWindow : Runnable
     private bool _panesDirty;
     private bool _footerDirty;
     private bool _hintsDirty;
-    private string? _footerText;
+    internal string? FooterText { get; private set; }
 
     public MainWindow(
         NavigationSession navigation,
@@ -64,10 +64,10 @@ internal sealed class MainWindow : Runnable
     public void SetFooterText(string? text)
     {
         var normalized = string.IsNullOrEmpty(text) ? null : text;
-        if (string.Equals(_footerText, normalized, StringComparison.Ordinal))
+        if (string.Equals(FooterText, normalized, StringComparison.Ordinal))
             return;
 
-        _footerText = normalized;
+        FooterText = normalized;
         _footerDirty = true;
         if (!NeedsDraw)
         {
@@ -149,7 +149,7 @@ internal sealed class MainWindow : Runnable
         SetAttribute(_theme.Frame);
         FillRect(new Rectangle(0, y, layout.ViewportWidth, 1), default(Rune));
 
-        if (string.IsNullOrEmpty(_footerText) || layout.ViewportWidth < 7)
+        if (string.IsNullOrEmpty(FooterText) || layout.ViewportWidth < 7)
         {
             var leftLine = new string('─', layout.Left.Width);
             var rightLine = new string('─', layout.Right.Width);
@@ -159,7 +159,7 @@ internal sealed class MainWindow : Runnable
 
         var innerWidth = layout.ViewportWidth - 2;
         var maxTextWidth = innerWidth - 4;
-        var text = TerminalText.Clip(_footerText, maxTextWidth);
+        var text = TerminalText.Clip(FooterText, maxTextWidth);
         var textCols = TerminalText.MeasureColumns(text);
         var trailing = Math.Max(1, innerWidth - 3 - textCols);
 

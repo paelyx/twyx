@@ -22,7 +22,7 @@ internal static class MoveEngine
         var displayDest = Win32PathHelper.ToDisplayPath(destinationPath);
 
         using var parents = new DirectoryGuard();
-        var precheck = TransferPreconditions.Validate(FileOperationKind.Move, displaySource, displayDest, parents, out var sourceInspection, out _);
+        var precheck = TransferPreconditions.Validate(FileOperationKind.Move, displaySource, displayDest, parents, out var sourceInspection, out var sourceId);
         if (precheck is not null)
             return precheck;
 
@@ -31,9 +31,6 @@ internal static class MoveEngine
         var sourceParent = PathComparison.GetParentPath(displaySource)!;
         var destParent = PathComparison.GetParentPath(displayDest)!;
 
-        // Check cancellation immediately before entering the indivisible MoveFileExW call.
-        token.ThrowIfCancellationRequested();
-
         reportProgress(new FileOperationProgress(
             FileOperationKind.Move,
             FileOperationPhase.Moving,
@@ -41,11 +38,22 @@ internal static class MoveEngine
             IsIndeterminate: true,
             CanCancel: false));
 
-        var srcWin32 = Win32PathHelper.ToExtendedPath(displaySource);
-        var dstWin32 = Win32PathHelper.ToExtendedPath(displayDest);
+        int moveErr;
+        using (var source = FileIdentity.OpenForRename(displaySource))
+        {
+            if (source.IsInvalid)
+                return Win32ErrorMapper.MapFailure(FileOperationKind.Move, Marshal.GetLastPInvokeError(), displaySource, displayDest, FileOperationPhase.Moving);
 
-        // Attempt atomic same-volume move without overwrite or hidden copy.
-        if (Kernel32.MoveFileExW(srcWin32, dstWin32, dwFlags: 0))
+            if (!FileIdentity.TryGetFromHandle(source, out var actual) || !FileIdentity.SameId(sourceId, actual) ||
+                ((actual.Attributes & Win32Constants.FileAttributeDirectory) != 0) != sourceInspection.IsDirectory ||
+                !DirectoryGuard.IsSupported(displaySource, actual))
+                return FileOperationResult.Failure(FileOperationKind.Move, FileOperationErrorCode.VerificationMismatch,
+                    sourcePath: displaySource, targetPath: displayDest, failedPhase: FileOperationPhase.Moving);
+
+            moveErr = Kernel32.RenameWithoutReplace(source, displayDest);
+        }
+
+        if (moveErr == 0)
         {
             return FileOperationResult.Success(
                 FileOperationKind.Move,
@@ -57,12 +65,11 @@ internal static class MoveEngine
                     RenamedPath: new PathRename(displaySource, displayDest)));
         }
 
-        var moveErr = Marshal.GetLastPInvokeError();
         if (moveErr != Win32Constants.ErrorNotSameDevice)
             return Win32ErrorMapper.MapFailure(FileOperationKind.Move, moveErr, displaySource, displayDest, FileOperationPhase.Moving);
 
         // Confirmed cross-volume boundary.
-        return ExecuteCrossVolumeMove(displaySource, displayDest, sourceInspection.IsDirectory, reportProgress, token);
+        return ExecuteCrossVolumeMove(displaySource, displayDest, sourceInspection.IsDirectory, reportProgress, token, expectedSource: sourceId);
     }
 
     internal static FileOperationResult ExecuteCrossVolumeMove(
@@ -71,7 +78,8 @@ internal static class MoveEngine
         bool isDirectory,
         Action<FileOperationProgress> reportProgress,
         CancellationToken token,
-        Action<CopySnapshot>? beforeVerificationHook = null)
+        Action<CopySnapshot>? beforeVerificationHook = null,
+        FileObjectId? expectedSource = null)
     {
         token.ThrowIfCancellationRequested();
 
@@ -85,7 +93,7 @@ internal static class MoveEngine
             displayDest,
             reportProgress,
             token,
-            captureSnapshot: true, expectedDirectory: isDirectory);
+            captureSnapshot: true, expectedDirectory: isDirectory, expectedSource: expectedSource);
 
         if (!copyExec.Result.Succeeded || copyExec.Snapshot is null)
             return copyExec.Result;

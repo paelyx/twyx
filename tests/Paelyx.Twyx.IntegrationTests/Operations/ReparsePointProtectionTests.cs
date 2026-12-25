@@ -168,5 +168,82 @@ public class ReparsePointProtectionTests : IDisposable
         File.ReadAllText(Path.Combine(moved, relative, "file")).Should().Be("keep");
     }
 
+    [Theory]
+    [InlineData(false, "junction")]
+    [InlineData(true, "junction")]
+    [InlineData(false, "replacement")]
+    [InlineData(true, "replacement")]
+    [InlineData(false, "extra")]
+    public void Transfer_RejectsChangesInsideStagingBeforePublication(bool move, string change)
+    {
+        var src = Path.Combine(_temp.RootPath, "src");
+        var sub = Directory.CreateDirectory(Path.Combine(src, "sub")).FullName;
+        var other = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "other")).FullName;
+        var target = Path.Combine(_temp.RootPath, "copy");
+        File.WriteAllText(Path.Combine(src, "top"), "first");
+        File.WriteAllText(Path.Combine(sub, "test"), "second");
+        string? modified = null;
+
+        void Replace(FileOperationProgress progress)
+        {
+            if (progress.Phase != FileOperationPhase.Copying || modified is not null ||
+                progress.CurrentItemName != (change == "junction" ? "top" : "test"))
+                return;
+
+            var staging = Directory.EnumerateDirectories(_temp.RootPath, "~twyx-*.tmp").Single();
+            if (change == "junction")
+            {
+                modified = Path.Combine(staging, "sub");
+                Directory.Move(modified, Path.Combine(_temp.RootPath, "saved"));
+                _temp.CreateJunction(modified, other);
+            }
+            else
+            {
+                modified = Path.Combine(staging, change == "replacement" ? "top" : "extra");
+                if (change == "replacement")
+                    File.Move(modified, Path.Combine(_temp.RootPath, "saved"));
+                File.WriteAllText(modified, "foreign");
+            }
+        }
+
+        var result = move
+            ? MoveEngine.ExecuteCrossVolumeMove(src, target, true, Replace, CancellationToken.None)
+            : _ops.Copy(src, target, Replace, CancellationToken.None);
+
+        modified.Should().NotBeNull();
+        result.ErrorCode.Should().Be(FileOperationErrorCode.VerificationMismatch);
+        result.CleanupFailedPath.Should().NotBeNull();
+        Directory.Exists(target).Should().BeFalse();
+        Directory.EnumerateFileSystemEntries(other).Should().BeEmpty();
+        if (change != "junction")
+            File.ReadAllText(modified!).Should().Be("foreign");
+        File.ReadAllText(Path.Combine(src, "top")).Should().Be("first");
+        File.ReadAllText(Path.Combine(sub, "test")).Should().Be("second");
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("child")]
+    public void CreateAndRename_RejectJunctionInParentChain(string relative)
+    {
+        var target = Path.Combine(_temp.RootPath, "target");
+        var real = Directory.CreateDirectory(Path.Combine(target, relative)).FullName;
+        var original = Path.Combine(real, "old");
+        File.WriteAllText(original, "keep");
+        var alias = Path.Combine(_temp.RootPath, "alias");
+        _temp.CreateJunction(alias, target);
+        var parent = Path.Combine(alias, relative);
+
+        _ops.CreateEmptyFile(parent, "file", CancellationToken.None)
+            .ErrorCode.Should().Be(FileOperationErrorCode.UnsupportedReparsePoint);
+        _ops.CreateDirectory(parent, "folder", CancellationToken.None)
+            .ErrorCode.Should().Be(FileOperationErrorCode.UnsupportedReparsePoint);
+        _ops.Rename(Path.Combine(parent, "old"), "new", false, CancellationToken.None)
+            .ErrorCode.Should().Be(FileOperationErrorCode.UnsupportedReparsePoint);
+
+        Directory.EnumerateFileSystemEntries(real).Should().Equal(original);
+        File.ReadAllText(original).Should().Be("keep");
+    }
+
     public void Dispose() => _temp.Dispose();
 }

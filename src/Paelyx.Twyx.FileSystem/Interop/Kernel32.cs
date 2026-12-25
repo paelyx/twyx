@@ -87,9 +87,24 @@ internal static partial class Kernel32
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool CreateDirectoryW(string lpPathName, nint lpSecurityAttributes);
 
-    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    [LibraryImport("kernel32.dll", EntryPoint = "SetFileInformationByHandle", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    public static partial bool MoveFileExW(string lpExistingFileName, string lpNewFileName, uint dwFlags);
+    private static partial bool SetFileRenameInfo(SafeFileHandle handle, int infoClass, byte[] info, uint size);
+
+    public static int RenameWithoutReplace(SafeFileHandle handle, string destination)
+    {
+        // FILE_RENAME_INFO starts with zero flags and a pointer-aligned null RootDirectory.
+        const int fileRenameInfo = 3;
+        var lengthOffset = 2 * IntPtr.Size;
+        var nameOffset = lengthOffset + sizeof(int);
+        var name = MemoryMarshal.AsBytes(Win32PathHelper.ToExtendedPath(destination).AsSpan());
+        var buffer = new byte[nameOffset + name.Length + sizeof(char)];
+        BitConverter.TryWriteBytes(buffer.AsSpan(lengthOffset), name.Length);
+        name.CopyTo(buffer.AsSpan(nameOffset));
+        return SetFileRenameInfo(handle, fileRenameInfo, buffer, (uint)buffer.Length)
+            ? 0
+            : Marshal.GetLastPInvokeError();
+    }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -22,6 +22,7 @@ internal sealed class OperationCoordinator : IDisposable
     private readonly Dictionary<long, OperationContext> _contexts = [];
 
     private Timer? _statusClearTimer;
+    private FileOperationProgress? _latestProgress;
     private int _spinnerTick;
     private bool _exitPending;
     private bool _exitDialogOpen;
@@ -338,13 +339,22 @@ internal sealed class OperationCoordinator : IDisposable
         if (_disposed)
             return;
 
-        if (progress is null)
+        _latestProgress = progress;
+        if (progress is null || progress.Phase == FileOperationPhase.Cancelling)
+            ClearStatusTimer();
+
+        if (_statusClearTimer is null)
+            DrawProgress();
+    }
+
+    private void DrawProgress()
+    {
+        if (_latestProgress is not { } progress)
         {
             _window.SetFooterText(null);
             return;
         }
 
-        ClearStatusTimer();
         _spinnerTick++;
         var maxWidth = Math.Max(10, _window.Viewport.Width - 6);
         var formatted = OperationProgressFormatter.FormatProgress(progress, _settings.KeyBindings, maxWidth, _spinnerTick);
@@ -431,15 +441,16 @@ internal sealed class OperationCoordinator : IDisposable
     {
         ClearStatusTimer();
         _window.SetFooterText(text);
-        _statusClearTimer = new Timer(_ =>
+        Timer? timer = null;
+        _statusClearTimer = timer = new Timer(_ =>
         {
             _post(() =>
             {
-                if (_disposed || _runner.IsRunning)
+                if (_disposed || _statusClearTimer != timer)
                     return;
 
                 ClearStatusTimer();
-                _window.SetFooterText(null);
+                DrawProgress();
             });
         }, null, TimeSpan.FromSeconds(3), System.Threading.Timeout.InfiniteTimeSpan);
     }

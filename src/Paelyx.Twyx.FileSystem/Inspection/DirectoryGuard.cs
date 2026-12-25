@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.Application.Paths;
@@ -9,6 +10,8 @@ namespace Paelyx.Twyx.FileSystem.Inspection;
 internal sealed class DirectoryGuard : IDisposable
 {
     private readonly List<SafeFileHandle> _handles = [];
+
+    public int OpenError { get; private set; }
 
     public FileOperationErrorCode HoldChain(string path, FileObjectId? excluded = null, FileObjectId? expected = null)
     {
@@ -30,14 +33,15 @@ internal sealed class DirectoryGuard : IDisposable
         return FileOperationErrorCode.None;
     }
 
-    public FileOperationErrorCode Hold(string path, out FileObjectId id)
+    public FileOperationErrorCode Hold(string path, out FileObjectId id, bool allowWrite = true)
     {
         var handle = Kernel32.CreateFileW(
             Win32PathHelper.ToExtendedPath(path),
             Win32Constants.FileTraverse | Win32Constants.FileReadAttributes,
-            Win32Constants.FileShareRead | Win32Constants.FileShareWrite,
+            allowWrite ? Win32Constants.FileShareRead | Win32Constants.FileShareWrite : Win32Constants.FileShareRead,
             0, Win32Constants.OpenExisting,
             Win32Constants.FileFlagBackupSemantics | Win32Constants.FileFlagOpenReparsePoint, 0);
+        OpenError = handle.IsInvalid ? Marshal.GetLastPInvokeError() : 0;
         _handles.Add(handle);
         id = default;
         if (handle.IsInvalid || !FileIdentity.TryGetFromHandle(handle, out id) ||
