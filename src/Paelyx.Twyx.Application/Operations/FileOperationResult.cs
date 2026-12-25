@@ -1,0 +1,44 @@
+using Paelyx.Twyx.Application.Navigation;
+
+namespace Paelyx.Twyx.Application.Operations;
+
+public sealed record FileOperationResult(
+    FileOperationKind Kind,
+    bool Succeeded,
+    bool Cancelled = false,
+    FileOperationErrorCode ErrorCode = FileOperationErrorCode.None,
+    string? Detail = null,
+    string? SourcePath = null,
+    string? TargetPath = null,
+    OperationRefreshPlan? RefreshPlan = null,
+    IReadOnlyList<string>? RemainingPaths = null,
+    int DeletedCount = 0,
+    string? StoppedPath = null,
+    string? CleanupFailedPath = null)
+{
+    public static FileOperationResult Success(
+        FileOperationKind kind,
+        string? sourcePath = null,
+        string? targetPath = null,
+        OperationRefreshPlan? refreshPlan = null,
+        int deletedCount = 0) =>
+        new(kind, Succeeded: true, SourcePath: sourcePath, TargetPath: targetPath,
+            RefreshPlan: refreshPlan, DeletedCount: deletedCount);
+
+    public static FileOperationResult Failure(
+        FileOperationKind kind,
+        FileOperationErrorCode errorCode,
+        string? detail = null,
+        string? sourcePath = null,
+        string? targetPath = null,
+        OperationRefreshPlan? refreshPlan = null,
+        IReadOnlyList<string>? remainingPaths = null,
+        int deletedCount = 0,
+        string? stoppedPath = null,
+        string? cleanupFailedPath = null,
+        bool cancelled = false) =>
+        new(kind, Succeeded: false, Cancelled: cancelled, ErrorCode: errorCode, Detail: detail,
+            SourcePath: sourcePath, TargetPath: targetPath, RefreshPlan: refreshPlan,
+            RemainingPaths: remainingPaths, DeletedCount: deletedCount,
+            StoppedPath: stoppedPath, CleanupFailedPath: cleanupFailedPath);
+}

@@ -11,6 +11,7 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
     public DirectoryPane Left => _navigation.Left;
     public DirectoryPane Right => _navigation.Right;
     public DirectoryPane Active => _navigation.Active;
+    public DirectoryPane Inactive => _navigation.Inactive;
 
     // Called on the UI thread after the first frame. Post must enqueue without waiting for the UI.
     public Task StartAsync(Action<Action> post, Action onChanged)
@@ -37,8 +38,49 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
         return request is null ? Task.CompletedTask : _loader.LoadAsync(request);
     }
 
-    private (DirectoryPane Pane, long ContentVersion, int? Cursor, int Top, DirectoryReadError? Error) Selection =>
-        (Active, Active.ContentVersion, Active.Cursor, Active.Top, Active.OpenError);
+    public Task RefreshAfterOperationAsync(OperationRefreshPlan plan)
+    {
+        if (_disposed || _loader is null)
+            return Task.CompletedTask;
+
+        var loader = _loader;
+        var rewrote = false;
+        if (plan.RenamedPath is { } rename)
+        {
+            rewrote |= Left.ApplyPathRewrite(rename);
+            rewrote |= Right.ApplyPathRewrite(rename);
+            if (rewrote)
+                _onChanged?.Invoke();
+        }
+
+        var tasks = new List<Task>();
+        void EnqueueFollowUp(DirectoryReadRequest followUp)
+        {
+            if (!_disposed)
+                _ = loader.LoadAsync(followUp);
+        }
+
+        foreach (var pane in new[] { Left, Right })
+        {
+            var requests = pane.PrepareSilentRefresh(plan, EnqueueFollowUp);
+            foreach (var request in requests)
+                tasks.Add(loader.LoadAsync(request));
+        }
+
+        return tasks.Count == 0 ? Task.CompletedTask : Task.WhenAll(tasks);
+    }
+
+    public Task RefreshPaneAsync(DirectoryPane pane)
+    {
+        if (_disposed || _loader is null)
+            return Task.CompletedTask;
+
+        var request = pane.PrepareFullRefresh();
+        return request is null ? Task.CompletedTask : _loader.LoadAsync(request);
+    }
+
+    private (DirectoryPane Pane, long ContentVersion, int? Cursor, int Top, DirectoryReadError? Error, DirectoryReadError? RefreshError) Selection =>
+        (Active, Active.ContentVersion, Active.Cursor, Active.Top, Active.OpenError, Active.RefreshError);
 
     public void Resize(int rows)
     {

@@ -58,7 +58,7 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
             pane.VisibleListing,
             pane.ContentVersion,
             pane.LoadingPath ?? pane.Path,
-            pane.OpenError,
+            pane.OpenError ?? pane.RefreshError,
             pane.Top,
             active ? pane.Cursor : null);
 

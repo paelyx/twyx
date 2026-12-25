@@ -41,9 +41,76 @@ public class MainWindowTests : IDisposable
         await Step(Up, new Rectangle(1, 1, 145, 2));
         await Step(SwitchPane, new Rectangle(1, 1, 145, 1), new Rectangle(147, 1, 145, 1));
         await Step(End);
-        await Step(SwitchPane, new Rectangle(1, 1, 145, 1), new Rectangle(147, 67, 145, 1));
+        await Step(SwitchPane, new Rectangle(1, 1, 145, 1), new Rectangle(147, 66, 145, 1));
         await Step(Down, new Rectangle(1, 1, 145, 2));
         await Step(Home, new Rectangle(1, 1, 145, 2));
+    }
+
+    [Fact]
+    public async Task Draw_FooterProgressUpdateTouchesOnlyBottomBorderAndLeavesPanesClean()
+    {
+        await Prepare(Listing(20), 80, 24);
+
+        _window.SetFooterText("Copy  archive.zip  [######----] 60%  Esc Cancel");
+        _reference.SetFooterText("Copy  archive.zip  [######----] 60%  Esc Cancel");
+        CompareFrame(new Rectangle(0, 22, 80, 1));
+
+        _window.SetFooterText("Copy  archive.zip  [########--] 80%  Esc Cancel");
+        _reference.SetFooterText("Copy  archive.zip  [########--] 80%  Esc Cancel");
+        CompareFrame(new Rectangle(0, 22, 80, 1));
+
+        _window.SetFooterText(null);
+        _reference.SetFooterText(null);
+        CompareFrame(new Rectangle(0, 22, 80, 1));
+    }
+
+    [Fact]
+    public async Task Draw_HidesKeyHintsBelowHeightFourAndOnNarrowWindowsMatchesFullRedraw()
+    {
+        await Prepare(Listing(10), 80, 24);
+        foreach (var (width, height) in new[] { (80, 4), (80, 3), (80, 2), (25, 4), (10, 4), (80, 24) })
+        {
+            Resize(width, height);
+            CompareFrame();
+        }
+    }
+
+    [Fact]
+    public async Task Draw_WithShowKeyHintsDisabledReturnsExtraRowToListsAndKeepsFooter()
+    {
+        var noHints = TerminalSettings.Default with { ShowKeyHints = false };
+        using var window = new MainWindow(_session, TerminalTheme.Default, noHints) { App = _app };
+        using var reference = new MainWindow(_session, TerminalTheme.Default, noHints) { App = _app };
+
+        var driver = _app.Driver!;
+        driver.SetScreenSize(293, 69);
+        foreach (var w in new[] { window, reference })
+        {
+            w.Frame = driver.Screen;
+            w.Layout();
+        }
+
+        _reads.Enqueue(Listing(90));
+        await _session.StartAsync(_posted.Enqueue, window.NavigationChanged);
+        _posted.Dequeue()();
+        window.SetClipToScreen();
+        window.Draw();
+
+        await _session.ExecuteAsync(End);
+        _session.Left.Top.Should().Be(90 - 67);
+        window.SetFooterText("Moving…");
+        reference.SetFooterText("Moving…");
+
+        var buffer = Buffer;
+        var actual = buffer.Contents!;
+        Array.Clear(buffer.DirtyLines);
+        for (var y = 0; y < buffer.Rows; y++)
+        for (var x = 0; x < buffer.Cols; x++)
+            actual[y, x].IsDirty = false;
+
+        window.SetClipToScreen();
+        window.Draw();
+        buffer.DirtyLines[68].Should().BeTrue();
     }
 
     [Fact]
@@ -282,14 +349,14 @@ public class MainWindowTests : IDisposable
         _reads.Enqueue(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
         await Step(transition);
 
-        // Shrink window while directory read is in flight (3 content rows)
+        // Shrink window while directory read is in flight (2 content rows with key hints)
         Resize(80, 5);
         CompareFrame();
 
-        // Transition fails -> restores list with cursor clamped into the 3-row viewport
+        // Transition fails -> restores list with cursor clamped into the 2-row viewport
         CompleteRead();
         _session.Left.Cursor.Should().Be(9);
-        _session.Left.Top.Should().Be(7);
+        _session.Left.Top.Should().Be(8);
 
         // Switching pane must draw cleanly without IndexOutOfRangeException
         await Step(SwitchPane);

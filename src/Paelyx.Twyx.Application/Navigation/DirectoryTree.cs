@@ -8,7 +8,6 @@ internal sealed class DirectoryTree
 
     public DirectoryTree(string rootPath, DirectoryListing listing)
     {
-        Listing = listing;
         _root = new BranchNode(parent: null, indexInParent: -1, rootPath, childDepth: 0)
         {
             Listing = listing,
@@ -17,7 +16,8 @@ internal sealed class DirectoryTree
         Count = listing.Entries.Length;
     }
 
-    public DirectoryListing Listing { get; }
+    public BranchNode Root => _root;
+    public DirectoryListing Listing => _root.Listing!;
     public int Count { get; private set; }
     public bool HasExpandedBranches => _expandedRows.Count > 0;
     private bool IsFlat => _root.Children.Count == 0;
@@ -37,6 +37,122 @@ internal sealed class DirectoryTree
             ? new PaneEntry(owner.Path, entry, owner.ChildDepth)
             : new PaneEntry(owner.Path, entry, owner.ChildDepth, branch.State, branch.Error);
     }
+
+    public int? FindRow(string parentPath, string entryName)
+    {
+        for (var row = 0; row < Count; row++)
+        {
+            var paneEntry = EntryAt(row);
+            if (PathComparison.AreEqual(paneEntry.ParentPath, parentPath) &&
+                string.Equals(paneEntry.Entry.Name, entryName, StringComparison.OrdinalIgnoreCase))
+            {
+                return row;
+            }
+        }
+
+        return null;
+    }
+
+    public List<BranchNode> FindRefreshTargets(IReadOnlyCollection<string> affectedDirectories)
+    {
+        var targets = new List<BranchNode>();
+        CollectRefreshTargets(_root, affectedDirectories, targets);
+        return targets;
+    }
+
+    private static void CollectRefreshTargets(
+        BranchNode node,
+        IReadOnlyCollection<string> affectedDirectories,
+        List<BranchNode> targets)
+    {
+        if (!node.IsAttached || node.Listing is null)
+            return;
+
+        if (node.State is BranchState.Expanded or BranchState.Empty)
+        {
+            foreach (var dir in affectedDirectories)
+            {
+                if (PathComparison.AreEqual(node.Path, dir))
+                {
+                    targets.Add(node);
+                    break;
+                }
+            }
+        }
+
+        foreach (var child in node.Children)
+            CollectRefreshTargets(child, affectedDirectories, targets);
+    }
+
+    public bool TryReconcileNode(BranchNode node, DirectoryListing newListing, PathRename? renamedPath)
+    {
+        if (!node.IsAttached)
+            return false;
+
+        if (newListing.Error is { } error)
+        {
+            if (node == _root)
+                return false;
+
+            node.Error = error;
+            node.State = BranchState.Collapsed;
+            node.Listing = null;
+            node.CancelChildren();
+            RebuildIndex();
+            return true;
+        }
+
+        var oldChildren = new List<BranchNode>(node.Children);
+        node.Children.Clear();
+        node.Listing = newListing;
+        node.Error = null;
+
+        var newEntries = newListing.Entries;
+        var indexByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < newEntries.Length; i++)
+        {
+            if (newEntries[i].IsDirectory)
+                indexByName.TryAdd(newEntries[i].Name, i);
+        }
+
+        foreach (var child in oldChildren)
+        {
+            var oldName = Path.GetFileName(Path.TrimEndingDirectorySeparator(child.Path));
+            var lookupName = oldName;
+
+            if (renamedPath is not null &&
+                PathComparison.AreEqual(child.Path, renamedPath.OldPath) &&
+                PathComparison.AreEqual(PathComparison.GetParentPath(renamedPath.NewPath), node.Path))
+            {
+                lookupName = Path.GetFileName(Path.TrimEndingDirectorySeparator(renamedPath.NewPath));
+            }
+
+            if (indexByName.TryGetValue(lookupName, out var newIndex))
+            {
+                var matchedName = newEntries[newIndex].Name;
+                var newChildPath = Path.Combine(node.Path, matchedName);
+                var oldChildPath = child.Path;
+                child.IndexInParent = newIndex;
+                if (!string.Equals(oldChildPath, newChildPath, StringComparison.Ordinal))
+                    child.RewritePaths(oldChildPath, newChildPath);
+
+                node.InsertChild(child);
+            }
+            else
+            {
+                child.CancelAndDetach();
+            }
+        }
+
+        if (node != _root)
+            node.State = newEntries.IsEmpty ? BranchState.Empty : BranchState.Expanded;
+
+        RebuildIndex();
+        return true;
+    }
+
+    public bool RewritePaths(string oldPrefix, string newPrefix) =>
+        _root.RewritePaths(oldPrefix, newPrefix);
 
     public ExpandOutcome Expand(int row, Func<BranchNode, DirectoryReadRequest> createRequest)
     {
@@ -169,9 +285,8 @@ internal sealed class DirectoryTree
 
     public void CancelAllPendingReads()
     {
-        foreach (var child in _root.Children)
-            child.CancelAndDetach();
-        _root.Children.Clear();
+        _root.CancelAllRefreshes();
+        _root.CancelChildren();
         _segments.Clear();
         _expandedRows.Clear();
         Count = Listing.Entries.Length;

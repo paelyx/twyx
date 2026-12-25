@@ -10,7 +10,7 @@ internal static class DirectoryPaneFormatter
     private const int MinWidthForInlineLabel = 6;
 
     public static string Title(DirectoryPane pane, int maxWidth) =>
-        pane.OpenError is { } error
+        (pane.OpenError ?? pane.RefreshError) is { } error
             ? TerminalText.Clip(ErrorMessage(error), maxWidth)
             : TerminalText.Clip(pane.LoadingPath ?? pane.Path, maxWidth, keepEnd: true);
 

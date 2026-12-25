@@ -3,6 +3,7 @@ import argparse
 import ctypes as c
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -13,6 +14,12 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 HOST = ROOT / "src/Paelyx.Twyx.Host/bin/Release/net10.0/Paelyx.Twyx.Host.exe"
+DEFAULT_SETTINGS = ROOT / "src/Paelyx.Twyx.Host/settings.json"
+
+
+def supports_settings(exe):
+    host_dll = Path(exe).with_name("Paelyx.Twyx.Host.dll")
+    return host_dll.exists() and b"Paelyx.Twyx.Host.settings.json" in host_dll.read_bytes()
 
 
 def series(baseline):
@@ -33,6 +40,12 @@ def series(baseline):
     versions["terminal_sha256"] = {
         app: hashlib.sha256(Path(exe).with_name("Paelyx.Twyx.Terminal.dll").read_bytes()).hexdigest()
         for app, exe in apps.items() if app != "yazi"}
+    versions["expected_list_rows"] = {
+        app: 66 if supports_settings(exe) else 67
+        for app, exe in apps.items() if app != "yazi"}
+    versions["supports_settings"] = {
+        app: supports_settings(exe)
+        for app, exe in apps.items() if app != "yazi"}
     versions["runs"] = list(apps) * 2
     versions["apps"] = apps
     (folder / "versions.json").write_text(json.dumps(versions, indent=2))
@@ -46,9 +59,16 @@ def record(folder):
     versions = json.loads((folder / "versions.json").read_text())
     for i, app in enumerate(versions["runs"]):
         prefix = folder / f"{app}-{i+1}"
-        sp.run(["wezterm", "record", "-o", str(prefix.with_suffix(".cast")),
-                "--cwd", str(folder / "fixture/data"), "--", sys.executable, __file__,
-                "--feed", str(prefix), versions["apps"][app]], check=True)
+        cmd = ["wezterm", "record", "-o", str(prefix.with_suffix(".cast")),
+               "--cwd", str(folder / "fixture/data"), "--", sys.executable, __file__,
+               "--feed", str(prefix), versions["apps"][app]]
+        if app != "yazi":
+            config_dir = folder / "config" / f"{app}-{i+1}"
+            config_dir.mkdir(parents=True, exist_ok=True)
+            if versions.get("supports_settings", {}).get(app) and DEFAULT_SETTINGS.exists():
+                shutil.copyfile(DEFAULT_SETTINGS, config_dir / "settings.json")
+            cmd.append(str(config_dir))
+        sp.run(cmd, check=True)
         if not prefix.with_suffix(".json").exists():
             raise RuntimeError(f"No data for {prefix}")
 
@@ -85,9 +105,12 @@ def until(stamp):
     time.sleep(max(0, stamp - time.perf_counter()))
 
 
-def feed(prefix, exe):
+def feed(prefix, exe, config_dir=None):
+    env = os.environ.copy()
+    if config_dir is not None:
+        env["TWYX_CONFIG_DIR"] = str(Path(config_dir).resolve())
     start = time.perf_counter()
-    p = sp.Popen([exe])
+    p = sp.Popen([exe], env=env)
     try:
         until(start + 1.0)
         if p.poll() is not None:
@@ -121,13 +144,16 @@ def feed(prefix, exe):
         if p.poll() is None:
             p.kill()
             p.wait()
-    prefix.with_suffix(".json").write_text(json.dumps(dict(
-        exe=exe, keys=keys, markers=[a, b], idle=idle, steady=steady, busy=busy, exit=p.returncode), indent=2))
+    payload = dict(
+        exe=exe, keys=keys, markers=[a, b], idle=idle, steady=steady, busy=busy, exit=p.returncode)
+    if config_dir is not None:
+        payload["config_dir"] = str(Path(config_dir).resolve())
+    prefix.with_suffix(".json").write_text(json.dumps(payload, indent=2))
 
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--feed"]:
-        feed(Path(sys.argv[2]), sys.argv[3])
+        feed(Path(sys.argv[2]), sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
     elif sys.argv[1:2] == ["--record"]:
         record(Path(sys.argv[2]))
     else:

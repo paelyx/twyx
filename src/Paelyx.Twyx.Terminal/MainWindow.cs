@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Text;
 using Paelyx.Twyx.Application.Navigation;
 using Terminal.Gui.Drawing;
 using Terminal.Gui.ViewBase;
@@ -10,19 +11,31 @@ internal sealed class MainWindow : Runnable
 {
     private readonly NavigationSession _navigation;
     private readonly TerminalTheme _theme;
+    private readonly TerminalSettings _settings;
+    private readonly IReadOnlySet<FileCommand> _availableCommands;
     private readonly DirectoryPaneRenderer _left;
     private readonly DirectoryPaneRenderer _right;
     private Cell[,]? _contents;
     private Rectangle _viewport;
     private bool _partialDraw;
+    private bool _panesDirty;
+    private bool _footerDirty;
+    private bool _hintsDirty;
+    private string? _footerText;
 
-    public MainWindow(NavigationSession navigation, TerminalTheme theme)
+    public MainWindow(
+        NavigationSession navigation,
+        TerminalTheme theme,
+        TerminalSettings? settings = null,
+        IReadOnlySet<FileCommand>? availableCommands = null)
     {
         _navigation = navigation;
         _theme = theme;
+        _settings = settings ?? TerminalSettings.Default;
+        _availableCommands = availableCommands ?? new HashSet<FileCommand>();
         _left = new DirectoryPaneRenderer(this, navigation.Left, theme);
         _right = new DirectoryPaneRenderer(this, navigation.Right, theme);
-        ViewportChanged += (_, _) => _navigation.Resize(PaneLayout.Create(Viewport).ContentRows);
+        ViewportChanged += (_, _) => _navigation.Resize(PaneLayout.Create(Viewport, _settings.ShowKeyHints).ContentRows);
         Title = "Twyx";
         CanFocus = false;
         Arrangement = ViewArrangement.Fixed;
@@ -36,12 +49,37 @@ internal sealed class MainWindow : Runnable
 
     public void NavigationChanged()
     {
+        _panesDirty = true;
         // Keep any pending full refresh. Multiple commands are compared with the last drawn frame.
         if (!NeedsDraw)
         {
             _partialDraw = true;
             SetNeedsDraw();
         }
+    }
+
+    public void SetFooterText(string? text)
+    {
+        var normalized = string.IsNullOrEmpty(text) ? null : text;
+        if (string.Equals(_footerText, normalized, StringComparison.Ordinal))
+            return;
+
+        _footerText = normalized;
+        _footerDirty = true;
+        if (!NeedsDraw)
+        {
+            _partialDraw = true;
+            SetNeedsDraw();
+        }
+    }
+
+    public void RequestFullRedraw()
+    {
+        _partialDraw = false;
+        _panesDirty = false;
+        _footerDirty = false;
+        _hintsDirty = false;
+        SetNeedsDraw();
     }
 
     // Terminal.Gui unions pending rectangles, including the space between the two cursors.
@@ -54,18 +92,34 @@ internal sealed class MainWindow : Runnable
     protected override bool OnDrawingContent(DrawContext? context)
     {
         var full = !_partialDraw;
+        var drawPanes = full || _panesDirty;
+        var drawFooter = full || _footerDirty;
+        var drawHints = full || _hintsDirty;
         _partialDraw = false;
+        _panesDirty = false;
+        _footerDirty = false;
+        _hintsDirty = false;
         _contents = null;
 
-        var layout = PaneLayout.Create(Viewport);
+        var layout = PaneLayout.Create(Viewport, _settings.ShowKeyHints);
         if (!layout.IsDrawable)
             return true;
 
         if (full)
             DrawFrame(layout);
 
-        _left.Draw(layout.Left, _navigation.Active == _navigation.Left, full);
-        _right.Draw(layout.Right, _navigation.Active == _navigation.Right, full);
+        if (drawPanes)
+        {
+            _left.Draw(layout.Left, _navigation.Active == _navigation.Left, full);
+            _right.Draw(layout.Right, _navigation.Active == _navigation.Right, full);
+        }
+
+        if (drawFooter)
+            DrawBottomBorder(layout);
+
+        if (drawHints && layout.ShowKeyHints)
+            DrawHints(layout);
+
         _viewport = Viewport;
         _contents = ScreenContents;
         return true;
@@ -77,12 +131,51 @@ internal sealed class MainWindow : Runnable
         var leftLine = new string('─', layout.Left.Width);
         var rightLine = new string('─', layout.Right.Width);
         AddStr(0, 0, $"┌{leftLine}┬{rightLine}┐");
-        AddStr(0, layout.ViewportHeight - 1, $"└{leftLine}┴{rightLine}┘");
-        for (var y = 1; y < layout.ViewportHeight - 1; y++)
+        for (var y = 1; y < layout.BottomBorderY; y++)
         {
             AddRune(0, y, new('│'));
             AddRune(layout.DividerX, y, new('│'));
             AddRune(layout.ViewportWidth - 1, y, new('│'));
         }
+    }
+
+    private void DrawBottomBorder(PaneLayout layout)
+    {
+        var y = layout.BottomBorderY;
+        using var _ = new ClipScope(this, new Rectangle(0, y, layout.ViewportWidth, 1));
+        SetAttribute(_theme.Frame);
+        FillRect(new Rectangle(0, y, layout.ViewportWidth, 1), default(Rune));
+
+        if (string.IsNullOrEmpty(_footerText) || layout.ViewportWidth < 7)
+        {
+            var leftLine = new string('─', layout.Left.Width);
+            var rightLine = new string('─', layout.Right.Width);
+            AddStr(0, y, $"└{leftLine}┴{rightLine}┘");
+            return;
+        }
+
+        var innerWidth = layout.ViewportWidth - 2;
+        var maxTextWidth = innerWidth - 4;
+        var text = TerminalText.Clip(_footerText, maxTextWidth);
+        var textCols = TerminalText.MeasureColumns(text);
+        var trailing = Math.Max(1, innerWidth - 3 - textCols);
+
+        AddStr(0, y, "└─");
+        SetAttribute(_theme.Title);
+        AddStr(2, y, $" {text} ");
+        SetAttribute(_theme.Frame);
+        AddStr(4 + textCols, y, new string('─', trailing) + "┘");
+    }
+
+    private void DrawHints(PaneLayout layout)
+    {
+        var y = layout.HintsRowY;
+        using var _ = new ClipScope(this, new Rectangle(0, y, layout.ViewportWidth, 1));
+        SetAttribute(_theme.Text);
+        FillRect(new Rectangle(0, y, layout.ViewportWidth, 1), default(Rune));
+
+        var text = KeyHintsFormatter.Format(_settings.KeyBindings, _availableCommands, layout.ViewportWidth);
+        if (text.Length > 0)
+            AddStr(0, y, text);
     }
 }

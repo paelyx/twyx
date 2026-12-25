@@ -47,4 +47,30 @@ internal static class KeyboardInput
             _ => null
         };
     }
+
+    public static FileCommand? GetFileCommand(Key key, CommandKeyBindings bindings) =>
+        bindings.TryGetCommand(key, out var command) ? command : null;
+
+    public static bool IsReserved(KeyGesture gesture)
+    {
+        if (gesture.Alt || gesture.Shift)
+            return false;
+
+        if (gesture.Ctrl)
+            return gesture.Key is KeyCode.CursorUp or KeyCode.CursorDown;
+
+        return gesture.Key is
+            KeyCode.Q or
+            KeyCode.CursorUp or
+            KeyCode.CursorDown or
+            KeyCode.CursorLeft or
+            KeyCode.CursorRight or
+            KeyCode.Home or
+            KeyCode.End or
+            KeyCode.PageUp or
+            KeyCode.PageDown or
+            KeyCode.Tab or
+            KeyCode.Enter or
+            KeyCode.Backspace;
+    }
 }

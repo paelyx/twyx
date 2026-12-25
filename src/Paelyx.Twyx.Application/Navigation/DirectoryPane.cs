@@ -4,6 +4,7 @@ public sealed class DirectoryPane
 {
     private readonly List<DeferredBranchCompletion> _deferredBranchCompletions = [];
     private DirectoryReadRequest? _pendingRead;
+    private DirectoryReadRequest? _pendingFallbackRead;
     private DirectoryTree? _tree;
     private int _rows;
 
@@ -16,7 +17,9 @@ public sealed class DirectoryPane
     public string Path { get; private set; }
     public string? LoadingPath => _pendingRead?.Path;
     public DirectoryReadError? OpenError { get; private set; }
+    public DirectoryReadError? RefreshError { get; private set; }
     public long ContentVersion { get; private set; }
+    public long UserNavigationVersion { get; private set; }
 
     // Keep the last directory, tree and position for recovery, but expose only the current rows.
     internal DirectoryListing? Listing => _tree?.Listing;
@@ -29,8 +32,22 @@ public sealed class DirectoryPane
     public int EntryCount => VisibleTree?.Count ?? 0;
     public PaneEntry? SelectedEntry => Cursor is int index ? EntryAt(index) : null;
 
+    public bool IsReadyForDirectoryOperation =>
+        LoadingPath is null && VisibleListing is { Error: null };
+
+    public bool IsReadyForEntryOperation =>
+        IsReadyForDirectoryOperation && SelectedEntry is not null;
+
     public PaneEntry EntryAt(int index) =>
         VisibleTree is { } tree ? tree.EntryAt(index) : throw new ArgumentOutOfRangeException(nameof(index));
+
+    public PaneSelectionAnchor CaptureAnchor() =>
+        new(
+            this,
+            SelectedEntry?.ParentPath ?? Path,
+            SelectedEntry?.Entry.Name,
+            Cursor,
+            UserNavigationVersion);
 
     internal bool Complete(DirectoryReadRequest request, DirectoryListing listing) =>
         Complete(request, listing, child: null);
@@ -41,6 +58,8 @@ public sealed class DirectoryPane
             return false;
 
         _pendingRead = null;
+        CancelPendingFallbackRead();
+
         if (listing.Error is not null && _tree is not null)
         {
             OpenError = listing.Error;
@@ -53,6 +72,7 @@ public sealed class DirectoryPane
         _tree?.CancelAllPendingReads();
         _deferredBranchCompletions.Clear();
 
+        RefreshError = null;
         Path = request.Path;
         _tree = new DirectoryTree(request.Path, listing);
         Cursor = listing.Entries.IsEmpty ? null : 0;
@@ -65,6 +85,240 @@ public sealed class DirectoryPane
         return true;
     }
 
+    internal bool ApplyPathRewrite(PathRename rename)
+    {
+        if (_pendingRead is not null || _tree is null)
+            return false;
+
+        var changed = false;
+        if (PathComparison.TryRewritePrefix(Path, rename.OldPath, rename.NewPath, out var updatedRoot))
+        {
+            Path = updatedRoot;
+            changed = true;
+        }
+
+        if (_tree.RewritePaths(rename.OldPath, rename.NewPath))
+            changed = true;
+
+        if (changed)
+            ContentVersion++;
+
+        return changed;
+    }
+
+    internal List<DirectoryReadRequest> PrepareSilentRefresh(
+        OperationRefreshPlan plan,
+        Action<DirectoryReadRequest> enqueueFollowUp)
+    {
+        var requests = new List<DirectoryReadRequest>();
+        if (_pendingRead is not null || _tree is null)
+            return requests;
+
+        if (plan.DeletedPath is not null && PathComparison.IsSameOrDescendant(Path, plan.DeletedPath))
+        {
+            var ancestor = PathComparison.GetParentPath(plan.DeletedPath);
+            if (!string.IsNullOrEmpty(ancestor))
+            {
+                var fallbackRequest = StartFallbackAncestorRead(_tree, ancestor, enqueueFollowUp);
+                requests.Add(fallbackRequest);
+                return requests;
+            }
+        }
+
+        var tree = _tree;
+        var targets = tree.FindRefreshTargets(plan.AffectedDirectories);
+        foreach (var node in targets)
+        {
+            node.CancelRefresh();
+            var request = new DirectoryReadRequest(
+                node.Path,
+                (req, listing) => CompleteSilentRefresh(tree, node, req, listing, plan));
+            node.PendingRefresh = request;
+            requests.Add(request);
+        }
+
+        return requests;
+    }
+
+    internal DirectoryReadRequest? PrepareFullRefresh()
+    {
+        if (_pendingRead is not null || _tree is null)
+            return null;
+
+        var tree = _tree;
+        var node = tree.Root;
+        node.CancelRefresh();
+        var plan = new OperationRefreshPlan([Path]);
+        var request = new DirectoryReadRequest(
+            Path,
+            (req, listing) => CompleteSilentRefresh(tree, node, req, listing, plan));
+        node.PendingRefresh = request;
+        return request;
+    }
+
+    private DirectoryReadRequest StartFallbackAncestorRead(
+        DirectoryTree expectedTree,
+        string candidatePath,
+        Action<DirectoryReadRequest> enqueueFollowUp)
+    {
+        CancelPendingFallbackRead();
+        var request = new DirectoryReadRequest(
+            candidatePath,
+            (req, listing) => CompleteFallbackAncestorRead(expectedTree, req, listing, enqueueFollowUp));
+        _pendingFallbackRead = request;
+        return request;
+    }
+
+    private bool CompleteFallbackAncestorRead(
+        DirectoryTree expectedTree,
+        DirectoryReadRequest request,
+        DirectoryListing listing,
+        Action<DirectoryReadRequest> enqueueFollowUp)
+    {
+        if (expectedTree != _tree || _pendingRead is not null || _pendingFallbackRead != request || request.IsCancelled)
+            return false;
+
+        _pendingFallbackRead = null;
+
+        if (listing.Error is not null)
+        {
+            var parent = PathComparison.GetParentPath(request.Path);
+            if (!string.IsNullOrEmpty(parent))
+            {
+                var next = StartFallbackAncestorRead(expectedTree, parent, enqueueFollowUp);
+                enqueueFollowUp(next);
+                return false;
+            }
+
+            RefreshError = listing.Error;
+            ContentVersion++;
+            return true;
+        }
+
+        _tree?.CancelAllPendingReads();
+        _deferredBranchCompletions.Clear();
+        RefreshError = null;
+        OpenError = null;
+        Path = request.Path;
+        _tree = new DirectoryTree(request.Path, listing);
+        Cursor = listing.Entries.IsEmpty ? null : 0;
+        Top = 0;
+        ContentVersion++;
+        return true;
+    }
+
+    private bool CompleteSilentRefresh(
+        DirectoryTree tree,
+        BranchNode node,
+        DirectoryReadRequest request,
+        DirectoryListing listing,
+        OperationRefreshPlan plan)
+    {
+        if (tree != _tree || _pendingRead is not null || request.IsCancelled || !node.IsCurrentRefresh(request))
+            return false;
+
+        node.PendingRefresh = null;
+
+        if (node == tree.Root && listing.Error is { } error)
+        {
+            RefreshError = error;
+            ContentVersion++;
+            return true;
+        }
+
+        var currentEntry = SelectedEntry;
+        var oldCursor = Cursor;
+        var oldTop = Top;
+
+        if (!tree.TryReconcileNode(node, listing, plan.RenamedPath))
+            return false;
+
+        if (node == tree.Root)
+            RefreshError = null;
+
+        UpdateSelectionAfterRefresh(tree, plan, currentEntry, oldCursor, oldTop);
+        ContentVersion++;
+        return true;
+    }
+
+    private void UpdateSelectionAfterRefresh(
+        DirectoryTree tree,
+        OperationRefreshPlan plan,
+        PaneEntry? previousEntry,
+        int? oldCursor,
+        int oldTop)
+    {
+        if (tree.Count == 0)
+        {
+            Cursor = null;
+            Top = 0;
+            return;
+        }
+
+        var isUnchangedOrigin =
+            plan.OriginAnchor is { } anchor &&
+            ReferenceEquals(anchor.Pane, this) &&
+            UserNavigationVersion == anchor.UserNavigationVersion;
+
+        if (isUnchangedOrigin)
+        {
+            if (plan.SelectionKind == RefreshSelectionKind.SelectName &&
+                plan.TargetParentPath is not null &&
+                plan.TargetEntryName is not null &&
+                tree.FindRow(plan.TargetParentPath, plan.TargetEntryName) is int targetRow)
+            {
+                Cursor = targetRow;
+                EnsureVisible(_rows);
+                return;
+            }
+
+            if (plan.SelectionKind == RefreshSelectionKind.KeepPositionAfterRemoval)
+            {
+                var desiredIndex = plan.OriginAnchor!.CursorIndex ?? oldCursor ?? 0;
+                Cursor = Math.Clamp(desiredIndex, 0, tree.Count - 1);
+                EnsureVisible(_rows);
+                return;
+            }
+        }
+
+        if (previousEntry is { } current)
+        {
+            var lookupParent = current.ParentPath;
+            var lookupName = current.Entry.Name;
+
+            if (plan.RenamedPath is { } rename &&
+                PathComparison.AreEqual(current.FullPath, rename.OldPath))
+            {
+                lookupParent = PathComparison.GetParentPath(rename.NewPath) ?? lookupParent;
+                lookupName = System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(rename.NewPath));
+            }
+            else if (plan.RenamedPath is { } prefixRename &&
+                     PathComparison.TryRewritePrefix(lookupParent, prefixRename.OldPath, prefixRename.NewPath, out var newParent))
+            {
+                lookupParent = newParent;
+            }
+
+            if (tree.FindRow(lookupParent, lookupName) is int preservedRow)
+            {
+                Cursor = preservedRow;
+                if (oldCursor is int prevIndex)
+                    Top = Math.Max(0, oldTop + (preservedRow - prevIndex));
+                EnsureVisible(_rows);
+                return;
+            }
+        }
+
+        Cursor = Math.Clamp(oldCursor ?? 0, 0, tree.Count - 1);
+        EnsureVisible(_rows);
+    }
+
+    private void CancelPendingFallbackRead()
+    {
+        var pending = _pendingFallbackRead;
+        _pendingFallbackRead = null;
+        pending?.Cancel();
+    }
+
     internal DirectoryReadRequest? Navigate(NavigationCommand command, int rows)
     {
         if (rows > 0)
@@ -74,28 +328,42 @@ public sealed class DirectoryPane
             return null;
 
         OpenError = null;
+        RefreshError = null;
 
+        var prevCursor = Cursor;
+        var prevTop = Top;
+        var prevContent = ContentVersion;
+
+        DirectoryReadRequest? request = null;
         switch (command)
         {
             case NavigationCommand.Parent:
-                return OpenParent();
+                request = OpenParent();
+                break;
             case NavigationCommand.Open:
-                return OpenSelected();
+                request = OpenSelected();
+                break;
             case NavigationCommand.Expand:
-                return ExpandSelected(rows);
+                request = ExpandSelected(rows);
+                break;
             case NavigationCommand.Collapse:
                 CollapseSelected(rows);
-                return null;
+                break;
             case NavigationCommand.BranchUp:
                 JumpBranch(up: true, rows);
-                return null;
+                break;
             case NavigationCommand.BranchDown:
                 JumpBranch(up: false, rows);
-                return null;
+                break;
             default:
                 MoveCursor(command, rows);
-                return null;
+                break;
         }
+
+        if (request is not null || Cursor != prevCursor || Top != prevTop || ContentVersion != prevContent)
+            UserNavigationVersion++;
+
+        return request;
     }
 
     private DirectoryReadRequest? OpenSelected()
@@ -103,6 +371,8 @@ public sealed class DirectoryPane
         if (SelectedEntry is not { Entry.IsDirectory: true } selected)
             return null;
 
+        CancelPendingFallbackRead();
+        _tree?.Root.CancelAllRefreshes();
         _pendingRead = new DirectoryReadRequest(selected.FullPath, Complete);
         return _pendingRead;
     }
@@ -114,6 +384,8 @@ public sealed class DirectoryPane
         if (string.IsNullOrEmpty(parent))
             return null;
 
+        CancelPendingFallbackRead();
+        _tree?.Root.CancelAllRefreshes();
         var child = System.IO.Path.GetFileName(current);
         _pendingRead = new DirectoryReadRequest(parent, (request, listing) => Complete(request, listing, child));
         return _pendingRead;

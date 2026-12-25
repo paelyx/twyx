@@ -1,0 +1,27 @@
+namespace Paelyx.Twyx.Application.Operations;
+
+public interface IFileOperations
+{
+    PathProbeKind ProbePath(string path);
+
+    FileOperationResult Rename(string sourcePath, string newName, bool isDirectory, CancellationToken token);
+
+    FileOperationResult CreateEmptyFile(string parentDirectory, string fileName, CancellationToken token);
+
+    FileOperationResult Copy(
+        string sourcePath,
+        string destinationPath,
+        Action<FileOperationProgress> reportProgress,
+        CancellationToken token);
+
+    FileOperationResult Move(
+        string sourcePath,
+        string destinationPath,
+        Action<FileOperationProgress> reportProgress,
+        CancellationToken token);
+
+    FileOperationResult DeletePermanently(
+        string targetPath,
+        Action<FileOperationProgress> reportProgress,
+        CancellationToken token);
+}
