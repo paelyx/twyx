@@ -8,6 +8,8 @@ public interface IFileOperations
 
     FileOperationResult CreateEmptyFile(string parentDirectory, string fileName, CancellationToken token);
 
+    FileOperationResult CreateDirectory(string parentDirectory, string folderName, CancellationToken token);
+
     FileOperationResult Copy(
         string sourcePath,
         string destinationPath,

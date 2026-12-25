@@ -52,6 +52,7 @@ public class KeyboardInputTests
     [Theory]
     [InlineData(KeyCode.CursorUp, NavigationCommand.BranchUp)]
     [InlineData(KeyCode.CursorDown, NavigationCommand.BranchDown)]
+    [InlineData(KeyCode.R, NavigationCommand.Refresh)]
     [InlineData(KeyCode.CursorRight, null)]
     [InlineData(KeyCode.CursorLeft, null)]
     [InlineData(KeyCode.Enter, null)]
@@ -61,8 +62,10 @@ public class KeyboardInputTests
     [InlineData(KeyCode.PageDown, null)]
     [InlineData(KeyCode.Tab, null)]
     [InlineData(KeyCode.Backspace, null)]
-    public void GetNavigationCommand_MapsOnlyCtrlUpAndCtrlDownWithCtrlModifier(KeyCode code, NavigationCommand? expected)
+    public void GetNavigationCommand_MapsCtrlNavigationAndRefreshAcrossLayouts(KeyCode code, NavigationCommand? expected)
     {
         KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask)).Should().Be(expected);
+        var ruCtrlR = new Key((KeyCode)'к' | KeyCode.CtrlMask) { BaseLayoutKeyCode = (KeyCode)'r' };
+        KeyboardInput.GetNavigationCommand(ruCtrlR).Should().Be(NavigationCommand.Refresh);
     }
 }

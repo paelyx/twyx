@@ -4,5 +4,5 @@ internal sealed record CopySnapshot(
     bool SourceIsDirectory,
     string SourceRootPath,
     string DestinationRootPath,
-    IReadOnlyList<string> SourceDirectoriesBottomUp,
+    IReadOnlyList<CopiedDirectoryRecord> DirectoriesBottomUp,
     IReadOnlyList<CopiedFileRecord> Files);

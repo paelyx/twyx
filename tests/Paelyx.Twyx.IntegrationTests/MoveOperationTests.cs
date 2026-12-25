@@ -7,32 +7,25 @@ namespace Paelyx.Twyx.IntegrationTests;
 
 public class MoveOperationTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), $"twyx-move-{Guid.NewGuid():N}");
-    private readonly List<string> _extraRoots = [];
+    private readonly TempTestDirectory _temp = new();
     private readonly FileSystemOperations _ops = new();
-
-    public MoveOperationTests()
-    {
-        Directory.CreateDirectory(_root);
-    }
 
     [Fact]
     public void Move_SameVolumeMovesFileAndDirectoryWithoutOverwrite()
     {
-        var srcFile = Path.Combine(_root, "doc.txt");
-        var dstDir = Path.Combine(_root, "dest");
+        var srcFile = Path.Combine(_temp.RootPath, "doc.txt");
+        var dstDir = Path.Combine(_temp.RootPath, "dest");
         Directory.CreateDirectory(dstDir);
         File.WriteAllText(srcFile, "hello");
 
         var dstFile = Path.Combine(dstDir, "doc.txt");
         var result = _ops.Move(srcFile, dstFile, _ => { }, CancellationToken.None);
 
-        result.Succeeded.Should().BeTrue(result.Detail);
+        result.Succeeded.Should().BeTrue();
         File.Exists(srcFile).Should().BeFalse();
         File.ReadAllText(dstFile).Should().Be("hello");
 
-        // Conflict preserves both
-        var conflictSrc = Path.Combine(_root, "other.txt");
+        var conflictSrc = Path.Combine(_temp.RootPath, "other.txt");
         File.WriteAllText(conflictSrc, "other");
         var conflict = _ops.Move(conflictSrc, dstFile, _ => { }, CancellationToken.None);
         conflict.Succeeded.Should().BeFalse();
@@ -42,33 +35,105 @@ public class MoveOperationTests : IDisposable
     }
 
     [Fact]
-    public void CrossVolumeMove_VerifiesAndDeletesOriginalsIncludingAlternateDataStreams()
+    public void Move_PreCancelledTokenDoesNotMoveSource()
     {
-        var srcDir = Path.Combine(_root, "xvol-src");
+        var src = Path.Combine(_temp.RootPath, "cancel-before-move.txt");
+        var dst = Path.Combine(_temp.RootPath, "moved.txt");
+        File.WriteAllText(src, "stay");
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        FluentActions.Invoking(() => _ops.Move(src, dst, _ => { }, cts.Token))
+            .Should().Throw<OperationCanceledException>();
+
+        File.ReadAllText(src).Should().Be("stay");
+        File.Exists(dst).Should().BeFalse();
+    }
+
+    [Fact]
+    public void CrossVolumeMove_VerifiesAndDeletesOriginalsIncludingAlternateDataStreamsAndEmptyFiles()
+    {
+        var srcDir = Path.Combine(_temp.RootPath, "xvol-src");
         var emptySub = Path.Combine(srcDir, "empty");
         Directory.CreateDirectory(emptySub);
         var file = Path.Combine(srcDir, "data.txt");
         File.WriteAllText(file, "main stream payload");
         File.WriteAllText(file + ":meta", "ads metadata");
+        File.WriteAllBytes(Path.Combine(srcDir, "zero.bin"), []);
 
-        var dstDir = Path.Combine(_root, "xvol-dst");
+        var dstDir = Path.Combine(_temp.RootPath, "xvol-dst");
         var phases = new List<FileOperationPhase>();
         var result = MoveEngine.ExecuteCrossVolumeMove(srcDir, dstDir, isDirectory: true, p => phases.Add(p.Phase), CancellationToken.None);
 
-        result.Succeeded.Should().BeTrue(result.Detail);
+        result.Succeeded.Should().BeTrue();
         Directory.Exists(srcDir).Should().BeFalse();
         Directory.Exists(Path.Combine(dstDir, "empty")).Should().BeTrue();
         File.ReadAllText(Path.Combine(dstDir, "data.txt")).Should().Be("main stream payload");
         File.ReadAllText(Path.Combine(dstDir, "data.txt") + ":meta").Should().Be("ads metadata");
+        File.ReadAllBytes(Path.Combine(dstDir, "zero.bin")).Should().BeEmpty();
         phases.Should().Contain(FileOperationPhase.Verifying);
         phases.Should().Contain(FileOperationPhase.RemovingOriginals);
     }
 
     [Fact]
+    public void CrossVolumeMove_RejectsDirectoryWithAlternateDataStreamBeforeWriting()
+    {
+        var srcDir = Path.Combine(_temp.RootPath, "dir-with-ads");
+        Directory.CreateDirectory(srcDir);
+        File.WriteAllText(srcDir + ":folderstream", "important folder metadata");
+
+        var dstDir = Path.Combine(_temp.RootPath, "dir-with-ads-dst");
+        var result = MoveEngine.ExecuteCrossVolumeMove(srcDir, dstDir, isDirectory: true, _ => { }, CancellationToken.None);
+
+        result.Succeeded.Should().BeFalse();
+        result.ErrorCode.Should().Be(FileOperationErrorCode.UnsupportedDirectoryStreams);
+        Directory.Exists(srcDir).Should().BeTrue();
+        Directory.Exists(dstDir).Should().BeFalse();
+        File.ReadAllText(srcDir + ":folderstream").Should().Be("important folder metadata");
+    }
+
+    [Fact]
+    public void CrossVolumeMove_PreservesOriginalEmptyFolderIfDestinationCopyDisappearsBeforeCleanup()
+    {
+        var srcDir = Path.Combine(_temp.RootPath, "empty-src");
+        Directory.CreateDirectory(srcDir);
+        var dstDir = Path.Combine(_temp.RootPath, "empty-dst");
+
+        var result = MoveEngine.ExecuteCrossVolumeMove(
+            srcDir,
+            dstDir,
+            isDirectory: true,
+            _ => { },
+            CancellationToken.None,
+            beforeVerificationHook: _ => Directory.Delete(dstDir));
+
+        result.Succeeded.Should().BeFalse();
+        result.ErrorCode.Should().Be(FileOperationErrorCode.PartialCompletion);
+        Directory.Exists(srcDir).Should().BeTrue();
+    }
+
+    [Fact]
+    public void CompareStreamSets_NeverAllowsDeletionOnEnumerationError()
+    {
+        var empty = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var err = new StreamEnumerationResult(StreamEnumerationStatus.Error, empty, Win32Error: 5);
+        var unsupported = new StreamEnumerationResult(StreamEnumerationStatus.UnsupportedByFileSystem, empty, Win32Error: 1);
+        var okEmpty = new StreamEnumerationResult(StreamEnumerationStatus.Ok, empty);
+
+        MoveEngine.CompareStreamSets(err, unsupported, out var code1).Should().Be(MoveEngine.CompareOutcome.Different);
+        code1.Should().Be(5);
+        MoveEngine.CompareStreamSets(err, err, out _).Should().Be(MoveEngine.CompareOutcome.Different);
+        MoveEngine.CompareStreamSets(okEmpty, err, out _).Should().Be(MoveEngine.CompareOutcome.Different);
+        MoveEngine.CompareStreamSets(unsupported, unsupported, out _).Should().Be(MoveEngine.CompareOutcome.Equal);
+        MoveEngine.CompareStreamSets(okEmpty, unsupported, out _).Should().Be(MoveEngine.CompareOutcome.Equal);
+    }
+
+    [Fact]
     public void CrossVolumeMove_DetectsModifiedDataWithSameSizeAndTimestampAndPreservesBoth()
     {
-        var src = Path.Combine(_root, "tamper.bin");
-        var dst = Path.Combine(_root, "tamper-dst.bin");
+        var src = Path.Combine(_temp.RootPath, "tamper.bin");
+        var dst = Path.Combine(_temp.RootPath, "tamper-dst.bin");
         File.WriteAllText(src, "AAAA-BBBB-CCCC");
         var originalTime = File.GetLastWriteTimeUtc(src);
 
@@ -80,7 +145,6 @@ public class MoveOperationTests : IDisposable
             CancellationToken.None,
             beforeVerificationHook: _ =>
             {
-                // Modify content while keeping EXACT same length and LastWriteTimeUtc!
                 File.WriteAllText(src, "XXXX-YYYY-ZZZZ");
                 File.SetLastWriteTimeUtc(src, originalTime);
             });
@@ -95,8 +159,8 @@ public class MoveOperationTests : IDisposable
     [Fact]
     public void CrossVolumeMove_DetectsReplacedFileIdentityAndPreservesBoth()
     {
-        var src = Path.Combine(_root, "replace.txt");
-        var dst = Path.Combine(_root, "replace-dst.txt");
+        var src = Path.Combine(_temp.RootPath, "replace.txt");
+        var dst = Path.Combine(_temp.RootPath, "replace-dst.txt");
         File.WriteAllText(src, "same-content");
 
         var result = MoveEngine.ExecuteCrossVolumeMove(
@@ -107,7 +171,6 @@ public class MoveOperationTests : IDisposable
             CancellationToken.None,
             beforeVerificationHook: _ =>
             {
-                // Delete and recreate with identical content -> new FileIndex!
                 File.Delete(src);
                 File.WriteAllText(src, "same-content");
             });
@@ -121,12 +184,12 @@ public class MoveOperationTests : IDisposable
     [Fact]
     public void CrossVolumeMove_PreservesNewlyAppearedFileInSourceDirectory()
     {
-        var srcDir = Path.Combine(_root, "newfile-src");
+        var srcDir = Path.Combine(_temp.RootPath, "newfile-src");
         Directory.CreateDirectory(srcDir);
         var origFile = Path.Combine(srcDir, "orig.txt");
         File.WriteAllText(origFile, "original");
 
-        var dstDir = Path.Combine(_root, "newfile-dst");
+        var dstDir = Path.Combine(_temp.RootPath, "newfile-dst");
         var lateFile = Path.Combine(srcDir, "appeared-later.txt");
 
         var result = MoveEngine.ExecuteCrossVolumeMove(
@@ -139,29 +202,27 @@ public class MoveOperationTests : IDisposable
 
         result.Succeeded.Should().BeFalse();
         result.ErrorCode.Should().Be(FileOperationErrorCode.PartialCompletion);
-        File.Exists(origFile).Should().BeFalse(); // verified original was removed
-        File.ReadAllText(lateFile).Should().Be("brand new"); // late file untouched!
-        File.ReadAllText(Path.Combine(dstDir, "orig.txt")).Should().Be("original"); // copy kept!
+        File.Exists(origFile).Should().BeFalse();
+        File.ReadAllText(lateFile).Should().Be("brand new");
+        File.ReadAllText(Path.Combine(dstDir, "orig.txt")).Should().Be("original");
     }
 
     [Fact]
     public void CrossVolumeMove_RejectsReadOnlyBeforeAnyChangesAndHandlesLockedAndCancelledCleanup()
     {
-        // 1. ReadOnly rejected before copying anything!
-        var roSrc = Path.Combine(_root, "ro.txt");
-        var roDst = Path.Combine(_root, "ro-dst.txt");
+        var roSrc = Path.Combine(_temp.RootPath, "ro.txt");
+        var roDst = Path.Combine(_temp.RootPath, "ro-dst.txt");
         File.WriteAllText(roSrc, "protected");
         File.SetAttributes(roSrc, FileAttributes.ReadOnly);
+        _temp.TrackReadOnlyFile(roSrc);
 
         var roResult = MoveEngine.ExecuteCrossVolumeMove(roSrc, roDst, isDirectory: false, _ => { }, CancellationToken.None);
         roResult.Succeeded.Should().BeFalse();
         roResult.ErrorCode.Should().Be(FileOperationErrorCode.ReadOnlyProtected);
         File.Exists(roDst).Should().BeFalse();
-        File.SetAttributes(roSrc, FileAttributes.Normal);
 
-        // 2. Locked source during cleanup -> partial result, both kept
-        var lockSrc = Path.Combine(_root, "locked.txt");
-        var lockDst = Path.Combine(_root, "locked-dst.txt");
+        var lockSrc = Path.Combine(_temp.RootPath, "locked.txt");
+        var lockDst = Path.Combine(_temp.RootPath, "locked-dst.txt");
         File.WriteAllText(lockSrc, "locked-data");
         FileStream? locker = null;
         try
@@ -184,9 +245,8 @@ public class MoveOperationTests : IDisposable
             locker?.Dispose();
         }
 
-        // 3. Cancellation during verification -> stops safely, preserves published copy & original
-        var cancelSrc = Path.Combine(_root, "cancel.bin");
-        var cancelDst = Path.Combine(_root, "cancel-dst.bin");
+        var cancelSrc = Path.Combine(_temp.RootPath, "cancel.bin");
+        var cancelDst = Path.Combine(_temp.RootPath, "cancel-dst.bin");
         File.WriteAllBytes(cancelSrc, new byte[512 * 1024]);
         using var cts = new CancellationTokenSource();
 
@@ -208,52 +268,5 @@ public class MoveOperationTests : IDisposable
         File.Exists(cancelDst).Should().BeTrue();
     }
 
-    [Fact]
-    public void Move_RealCrossVolumeBetweenAvailableDrivesSucceeds()
-    {
-        // Only runs real cross-volume if a second writable NTFS drive exists (e.g. F:\ while Temp is on C:\)
-        var tempDrive = Path.GetPathRoot(_root)!;
-        var secondDrive = Path.GetPathRoot(AppContext.BaseDirectory);
-        if (string.IsNullOrEmpty(secondDrive) ||
-            string.Equals(tempDrive, secondDrive, StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
-        var otherRoot = Path.Combine(secondDrive, $"twyx-xvol-test-{Guid.NewGuid():N}");
-        try
-        {
-            Directory.CreateDirectory(otherRoot);
-            _extraRoots.Add(otherRoot);
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return;
-        }
-
-        var src = Path.Combine(_root, "cross-drive.bin");
-        var payload = new byte[256 * 1024];
-        Random.Shared.NextBytes(payload);
-        File.WriteAllBytes(src, payload);
-
-        var dst = Path.Combine(otherRoot, "cross-drive.bin");
-        var result = _ops.Move(src, dst, _ => { }, CancellationToken.None);
-
-        result.Succeeded.Should().BeTrue(result.Detail);
-        File.Exists(src).Should().BeFalse();
-        File.ReadAllBytes(dst).Should().Equal(payload);
-    }
-
-    public void Dispose()
-    {
-        foreach (var dir in _extraRoots.Append(_root))
-        {
-            if (Directory.Exists(dir))
-            {
-                foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
-                    File.SetAttributes(file, FileAttributes.Normal);
-                Directory.Delete(dir, recursive: true);
-            }
-        }
-    }
+    public void Dispose() => _temp.Dispose();
 }

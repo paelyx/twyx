@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
 using Paelyx.Twyx.Terminal;
@@ -17,6 +18,10 @@ internal static class SettingsLoader
         AllowTrailingCommas = true,
         AllowDuplicateProperties = false
     };
+
+    private static readonly Lazy<TerminalSettings> EmbeddedDefaults = new(LoadEmbeddedDefaults);
+
+    internal static TerminalSettings DefaultSettings => EmbeddedDefaults.Value;
 
     public static TerminalSettings Load(string? configDirectoryOverride = null)
     {
@@ -41,9 +46,13 @@ internal static class SettingsLoader
             {
                 // Another instance created the file concurrently.
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+            catch (UnauthorizedAccessException)
             {
-                return Fallback(path, $"Failed to create settings file: {ex.Message}");
+                return Fallback(path, "Access denied while creating settings file.");
+            }
+            catch (Exception ex) when (ex is IOException or NotSupportedException or ArgumentException)
+            {
+                return Fallback(path, FormatEnglishIoReason("create", ex));
             }
         }
 
@@ -52,15 +61,39 @@ internal static class SettingsLoader
         {
             json = File.ReadAllText(path);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        catch (UnauthorizedAccessException)
         {
-            return Fallback(path, $"Failed to read settings file: {ex.Message}");
+            return Fallback(path, "Access denied while reading settings file.");
+        }
+        catch (Exception ex) when (ex is IOException or NotSupportedException or ArgumentException)
+        {
+            return Fallback(path, FormatEnglishIoReason("read", ex));
         }
 
         return Parse(json, path);
     }
 
-    internal static TerminalSettings Parse(string json, string path)
+    internal static TerminalSettings Parse(string json, string path, TerminalSettings? baseDefaults = null)
+    {
+        var defaults = baseDefaults ?? EmbeddedDefaults.Value;
+        return ParseCore(json, path, defaults, strictEmbedded: false);
+    }
+
+    private static TerminalSettings LoadEmbeddedDefaults()
+    {
+        var json = ReadEmbeddedDefaults();
+        var parsed = ParseCore(json, EmbeddedResourceName, TerminalSettings.Default, strictEmbedded: true);
+        if (parsed.Warning is { } warning)
+            throw new InvalidOperationException($"Embedded default settings are invalid: {warning.Reason}");
+
+        return parsed;
+    }
+
+    private static TerminalSettings ParseCore(
+        string json,
+        string path,
+        TerminalSettings defaults,
+        bool strictEmbedded)
     {
         JsonDocument document;
         try
@@ -69,18 +102,21 @@ internal static class SettingsLoader
         }
         catch (JsonException ex)
         {
-            return Fallback(path, $"Invalid JSON: {ex.Message}");
+            var location = ex.LineNumber is long line && ex.BytePositionInLine is long col
+                ? string.Create(CultureInfo.InvariantCulture, $" at line {line + 1}, position {col + 1}")
+                : "";
+            return Fallback(path, $"Invalid JSON syntax{location}.", defaults);
         }
 
         using (document)
         {
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
-                return Fallback(path, "Settings root must be a JSON object.");
+                return Fallback(path, "Settings root must be a JSON object.", defaults);
 
             int? schemaVersion = null;
             Dictionary<string, string?>? rawKeybindings = null;
-            var showKeyHints = TerminalSettings.Default.ShowKeyHints;
+            var showKeyHints = defaults.ShowKeyHints;
 
             foreach (var property in root.EnumerateObject())
             {
@@ -89,13 +125,13 @@ internal static class SettingsLoader
                     case "schemaVersion":
                         if (property.Value.ValueKind != JsonValueKind.Number ||
                             !property.Value.TryGetInt32(out var version))
-                            return Fallback(path, "Property 'schemaVersion' must be an integer.");
+                            return Fallback(path, "Property 'schemaVersion' must be an integer.", defaults);
                         schemaVersion = version;
                         break;
 
                     case "keybindings":
                         if (property.Value.ValueKind != JsonValueKind.Object)
-                            return Fallback(path, "Property 'keybindings' must be an object.");
+                            return Fallback(path, "Property 'keybindings' must be an object.", defaults);
 
                         rawKeybindings = new Dictionary<string, string?>(StringComparer.Ordinal);
                         foreach (var binding in property.Value.EnumerateObject())
@@ -110,7 +146,7 @@ internal static class SettingsLoader
                             }
                             else
                             {
-                                return Fallback(path, $"Keybinding '{binding.Name}' must be a string or null.");
+                                return Fallback(path, $"Keybinding '{binding.Name}' must be a string or null.", defaults);
                             }
                         }
 
@@ -118,39 +154,61 @@ internal static class SettingsLoader
 
                     case "ui":
                         if (property.Value.ValueKind != JsonValueKind.Object)
-                            return Fallback(path, "Property 'ui' must be an object.");
+                            return Fallback(path, "Property 'ui' must be an object.", defaults);
 
                         foreach (var uiProp in property.Value.EnumerateObject())
                         {
                             if (uiProp.Name == "showKeyHints")
                             {
                                 if (uiProp.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
-                                    return Fallback(path, "Property 'ui.showKeyHints' must be a boolean.");
+                                    return Fallback(path, "Property 'ui.showKeyHints' must be a boolean.", defaults);
                                 showKeyHints = uiProp.Value.GetBoolean();
                             }
                             else
                             {
-                                return Fallback(path, $"Unknown property 'ui.{uiProp.Name}'.");
+                                return Fallback(path, $"Unknown property 'ui.{uiProp.Name}'.", defaults);
                             }
                         }
 
                         break;
 
                     default:
-                        return Fallback(path, $"Unknown property '{property.Name}'.");
+                        return Fallback(path, $"Unknown property '{property.Name}'.", defaults);
                 }
             }
 
             if (schemaVersion is null)
-                return Fallback(path, "Missing required property 'schemaVersion'.");
+                return Fallback(path, "Missing required property 'schemaVersion'.", defaults);
 
             if (schemaVersion != SupportedSchemaVersion)
-                return Fallback(path, $"Unsupported schemaVersion {schemaVersion}. Expected {SupportedSchemaVersion}.");
+            {
+                return Fallback(
+                    path,
+                    string.Create(CultureInfo.InvariantCulture, $"Unsupported schemaVersion {schemaVersion}. Expected {SupportedSchemaVersion}."),
+                    defaults);
+            }
 
-            if (!CommandKeyBindings.TryBuild(rawKeybindings, out var bindings, out var bindingsError))
-                return Fallback(path, bindingsError);
+            CommandKeyBindings? bindings;
+            string? bindingsError;
+            string? nonFatalWarning = null;
+            if (strictEmbedded)
+            {
+                if (rawKeybindings is null)
+                    return Fallback(path, "Missing 'keybindings' in embedded defaults.", defaults);
 
-            return new TerminalSettings(bindings, showKeyHints);
+                if (!CommandKeyBindings.TryBuildStrict(rawKeybindings, out bindings, out bindingsError))
+                    return Fallback(path, bindingsError, defaults);
+            }
+            else
+            {
+                if (!CommandKeyBindings.TryBuild(rawKeybindings, out bindings, out bindingsError, out nonFatalWarning, defaults.KeyBindings))
+                    return Fallback(path, bindingsError, defaults);
+            }
+
+            return new TerminalSettings(
+                bindings,
+                showKeyHints,
+                nonFatalWarning is not null ? new SettingsWarning(path, nonFatalWarning, UsedDefaults: false) : null);
         }
     }
 
@@ -183,7 +241,7 @@ internal static class SettingsLoader
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
             {
                 path = configured;
-                error = $"Invalid {ConfigDirEnvironmentVariable}: {ex.Message}";
+                error = $"Invalid {ConfigDirEnvironmentVariable} path.";
                 return false;
             }
         }
@@ -201,6 +259,9 @@ internal static class SettingsLoader
         return true;
     }
 
-    private static TerminalSettings Fallback(string path, string reason) =>
-        TerminalSettings.Default with { Warning = new SettingsWarning(path, reason) };
+    private static string FormatEnglishIoReason(string verb, Exception ex) =>
+        string.Create(CultureInfo.InvariantCulture, $"Failed to {verb} settings file (error 0x{ex.HResult:X8}).");
+
+    private static TerminalSettings Fallback(string path, string reason, TerminalSettings? defaults = null) =>
+        (defaults ?? EmbeddedDefaults.Value) with { Warning = new SettingsWarning(path, reason) };
 }

@@ -158,4 +158,55 @@ public class FileNameAndDialogTests
         hasFocusAfterEmptyEnter.Should().BeTrue();
         dialog.SubmittedName.Should().Be(".gitignore");
     }
+
+    [Fact]
+    public void NewFolderDialog_AcceptsUnicodeWithDotsRejectsSeparatorsAndSupportsEscCancel()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+
+        using (var dialog = new NewFolderDialog(@"D:\Work\Проекты"))
+        {
+            var focused = false;
+            string? textAfterInvalid = null;
+            string? errorAfterInvalid = null;
+
+            app.Invoke(() =>
+            {
+                focused = dialog.InputField.HasFocus;
+
+                // Empty Enter does not submit
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+                dialog.SubmittedName.Should().BeNull();
+
+                // Nested path separator rejected, entered text preserved
+                dialog.InputField.Text = @"a\b";
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+                textAfterInvalid = dialog.InputField.Text;
+                errorAfterInvalid = dialog.ErrorText;
+
+                // Valid Unicode name with space and dot submits verbatim
+                dialog.InputField.Text = "Релиз 1.2";
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            });
+
+            app.Run(dialog);
+            focused.Should().BeTrue();
+            textAfterInvalid.Should().Be(@"a\b");
+            errorAfterInvalid.Should().NotBeNullOrWhiteSpace();
+            dialog.SubmittedName.Should().Be("Релиз 1.2");
+        }
+
+        using (var cancelled = new NewFolderDialog(@"D:\Work"))
+        {
+            app.Invoke(() =>
+            {
+                cancelled.InputField.Text = "Temp";
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+            });
+
+            app.Run(cancelled);
+            cancelled.SubmittedName.Should().BeNull();
+        }
+    }
 }

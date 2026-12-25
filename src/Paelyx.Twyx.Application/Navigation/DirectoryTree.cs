@@ -53,35 +53,106 @@ internal sealed class DirectoryTree
         return null;
     }
 
-    public List<BranchNode> FindRefreshTargets(IReadOnlyCollection<string> affectedDirectories)
+    public List<BranchNode> FindRefreshTargets(
+        IReadOnlyCollection<string> affectedDirectories,
+        IReadOnlyCollection<string>? deletedPaths = null)
     {
         var targets = new List<BranchNode>();
-        CollectRefreshTargets(_root, affectedDirectories, targets);
+        CollectRefreshTargets(_root, affectedDirectories, deletedPaths, targets);
         return targets;
     }
 
     private static void CollectRefreshTargets(
         BranchNode node,
         IReadOnlyCollection<string> affectedDirectories,
+        IReadOnlyCollection<string>? deletedPaths,
         List<BranchNode> targets)
     {
-        if (!node.IsAttached || node.Listing is null)
+        if (!node.IsAttached)
             return;
 
-        if (node.State is BranchState.Expanded or BranchState.Empty)
+        var matchesAffected = false;
+        foreach (var dir in affectedDirectories)
         {
-            foreach (var dir in affectedDirectories)
+            if (PathComparison.AreEqual(node.Path, dir))
             {
-                if (PathComparison.AreEqual(node.Path, dir))
+                matchesAffected = true;
+                break;
+            }
+        }
+
+        if (!matchesAffected && deletedPaths is not null)
+        {
+            foreach (var deleted in deletedPaths)
+            {
+                var deletedParent = PathComparison.GetParentPath(deleted);
+                if (deletedParent is not null && PathComparison.AreEqual(node.Path, deletedParent))
                 {
-                    targets.Add(node);
+                    matchesAffected = true;
                     break;
                 }
             }
         }
 
+        if (matchesAffected)
+        {
+            if (node.State == BranchState.Loading)
+                node.NeedsRefreshAfterLoad = true;
+            else if (node.Listing is not null && node.State is BranchState.Expanded or BranchState.Empty)
+                targets.Add(node);
+        }
+
         foreach (var child in node.Children)
-            CollectRefreshTargets(child, affectedDirectories, targets);
+            CollectRefreshTargets(child, affectedDirectories, deletedPaths, targets);
+    }
+
+    /// <summary>
+    /// Applies a rename or move to the tree. If the root itself is inside OldPath, rewrites the whole tree.
+    /// If a child branch moved to a DIFFERENT parent directory, detaches it from its old parent so reconciliation
+    /// never confuses its new name with a sibling under the old parent!
+    /// </summary>
+    public bool ApplyPathRename(PathRename rename)
+    {
+        if (PathComparison.IsSameOrDescendant(_root.Path, rename.OldPath))
+            return _root.RewritePaths(rename.OldPath, rename.NewPath);
+
+        var oldParent = PathComparison.GetParentPath(rename.OldPath);
+        var newParent = PathComparison.GetParentPath(rename.NewPath);
+        var sameParent = oldParent is not null && newParent is not null && PathComparison.AreEqual(oldParent, newParent);
+
+        var changed = ApplyRenameToChildren(_root, rename, sameParent);
+        if (changed)
+            RebuildIndex();
+        return changed;
+    }
+
+    private static bool ApplyRenameToChildren(BranchNode parent, PathRename rename, bool sameParent)
+    {
+        var changed = false;
+        for (var i = parent.Children.Count - 1; i >= 0; i--)
+        {
+            var child = parent.Children[i];
+            if (PathComparison.AreEqual(child.Path, rename.OldPath))
+            {
+                if (sameParent)
+                {
+                    changed |= child.RewritePaths(rename.OldPath, rename.NewPath);
+                }
+                else
+                {
+                    // Branch moved to a different parent: detach it from the old parent!
+                    child.CancelAndDetach();
+                    parent.Children.RemoveAt(i);
+                    changed = true;
+                }
+            }
+            else if (PathComparison.IsSameOrDescendant(rename.OldPath, child.Path))
+            {
+                changed |= ApplyRenameToChildren(child, rename, sameParent);
+            }
+        }
+
+        return changed;
     }
 
     public bool TryReconcileNode(BranchNode node, DirectoryListing newListing, PathRename? renamedPath)
@@ -117,13 +188,27 @@ internal sealed class DirectoryTree
 
         foreach (var child in oldChildren)
         {
+            // Never match a child whose path no longer belongs under this parent directory!
+            var childParent = PathComparison.GetParentPath(child.Path);
+            if (childParent is null || !PathComparison.AreEqual(childParent, node.Path))
+            {
+                child.CancelAndDetach();
+                continue;
+            }
+
             var oldName = Path.GetFileName(Path.TrimEndingDirectorySeparator(child.Path));
             var lookupName = oldName;
 
             if (renamedPath is not null &&
-                PathComparison.AreEqual(child.Path, renamedPath.OldPath) &&
-                PathComparison.AreEqual(PathComparison.GetParentPath(renamedPath.NewPath), node.Path))
+                PathComparison.AreEqual(child.Path, renamedPath.OldPath))
             {
+                var renamedNewParent = PathComparison.GetParentPath(renamedPath.NewPath);
+                if (renamedNewParent is null || !PathComparison.AreEqual(renamedNewParent, node.Path))
+                {
+                    child.CancelAndDetach();
+                    continue;
+                }
+
                 lookupName = Path.GetFileName(Path.TrimEndingDirectorySeparator(renamedPath.NewPath));
             }
 
@@ -151,9 +236,6 @@ internal sealed class DirectoryTree
         return true;
     }
 
-    public bool RewritePaths(string oldPrefix, string newPrefix) =>
-        _root.RewritePaths(oldPrefix, newPrefix);
-
     public ExpandOutcome Expand(int row, Func<BranchNode, DirectoryReadRequest> createRequest)
     {
         var (owner, entryIndex) = Locate(row);
@@ -174,6 +256,7 @@ internal sealed class DirectoryTree
                 case BranchState.Collapsed:
                     existing.State = BranchState.Loading;
                     existing.Error = null;
+                    existing.NeedsRefreshAfterLoad = false;
                     existing.PendingRead = createRequest(existing);
                     RebuildIndex();
                     return ExpandOutcome.Started(existing.PendingRead);

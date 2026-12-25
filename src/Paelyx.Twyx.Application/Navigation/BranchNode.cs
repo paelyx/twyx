@@ -12,6 +12,7 @@ internal sealed class BranchNode(BranchNode? parent, int indexInParent, string p
     public DirectoryListing? Listing { get; set; }
     public DirectoryReadRequest? PendingRead { get; set; }
     public DirectoryReadRequest? PendingRefresh { get; set; }
+    public bool NeedsRefreshAfterLoad { get; set; }
     public bool IsAttached { get; private set; } = true;
     public bool IsExpanded => State != BranchState.Collapsed;
     public List<BranchNode> Children { get; } = [];
@@ -83,6 +84,7 @@ internal sealed class BranchNode(BranchNode? parent, int indexInParent, string p
     public void CancelAndDetach()
     {
         IsAttached = false;
+        NeedsRefreshAfterLoad = false;
         var pending = PendingRead;
         PendingRead = null;
         pending?.Cancel();

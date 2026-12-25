@@ -10,7 +10,6 @@ public sealed partial class FileSystemOperations : IFileOperations
     private const int ErrorFileNotFound = 2;
     private const int ErrorPathNotFound = 3;
     private const int ErrorAccessDenied = 5;
-    private const int ErrorNotSameDevice = 17;
     private const int ErrorSharingViolation = 32;
     private const int ErrorFileExists = 80;
     private const int ErrorAlreadyExists = 183;
@@ -41,7 +40,6 @@ public sealed partial class FileSystemOperations : IFileOperations
             return FileOperationResult.Failure(
                 FileOperationKind.Rename,
                 FileOperationErrorCode.InvalidPath,
-                $"Invalid name: '{newName}'.",
                 sourcePath: displaySource);
         }
 
@@ -51,7 +49,6 @@ public sealed partial class FileSystemOperations : IFileOperations
             return FileOperationResult.Failure(
                 FileOperationKind.Rename,
                 FileOperationErrorCode.InvalidPath,
-                "Cannot rename a root directory.",
                 sourcePath: displaySource);
         }
 
@@ -63,10 +60,8 @@ public sealed partial class FileSystemOperations : IFileOperations
                 inspection.Win32Error == ErrorAccessDenied
                     ? FileOperationErrorCode.AccessDenied
                     : FileOperationErrorCode.NotFound,
-                inspection.Win32Error == ErrorAccessDenied
-                    ? $"Access denied: {displaySource}"
-                    : $"Item not found: {displaySource}",
-                sourcePath: displaySource);
+                sourcePath: displaySource,
+                win32Error: inspection.Win32Error);
         }
 
         if (inspection.IsUnsupportedReparsePoint)
@@ -74,7 +69,6 @@ public sealed partial class FileSystemOperations : IFileOperations
             return FileOperationResult.Failure(
                 FileOperationKind.Rename,
                 FileOperationErrorCode.UnsupportedReparsePoint,
-                $"Unsupported link or reparse point: {displaySource}",
                 sourcePath: displaySource);
         }
 
@@ -95,15 +89,12 @@ public sealed partial class FileSystemOperations : IFileOperations
 
         if (isCaseOnly)
         {
-            // Case-only match does NOT automatically imply conflict; check object identity
-            // (handles case-sensitive NTFS directories where file.txt and File.txt can both exist!).
             var targetInspection = ReparsePointInspector.Inspect(targetPath);
             if (targetInspection.Exists && !FileIdentity.AreSameObject(displaySource, targetPath))
             {
                 return FileOperationResult.Failure(
                     FileOperationKind.Rename,
                     FileOperationErrorCode.NameAlreadyExists,
-                    "Name already exists",
                     sourcePath: displaySource,
                     targetPath: targetPath);
             }
@@ -116,7 +107,6 @@ public sealed partial class FileSystemOperations : IFileOperations
                 return FileOperationResult.Failure(
                     FileOperationKind.Rename,
                     FileOperationErrorCode.NameAlreadyExists,
-                    "Name already exists",
                     sourcePath: displaySource,
                     targetPath: targetPath);
             }
@@ -138,10 +128,11 @@ public sealed partial class FileSystemOperations : IFileOperations
 
         var err = Marshal.GetLastPInvokeError();
 
-        // Some non-NTFS filesystems (e.g. FAT32/exFAT) may reject direct case-only rename with ERROR_ALREADY_EXISTS.
         if (isCaseOnly && err is ErrorAlreadyExists or ErrorFileExists)
         {
-            var twoStep = TryTwoStepCaseRename(parentDir, displaySource, targetPath, srcWin32, dstWin32, newName);
+            var twoStep = TryTwoStepCaseRename(
+                parentDir, displaySource, targetPath, srcWin32, dstWin32, newName,
+                static (src, dst) => MoveFileExW(src, dst, dwFlags: 0) ? 0 : Marshal.GetLastPInvokeError());
             if (twoStep is not null)
                 return twoStep;
         }
@@ -159,7 +150,6 @@ public sealed partial class FileSystemOperations : IFileOperations
             return FileOperationResult.Failure(
                 FileOperationKind.CreateFile,
                 FileOperationErrorCode.InvalidPath,
-                $"Invalid file name: '{fileName}'.",
                 targetPath: displayParent);
         }
 
@@ -169,7 +159,6 @@ public sealed partial class FileSystemOperations : IFileOperations
             return FileOperationResult.Failure(
                 FileOperationKind.CreateFile,
                 FileOperationErrorCode.ParentNotFound,
-                $"Target folder does not exist: {displayParent}",
                 targetPath: displayParent);
         }
 
@@ -180,7 +169,6 @@ public sealed partial class FileSystemOperations : IFileOperations
             return FileOperationResult.Failure(
                 FileOperationKind.CreateFile,
                 FileOperationErrorCode.NameAlreadyExists,
-                "Name already exists",
                 targetPath: targetPath);
         }
 
@@ -209,8 +197,8 @@ public sealed partial class FileSystemOperations : IFileOperations
                 return FileOperationResult.Failure(
                     FileOperationKind.CreateFile,
                     FileOperationErrorCode.NameAlreadyExists,
-                    "Name already exists",
-                    targetPath: targetPath);
+                    targetPath: targetPath,
+                    win32Error: win32);
             }
 
             if (win32 is ErrorPathNotFound or ErrorFileNotFound)
@@ -218,24 +206,74 @@ public sealed partial class FileSystemOperations : IFileOperations
                 return FileOperationResult.Failure(
                     FileOperationKind.CreateFile,
                     FileOperationErrorCode.ParentNotFound,
-                    $"Target folder does not exist: {displayParent}",
-                    targetPath: targetPath);
+                    targetPath: targetPath,
+                    win32Error: win32);
             }
 
             return FileOperationResult.Failure(
                 FileOperationKind.CreateFile,
                 FileOperationErrorCode.IoError,
-                ex.Message,
-                targetPath: targetPath);
+                targetPath: targetPath,
+                win32Error: win32);
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or SecurityException)
         {
             return FileOperationResult.Failure(
                 FileOperationKind.CreateFile,
                 FileOperationErrorCode.AccessDenied,
-                $"Access denied: {targetPath}",
                 targetPath: targetPath);
         }
+    }
+
+    public FileOperationResult CreateDirectory(string parentDirectory, string folderName, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+
+        var displayParent = Win32PathHelper.ToDisplayPath(parentDirectory);
+        if (EntryNameValidator.ValidateSingleName(folderName) is not null)
+        {
+            return FileOperationResult.Failure(
+                FileOperationKind.CreateDirectory,
+                FileOperationErrorCode.InvalidPath,
+                targetPath: displayParent);
+        }
+
+        var parentInspection = ReparsePointInspector.Inspect(displayParent);
+        if (!parentInspection.Exists || !parentInspection.IsDirectory)
+        {
+            return FileOperationResult.Failure(
+                FileOperationKind.CreateDirectory,
+                parentInspection.Win32Error == ErrorAccessDenied
+                    ? FileOperationErrorCode.AccessDenied
+                    : FileOperationErrorCode.ParentNotFound,
+                targetPath: displayParent,
+                win32Error: parentInspection.Win32Error == 0 ? null : parentInspection.Win32Error);
+        }
+
+        var targetPath = Path.Combine(displayParent, folderName);
+        if (ReparsePointInspector.Inspect(targetPath).Exists)
+        {
+            return FileOperationResult.Failure(
+                FileOperationKind.CreateDirectory,
+                FileOperationErrorCode.NameAlreadyExists,
+                targetPath: targetPath);
+        }
+
+        var targetWin32 = Win32PathHelper.ToExtendedPath(targetPath);
+        if (CreateDirectoryW(targetWin32, 0))
+        {
+            return FileOperationResult.Success(
+                FileOperationKind.CreateDirectory,
+                targetPath: targetPath,
+                refreshPlan: new OperationRefreshPlan(
+                    [displayParent],
+                    SelectionKind: RefreshSelectionKind.SelectName,
+                    TargetParentPath: displayParent,
+                    TargetEntryName: folderName));
+        }
+
+        var err = Marshal.GetLastPInvokeError();
+        return MapWin32Failure(FileOperationKind.CreateDirectory, err, null, targetPath);
     }
 
     public FileOperationResult Copy(
@@ -258,13 +296,14 @@ public sealed partial class FileSystemOperations : IFileOperations
         CancellationToken token) =>
         DeleteEngine.ExecuteDeletePermanently(targetPath, reportProgress, token);
 
-    private static FileOperationResult? TryTwoStepCaseRename(
+    internal static FileOperationResult? TryTwoStepCaseRename(
         string parentDir,
         string displaySource,
         string targetPath,
         string srcWin32,
         string dstWin32,
-        string newName)
+        string newName,
+        Func<string, string, int> moveWin32)
     {
         for (var attempt = 0; attempt < 8; attempt++)
         {
@@ -272,15 +311,16 @@ public sealed partial class FileSystemOperations : IFileOperations
             var tempPath = Path.Combine(parentDir, tempName);
             var tempWin32 = Win32PathHelper.ToExtendedPath(tempPath);
 
-            if (!MoveFileExW(srcWin32, tempWin32, dwFlags: 0))
+            var step1Err = moveWin32(srcWin32, tempWin32);
+            if (step1Err != 0)
             {
-                var step1Err = Marshal.GetLastPInvokeError();
                 if (step1Err is ErrorAlreadyExists or ErrorFileExists)
                     continue;
                 return MapWin32Failure(FileOperationKind.Rename, step1Err, displaySource, targetPath);
             }
 
-            if (MoveFileExW(tempWin32, dstWin32, dwFlags: 0))
+            var step2Err = moveWin32(tempWin32, dstWin32);
+            if (step2Err == 0)
             {
                 return FileOperationResult.Success(
                     FileOperationKind.Rename,
@@ -294,9 +334,23 @@ public sealed partial class FileSystemOperations : IFileOperations
                         RenamedPath: new PathRename(displaySource, targetPath)));
             }
 
-            var step2Err = Marshal.GetLastPInvokeError();
-            // Roll back temp name to original name.
-            MoveFileExW(tempWin32, srcWin32, dwFlags: 0);
+            // Roll back temp name to original name and verify rollback succeeded!
+            var rollbackErr = moveWin32(tempWin32, srcWin32);
+            if (rollbackErr != 0)
+            {
+                return FileOperationResult.Failure(
+                    FileOperationKind.Rename,
+                    FileOperationErrorCode.PartialCompletion,
+                    sourcePath: displaySource,
+                    targetPath: targetPath,
+                    cleanupFailedPath: tempPath,
+                    win32Error: rollbackErr,
+                    refreshPlan: new OperationRefreshPlan(
+                        [parentDir],
+                        SelectionKind: RefreshSelectionKind.PreserveCurrent,
+                        RenamedPath: new PathRename(displaySource, tempPath)));
+            }
+
             return MapWin32Failure(FileOperationKind.Rename, step2Err, displaySource, targetPath);
         }
 
@@ -307,22 +361,32 @@ public sealed partial class FileSystemOperations : IFileOperations
         FileOperationKind kind,
         int win32Error,
         string? sourcePath,
-        string? targetPath)
+        string? targetPath,
+        FileOperationPhase? failedPhase = null)
     {
-        var (code, message) = win32Error switch
+        var code = win32Error switch
         {
-            ErrorAlreadyExists or ErrorFileExists => (FileOperationErrorCode.NameAlreadyExists, "Name already exists"),
-            ErrorFileNotFound => (FileOperationErrorCode.NotFound, $"Item not found: {sourcePath ?? targetPath}"),
-            ErrorPathNotFound => (FileOperationErrorCode.ParentNotFound, $"Path not found: {targetPath ?? sourcePath}"),
-            ErrorAccessDenied => (FileOperationErrorCode.AccessDenied, $"Access denied: {targetPath ?? sourcePath}"),
-            ErrorSharingViolation => (FileOperationErrorCode.AccessDenied, $"Item is in use by another process: {sourcePath ?? targetPath}"),
-            _ => (FileOperationErrorCode.IoError, $"File system error ({win32Error}): {Marshal.GetPInvokeErrorMessage(win32Error)}")
+            ErrorAlreadyExists or ErrorFileExists => FileOperationErrorCode.NameAlreadyExists,
+            ErrorFileNotFound => FileOperationErrorCode.NotFound,
+            ErrorPathNotFound => FileOperationErrorCode.ParentNotFound,
+            ErrorAccessDenied or ErrorSharingViolation => FileOperationErrorCode.AccessDenied,
+            _ => FileOperationErrorCode.IoError
         };
 
-        return FileOperationResult.Failure(kind, code, message, sourcePath: sourcePath, targetPath: targetPath);
+        return FileOperationResult.Failure(
+            kind,
+            code,
+            sourcePath: sourcePath,
+            targetPath: targetPath,
+            win32Error: win32Error,
+            failedPhase: failedPhase);
     }
 
     [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static partial bool MoveFileExW(string lpExistingFileName, string lpNewFileName, uint dwFlags);
+
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CreateDirectoryW(string lpPathName, nint lpSecurityAttributes);
 }

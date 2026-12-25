@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Operations;
 
@@ -20,13 +21,22 @@ internal static partial class CopyEngine
     private const uint FileAttributeDirectory = 0x00000010;
     private const uint FileAttributeReparsePoint = 0x00000400;
 
+    private const uint DeleteAccess = 0x00010000;
+    private const uint FileReadAttributes = 0x00000080;
+    private const uint FileWriteAttributes = 0x00000100;
+    private const uint FileShareRead = 0x00000001;
+    private const uint OpenExisting = 3;
+    private const uint FileFlagBackupSemantics = 0x02000000;
+    private const uint FileFlagOpenReparsePoint = 0x00200000;
+
     public static CopyExecutionResult ExecuteCopy(
         FileOperationKind kind,
         string sourcePath,
         string destinationPath,
         Action<FileOperationProgress> reportProgress,
         CancellationToken token,
-        bool captureSnapshot = false)
+        bool captureSnapshot = false,
+        Action<string>? beforeCleanupHookForTest = null)
     {
         var displaySource = Win32PathHelper.ToDisplayPath(sourcePath);
         var displayDest = Win32PathHelper.ToDisplayPath(destinationPath);
@@ -44,12 +54,16 @@ internal static partial class CopyEngine
         if (scan.Error is not null)
             return new CopyExecutionResult(scan.Error, null);
 
-        // 2. Stage copy next to destination with short unique name (~twyx-<random>.tmp)
-        var (stagingPath, stagingId, createErr) = CreateStagingRoot(kind, destParent, sourceInspection.IsDirectory, displaySource, displayDest);
+        // 2. Stage copy next to destination with short unique name (~twyx-<random>.tmp).
+        // Track ONLY objects actually created by Twyx along with their verified FileObjectId.
+        var ownedTracker = new OwnedStagingTracker();
+        var (stagingPath, createErr) = AllocateStagingRoot(
+            kind, destParent, sourceInspection.IsDirectory, displaySource, displayDest, ownedTracker);
         if (createErr is not null || stagingPath is null)
             return new CopyExecutionResult(createErr!, null);
 
         var copiedFiles = captureSnapshot ? new List<CopiedFileRecord>(scan.Files.Count) : null;
+        var copiedDirs = captureSnapshot ? new List<CopiedDirectoryRecord>(scan.Directories.Count) : null;
         var stopwatch = Stopwatch.StartNew();
         long completedBytes = 0;
         var completedItems = 0;
@@ -72,45 +86,88 @@ internal static partial class CopyEngine
                     totalItems,
                     stopwatch,
                     reportProgress,
-                    token);
+                    ownedTracker,
+                    token,
+                    out var createdDstId);
 
                 if (copyErr is not null)
-                    return CleanupAndFail(copyErr, stagingPath, stagingId, sourceInspection.IsDirectory);
+                    return CleanupAndFail(copyErr, stagingPath, ownedTracker, beforeCleanupHookForTest);
 
                 if (captureSnapshot)
                 {
-                    if (!FileIdentity.TryGet(stagingPath, out var dstId))
+                    if (createdDstId is null && !FileIdentity.TryGet(stagingPath, out var queriedId))
                     {
                         var idErr = FileOperationResult.Failure(
                             kind,
                             FileOperationErrorCode.IoError,
-                            $"Could not verify created file identity: {stagingPath}",
                             sourcePath: displaySource,
-                            targetPath: displayDest);
-                        return CleanupAndFail(idErr, stagingPath, stagingId, sourceInspection.IsDirectory);
+                            targetPath: displayDest,
+                            failedPhase: FileOperationPhase.Copying);
+                        return CleanupAndFail(idErr, stagingPath, ownedTracker, beforeCleanupHookForTest);
                     }
-
-                    copiedFiles!.Add(new CopiedFileRecord(
-                        file.FullPath,
-                        "",
-                        displayDest,
-                        file.Size,
-                        file.LastWriteTimeUtc,
-                        file.Id,
-                        dstId));
+                    else
+                    {
+                        var finalDstId = createdDstId ?? (FileIdentity.TryGet(stagingPath, out var q) ? q : default);
+                        copiedFiles!.Add(new CopiedFileRecord(
+                            file.FullPath,
+                            "",
+                            displayDest,
+                            file.Size,
+                            file.LastWriteTimeUtc,
+                            file.Id,
+                            finalDstId));
+                    }
                 }
             }
             else
             {
-                // Create all directories first (including empty directories)
+                // Record root staging directory for snapshot (its FileObjectId is preserved on same-volume MoveFileExW publish).
+                if (captureSnapshot && ownedTracker.RootDirectoryId is { } rootDestId)
+                {
+                    var rootSrc = scan.Directories[0];
+                    copiedDirs!.Add(new CopiedDirectoryRecord(
+                        rootSrc.FullPath,
+                        displayDest,
+                        rootSrc.Id,
+                        rootDestId,
+                        rootSrc.Depth));
+                }
+
+                // Create all subdirectories explicitly via CreateDirectoryW (no silent nested creation) and track every ID.
                 foreach (var dir in scan.Directories)
                 {
                     token.ThrowIfCancellationRequested();
                     if (dir.RelativePath.Length == 0)
                         continue;
 
-                    var targetDir = Path.Combine(stagingPath, dir.RelativePath);
-                    Directory.CreateDirectory(Win32PathHelper.ToExtendedPath(targetDir));
+                    var stagedDir = Path.Combine(stagingPath, dir.RelativePath);
+                    var stagedDirWin32 = Win32PathHelper.ToExtendedPath(stagedDir);
+                    if (!CreateDirectoryW(stagedDirWin32, 0))
+                    {
+                        var err = Marshal.GetLastPInvokeError();
+                        var mapped = FileSystemOperations.MapWin32Failure(kind, err, dir.FullPath, stagedDir, FileOperationPhase.Copying);
+                        return CleanupAndFail(mapped, stagingPath, ownedTracker, beforeCleanupHookForTest);
+                    }
+
+                    if (!FileIdentity.TryGet(stagedDir, out var createdDirId))
+                    {
+                        var err = Marshal.GetLastPInvokeError();
+                        var mapped = FileSystemOperations.MapWin32Failure(kind, err == 0 ? ErrorAccessDenied : err, dir.FullPath, stagedDir, FileOperationPhase.Copying);
+                        return CleanupAndFail(mapped, stagingPath, ownedTracker, beforeCleanupHookForTest);
+                    }
+
+                    ownedTracker.RecordCreated(stagedDir, createdDirId, isDirectory: true);
+
+                    if (captureSnapshot)
+                    {
+                        copiedDirs!.Add(new CopiedDirectoryRecord(
+                            dir.FullPath,
+                            Path.Combine(displayDest, dir.RelativePath),
+                            dir.Id,
+                            createdDirId,
+                            dir.Depth));
+                    }
+
                     completedItems++;
                     if (totalBytes == 0)
                     {
@@ -127,7 +184,7 @@ internal static partial class CopyEngine
                     }
                 }
 
-                // Copy each file via CopyFileExW
+                // Copy each file via CopyFileExW with COPY_FILE_FAIL_IF_EXISTS.
                 foreach (var file in scan.Files)
                 {
                     token.ThrowIfCancellationRequested();
@@ -143,25 +200,32 @@ internal static partial class CopyEngine
                         totalItems,
                         stopwatch,
                         reportProgress,
-                        token);
+                        ownedTracker,
+                        token,
+                        out var createdFileId);
 
                     if (copyErr is not null)
-                        return CleanupAndFail(copyErr, stagingPath, stagingId, sourceInspection.IsDirectory);
+                        return CleanupAndFail(copyErr, stagingPath, ownedTracker, beforeCleanupHookForTest);
 
                     completedBytes += file.Size;
                     completedItems++;
 
                     if (captureSnapshot)
                     {
-                        if (!FileIdentity.TryGet(stagedFile, out var dstId))
+                        FileObjectId dstId;
+                        if (createdFileId is { } captured)
+                        {
+                            dstId = captured;
+                        }
+                        else if (!FileIdentity.TryGet(stagedFile, out dstId))
                         {
                             var idErr = FileOperationResult.Failure(
                                 kind,
                                 FileOperationErrorCode.IoError,
-                                $"Could not verify created file identity: {stagedFile}",
                                 sourcePath: displaySource,
-                                targetPath: displayDest);
-                            return CleanupAndFail(idErr, stagingPath, stagingId, sourceInspection.IsDirectory);
+                                targetPath: displayDest,
+                                failedPhase: FileOperationPhase.Copying);
+                            return CleanupAndFail(idErr, stagingPath, ownedTracker, beforeCleanupHookForTest);
                         }
 
                         copiedFiles!.Add(new CopiedFileRecord(
@@ -183,8 +247,9 @@ internal static partial class CopyEngine
                     FileOperationErrorCode.Cancelled,
                     sourcePath: displaySource,
                     targetPath: displayDest,
-                    cancelled: true);
-                return CleanupAndFail(cancelResult, stagingPath, stagingId, sourceInspection.IsDirectory);
+                    cancelled: true,
+                    failedPhase: FileOperationPhase.Copying);
+                return CleanupAndFail(cancelResult, stagingPath, ownedTracker, beforeCleanupHookForTest);
             }
 
             // 3. Publish staging object to final destination atomically without overwrite!
@@ -196,26 +261,24 @@ internal static partial class CopyEngine
                 var existsErr = FileOperationResult.Failure(
                     kind,
                     FileOperationErrorCode.NameAlreadyExists,
-                    "Name already exists",
                     sourcePath: displaySource,
-                    targetPath: displayDest);
-                return CleanupAndFail(existsErr, stagingPath, stagingId, sourceInspection.IsDirectory);
+                    targetPath: displayDest,
+                    failedPhase: FileOperationPhase.Copying);
+                return CleanupAndFail(existsErr, stagingPath, ownedTracker, beforeCleanupHookForTest);
             }
 
             if (!FileSystemOperations.MoveFileExW(stagingWin32, destWin32, dwFlags: 0))
             {
                 var publishErr = Marshal.GetLastPInvokeError();
-                var mapped = FileSystemOperations.MapWin32Failure(kind, publishErr, displaySource, displayDest);
-                return CleanupAndFail(mapped, stagingPath, stagingId, sourceInspection.IsDirectory);
+                var mapped = FileSystemOperations.MapWin32Failure(kind, publishErr, displaySource, displayDest, FileOperationPhase.Copying);
+                return CleanupAndFail(mapped, stagingPath, ownedTracker, beforeCleanupHookForTest);
             }
 
-            // Published! Build snapshot for cross-volume move if requested.
             CopySnapshot? snapshot = null;
             if (captureSnapshot)
             {
-                var dirsBottomUp = scan.Directories
+                var dirsBottomUp = copiedDirs!
                     .OrderByDescending(static d => d.Depth)
-                    .Select(static d => d.FullPath)
                     .ToList();
 
                 snapshot = new CopySnapshot(
@@ -243,8 +306,9 @@ internal static partial class CopyEngine
                 FileOperationErrorCode.Cancelled,
                 sourcePath: displaySource,
                 targetPath: displayDest,
-                cancelled: true);
-            return CleanupAndFail(cancelResult, stagingPath, stagingId, sourceInspection.IsDirectory);
+                cancelled: true,
+                failedPhase: FileOperationPhase.Copying);
+            return CleanupAndFail(cancelResult, stagingPath, ownedTracker, beforeCleanupHookForTest);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -254,10 +318,11 @@ internal static partial class CopyEngine
             var failResult = FileOperationResult.Failure(
                 kind,
                 code,
-                ex.Message,
                 sourcePath: displaySource,
-                targetPath: displayDest);
-            return CleanupAndFail(failResult, stagingPath, stagingId, sourceInspection.IsDirectory);
+                targetPath: displayDest,
+                win32Error: ex.HResult & 0xFFFF,
+                failedPhase: FileOperationPhase.Copying);
+            return CleanupAndFail(failResult, stagingPath, ownedTracker, beforeCleanupHookForTest);
         }
     }
 
@@ -275,11 +340,9 @@ internal static partial class CopyEngine
                 sourceInspection.Win32Error == ErrorAccessDenied
                     ? FileOperationErrorCode.AccessDenied
                     : FileOperationErrorCode.NotFound,
-                sourceInspection.Win32Error == ErrorAccessDenied
-                    ? $"Access denied: {displaySource}"
-                    : $"Item not found: {displaySource}",
                 sourcePath: displaySource,
-                targetPath: displayDest);
+                targetPath: displayDest,
+                win32Error: sourceInspection.Win32Error);
         }
 
         if (sourceInspection.IsUnsupportedReparsePoint)
@@ -287,7 +350,6 @@ internal static partial class CopyEngine
             return FileOperationResult.Failure(
                 kind,
                 FileOperationErrorCode.UnsupportedReparsePoint,
-                $"Unsupported link or reparse point: {displaySource}",
                 sourcePath: displaySource,
                 targetPath: displayDest);
         }
@@ -298,7 +360,6 @@ internal static partial class CopyEngine
             return FileOperationResult.Failure(
                 kind,
                 FileOperationErrorCode.InvalidPath,
-                $"Invalid destination path: {displayDest}",
                 sourcePath: displaySource,
                 targetPath: displayDest);
         }
@@ -309,7 +370,6 @@ internal static partial class CopyEngine
             return FileOperationResult.Failure(
                 kind,
                 FileOperationErrorCode.ParentNotFound,
-                $"Destination folder does not exist: {destParent}",
                 sourcePath: displaySource,
                 targetPath: displayDest);
         }
@@ -320,7 +380,6 @@ internal static partial class CopyEngine
             return FileOperationResult.Failure(
                 kind,
                 FileOperationErrorCode.SameObject,
-                "Source and destination refer to the same item.",
                 sourcePath: displaySource,
                 targetPath: displayDest);
         }
@@ -333,7 +392,6 @@ internal static partial class CopyEngine
                 return FileOperationResult.Failure(
                     kind,
                     FileOperationErrorCode.DestinationInsideSource,
-                    "Cannot place a folder inside itself.",
                     sourcePath: displaySource,
                     targetPath: displayDest);
             }
@@ -345,7 +403,6 @@ internal static partial class CopyEngine
             return FileOperationResult.Failure(
                 kind,
                 FileOperationErrorCode.NameAlreadyExists,
-                "Name already exists",
                 sourcePath: displaySource,
                 targetPath: displayDest);
         }
@@ -362,9 +419,7 @@ internal static partial class CopyEngine
         while (!string.IsNullOrEmpty(current))
         {
             if (FileIdentity.TryGet(current, out var candidateId) &&
-                candidateId.VolumeSerialNumber == sourceId.VolumeSerialNumber &&
-                candidateId.FileIndexHigh == sourceId.FileIndexHigh &&
-                candidateId.FileIndexLow == sourceId.FileIndexLow)
+                FileIdentity.SameId(candidateId, sourceId))
             {
                 return true;
             }
@@ -394,98 +449,95 @@ internal static partial class CopyEngine
             token.ThrowIfCancellationRequested();
             if (!TryInspectFileMetadata(displaySource, out var size, out var lastWrite, out var id, out var isRo, out var metaErr))
             {
-                return ScanResult.Failed(FileSystemOperations.MapWin32Failure(kind, metaErr, displaySource, null));
+                return ScanResult.Failed(FileSystemOperations.MapWin32Failure(kind, metaErr, displaySource, null, FileOperationPhase.Scanning));
             }
 
             files.Add(new ScannedFile(displaySource, "", Path.GetFileName(displaySource), size, lastWrite, id, isRo));
             return new ScanResult(files, dirs, size, null);
         }
 
+        if (!FileIdentity.TryGet(displaySource, out var rootId))
+        {
+            var err = Marshal.GetLastPInvokeError();
+            return ScanResult.Failed(FileSystemOperations.MapWin32Failure(kind, err == 0 ? ErrorAccessDenied : err, displaySource, null, FileOperationPhase.Scanning));
+        }
+
         var queue = new Queue<(string FullPath, string RelativePath, int Depth)>();
-        dirs.Add(new ScannedDir(displaySource, "", Path.GetFileName(Path.TrimEndingDirectorySeparator(displaySource)), 0));
+        dirs.Add(new ScannedDir(displaySource, "", Path.GetFileName(Path.TrimEndingDirectorySeparator(displaySource)), 0, rootId));
         queue.Enqueue((displaySource, "", 0));
 
         while (queue.Count > 0)
         {
             token.ThrowIfCancellationRequested();
             var (currentDir, currentRel, depth) = queue.Dequeue();
+            FileOperationResult? entryError = null;
 
-            var searchPattern = Path.Combine(Win32PathHelper.ToExtendedPath(currentDir), "*");
-            var handle = FindFirstFileExW(searchPattern, FindExInfoBasic, out var data, FindExSearchNameMatch, 0, 0);
-            if (handle == new nint(-1))
+            var enumErr = Win32DirectoryEnumerator.Enumerate(currentDir, data =>
             {
-                var err = Marshal.GetLastPInvokeError();
-                if (err == ErrorFileNotFound)
-                    continue; // empty directory
-                return ScanResult.Failed(FileSystemOperations.MapWin32Failure(kind, err, currentDir, null));
-            }
+                var name = data.GetFileName();
+                var fullChild = Path.Combine(currentDir, name);
+                var relChild = currentRel.Length == 0 ? name : Path.Combine(currentRel, name);
+                var attrs = data.dwFileAttributes;
 
-            try
-            {
-                do
+                if ((attrs & FileAttributeReparsePoint) != 0 &&
+                    !ReparsePointInspector.IsSupportedTransparentReparseTag(data.dwReserved0))
                 {
-                    token.ThrowIfCancellationRequested();
-                    var name = data.GetFileName();
-                    if (name is "." or "..")
-                        continue;
-
-                    var fullChild = Path.Combine(currentDir, name);
-                    var relChild = currentRel.Length == 0 ? name : Path.Combine(currentRel, name);
-                    var attrs = data.dwFileAttributes;
-                    var isReparse = (attrs & FileAttributeReparsePoint) != 0;
-                    if (isReparse && !ReparsePointInspector.IsSupportedTransparentReparseTag(data.dwReserved0))
-                    {
-                        return ScanResult.Failed(FileOperationResult.Failure(
-                            kind,
-                            FileOperationErrorCode.UnsupportedReparsePoint,
-                            $"Unsupported link or reparse point: {fullChild}",
-                            sourcePath: fullChild));
-                    }
-
-                    var childIsDir = (attrs & FileAttributeDirectory) != 0;
-                    if (childIsDir)
-                    {
-                        dirs.Add(new ScannedDir(fullChild, relChild, name, depth + 1));
-                        queue.Enqueue((fullChild, relChild, depth + 1));
-                    }
-                    else
-                    {
-                        var size = data.FileSize;
-                        var lastWrite = data.ftLastWriteTime.ToDateTimeUtc();
-                        var isRo = (attrs & FileAttributeReadOnly) != 0;
-                        if (!FileIdentity.TryGet(fullChild, out var id))
-                        {
-                            var idErr = Marshal.GetLastPInvokeError();
-                            return ScanResult.Failed(FileSystemOperations.MapWin32Failure(kind, idErr == 0 ? ErrorAccessDenied : idErr, fullChild, null));
-                        }
-
-                        files.Add(new ScannedFile(fullChild, relChild, name, size, lastWrite, id, isRo));
-                        totalBytes += size;
-                    }
-
-                    reportProgress(new FileOperationProgress(
+                    entryError = FileOperationResult.Failure(
                         kind,
-                        FileOperationPhase.Scanning,
-                        TotalItems: dirs.Count + files.Count,
-                        IsIndeterminate: true,
-                        CanCancel: true));
-                } while (FindNextFileW(handle, out data));
-            }
-            finally
-            {
-                FindClose(handle);
-            }
+                        FileOperationErrorCode.UnsupportedReparsePoint,
+                        sourcePath: fullChild,
+                        failedPhase: FileOperationPhase.Scanning);
+                    return false;
+                }
+
+                if (!FileIdentity.TryGet(fullChild, out var childId))
+                {
+                    var idErr = Marshal.GetLastPInvokeError();
+                    entryError = FileSystemOperations.MapWin32Failure(kind, idErr == 0 ? ErrorAccessDenied : idErr, fullChild, null, FileOperationPhase.Scanning);
+                    return false;
+                }
+
+                var childIsDir = (attrs & FileAttributeDirectory) != 0;
+                if (childIsDir)
+                {
+                    dirs.Add(new ScannedDir(fullChild, relChild, name, depth + 1, childId));
+                    queue.Enqueue((fullChild, relChild, depth + 1));
+                }
+                else
+                {
+                    var size = data.FileSize;
+                    var lastWrite = data.ftLastWriteTime.ToDateTimeUtc();
+                    var isRo = (attrs & FileAttributeReadOnly) != 0;
+                    files.Add(new ScannedFile(fullChild, relChild, name, size, lastWrite, childId, isRo));
+                    totalBytes += size;
+                }
+
+                reportProgress(new FileOperationProgress(
+                    kind,
+                    FileOperationPhase.Scanning,
+                    TotalItems: dirs.Count + files.Count,
+                    IsIndeterminate: true,
+                    CanCancel: true));
+                return true;
+            }, token);
+
+            if (entryError is not null)
+                return ScanResult.Failed(entryError);
+
+            if (enumErr != 0)
+                return ScanResult.Failed(FileSystemOperations.MapWin32Failure(kind, enumErr, currentDir, null, FileOperationPhase.Scanning));
         }
 
         return new ScanResult(files, dirs, totalBytes, null);
     }
 
-    private static (string? StagingPath, FileObjectId? StagingId, FileOperationResult? Error) CreateStagingRoot(
+    private static (string? StagingPath, FileOperationResult? Error) AllocateStagingRoot(
         FileOperationKind kind,
         string destParent,
         bool isDirectory,
         string displaySource,
-        string displayDest)
+        string displayDest,
+        OwnedStagingTracker ownedTracker)
     {
         for (var attempt = 0; attempt < 16; attempt++)
         {
@@ -497,27 +549,33 @@ internal static partial class CopyEngine
                 continue;
 
             if (!isDirectory)
-                return (candidate, null, null);
+                return (candidate, null);
 
             if (CreateDirectoryW(candidateWin32, 0))
             {
-                FileIdentity.TryGet(candidate, out var id);
-                return (candidate, id, null);
+                if (!FileIdentity.TryGet(candidate, out var id))
+                {
+                    var idErr = Marshal.GetLastPInvokeError();
+                    return (null, FileSystemOperations.MapWin32Failure(kind, idErr == 0 ? ErrorAccessDenied : idErr, displaySource, displayDest, FileOperationPhase.Copying));
+                }
+
+                ownedTracker.RecordCreated(candidate, id, isDirectory: true, isRoot: true);
+                return (candidate, null);
             }
 
             var err = Marshal.GetLastPInvokeError();
             if (err is ErrorAlreadyExists or ErrorFileExists)
                 continue;
 
-            return (null, null, FileSystemOperations.MapWin32Failure(kind, err, displaySource, displayDest));
+            return (null, FileSystemOperations.MapWin32Failure(kind, err, displaySource, displayDest, FileOperationPhase.Copying));
         }
 
-        return (null, null, FileOperationResult.Failure(
+        return (null, FileOperationResult.Failure(
             kind,
             FileOperationErrorCode.IoError,
-            $"Could not allocate a temporary path in: {destParent}",
             sourcePath: displaySource,
-            targetPath: displayDest));
+            targetPath: displayDest,
+            failedPhase: FileOperationPhase.Copying));
     }
 
     private static FileOperationResult? CopySingleFile(
@@ -531,11 +589,14 @@ internal static partial class CopyEngine
         int totalItems,
         Stopwatch stopwatch,
         Action<FileOperationProgress> reportProgress,
-        CancellationToken token)
+        OwnedStagingTracker ownedTracker,
+        CancellationToken token,
+        out FileObjectId? createdDestId)
     {
         var srcWin32 = Win32PathHelper.ToExtendedPath(sourceFile);
         var dstWin32 = Win32PathHelper.ToExtendedPath(destFile);
         var cancelFlag = 0;
+        FileObjectId? capturedId = null;
 
         uint OnProgress(
             long totalFileSize,
@@ -548,6 +609,14 @@ internal static partial class CopyEngine
             nint hDestinationFile,
             nint lpData)
         {
+            // Capture the destination FileObjectId directly from the handle created by CopyFileExW!
+            // If destFile already existed before CopyFileExW, COPY_FILE_FAIL_IF_EXISTS fails BEFORE OnProgress runs.
+            if (capturedId is null && FileIdentity.TryGetFromRawHandle(hDestinationFile, out var id))
+            {
+                capturedId = id;
+                ownedTracker.RecordCreated(destFile, id, isDirectory: false);
+            }
+
             if (token.IsCancellationRequested)
             {
                 Volatile.Write(ref cancelFlag, 1);
@@ -578,8 +647,18 @@ internal static partial class CopyEngine
         GC.KeepAlive(callback);
 
         if (ok)
-            return null;
+        {
+            if (capturedId is null && FileIdentity.TryGet(destFile, out var idAfter))
+            {
+                capturedId = idAfter;
+                ownedTracker.RecordCreated(destFile, idAfter, isDirectory: false);
+            }
 
+            createdDestId = capturedId;
+            return null;
+        }
+
+        createdDestId = capturedId;
         var err = Marshal.GetLastPInvokeError();
         if (err == ErrorRequestAborted || token.IsCancellationRequested)
         {
@@ -588,113 +667,31 @@ internal static partial class CopyEngine
                 FileOperationErrorCode.Cancelled,
                 sourcePath: sourceFile,
                 targetPath: destFile,
-                cancelled: true);
+                cancelled: true,
+                failedPhase: FileOperationPhase.Copying);
         }
 
-        return FileSystemOperations.MapWin32Failure(kind, err, sourceFile, destFile);
+        return FileSystemOperations.MapWin32Failure(kind, err, sourceFile, destFile, FileOperationPhase.Copying);
     }
 
     private static CopyExecutionResult CleanupAndFail(
         FileOperationResult failure,
         string stagingPath,
-        FileObjectId? stagingId,
-        bool isDirectory)
+        OwnedStagingTracker ownedTracker,
+        Action<string>? beforeCleanupHookForTest)
     {
-        var cleanupFailedPath = TryCleanupOwnStaging(stagingPath, stagingId, isDirectory);
+        beforeCleanupHookForTest?.Invoke(stagingPath);
+        var cleanupFailedPath = ownedTracker.CleanupAllOwned();
         if (cleanupFailedPath is not null)
         {
-            failure = failure with { CleanupFailedPath = cleanupFailedPath };
+            var destParent = PathComparison.GetParentPath(stagingPath);
+            var refreshPlan = failure.RefreshPlan ?? (!string.IsNullOrEmpty(destParent)
+                ? new OperationRefreshPlan([destParent], SelectionKind: RefreshSelectionKind.PreserveCurrent)
+                : null);
+            failure = failure with { CleanupFailedPath = cleanupFailedPath, RefreshPlan = refreshPlan };
         }
 
         return new CopyExecutionResult(failure, null);
-    }
-
-    internal static string? TryCleanupOwnStaging(string stagingPath, FileObjectId? expectedId, bool isDirectory)
-    {
-        var inspection = ReparsePointInspector.Inspect(stagingPath);
-        if (!inspection.Exists)
-            return null;
-
-        // Verify we only ever delete our own temporary object!
-        if (expectedId is { } expected &&
-            (!FileIdentity.TryGet(stagingPath, out var actual) ||
-             actual.VolumeSerialNumber != expected.VolumeSerialNumber ||
-             actual.FileIndexHigh != expected.FileIndexHigh ||
-             actual.FileIndexLow != expected.FileIndexLow))
-        {
-            return stagingPath;
-        }
-
-        try
-        {
-            if (!isDirectory)
-            {
-                ClearReadOnlyAndDeleteFile(stagingPath);
-                return null;
-            }
-
-            DeleteOwnStagingDirectoryRecursive(stagingPath);
-            return null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return stagingPath;
-        }
-    }
-
-    private static void DeleteOwnStagingDirectoryRecursive(string dirPath)
-    {
-        var extended = Win32PathHelper.ToExtendedPath(dirPath);
-        var search = Path.Combine(extended, "*");
-        var handle = FindFirstFileExW(search, FindExInfoBasic, out var data, FindExSearchNameMatch, 0, 0);
-        if (handle != new nint(-1))
-        {
-            try
-            {
-                do
-                {
-                    var name = data.GetFileName();
-                    if (name is "." or "..")
-                        continue;
-
-                    var child = Path.Combine(dirPath, name);
-                    if ((data.dwFileAttributes & FileAttributeDirectory) != 0)
-                        DeleteOwnStagingDirectoryRecursive(child);
-                    else
-                        ClearReadOnlyAndDeleteFile(child);
-                } while (FindNextFileW(handle, out data));
-            }
-            finally
-            {
-                FindClose(handle);
-            }
-        }
-
-        var attrs = GetFileAttributesW(extended);
-        if (attrs != uint.MaxValue && (attrs & FileAttributeReadOnly) != 0)
-            SetFileAttributesW(extended, attrs & ~FileAttributeReadOnly);
-
-        if (!RemoveDirectoryW(extended))
-        {
-            var err = Marshal.GetLastPInvokeError();
-            if (err != ErrorFileNotFound)
-                throw new IOException($"Could not remove temporary directory '{dirPath}' (Win32 {err}).");
-        }
-    }
-
-    private static void ClearReadOnlyAndDeleteFile(string filePath)
-    {
-        var extended = Win32PathHelper.ToExtendedPath(filePath);
-        var attrs = GetFileAttributesW(extended);
-        if (attrs != uint.MaxValue && (attrs & FileAttributeReadOnly) != 0)
-            SetFileAttributesW(extended, attrs & ~FileAttributeReadOnly);
-
-        if (!DeleteFileW(extended))
-        {
-            var err = Marshal.GetLastPInvokeError();
-            if (err != ErrorFileNotFound)
-                throw new IOException($"Could not delete temporary file '{filePath}' (Win32 {err}).");
-        }
     }
 
     private static bool TryInspectFileMetadata(
@@ -739,6 +736,82 @@ internal static partial class CopyEngine
     private const int FindExSearchNameMatch = 0;
     private const int ErrorFileNotFound = 2;
 
+    private sealed class OwnedStagingTracker
+    {
+        private readonly List<OwnedEntry> _created = [];
+        public FileObjectId? RootDirectoryId { get; private set; }
+
+        public void RecordCreated(string fullPath, FileObjectId id, bool isDirectory, bool isRoot = false)
+        {
+            if (isRoot && isDirectory)
+                RootDirectoryId = id;
+            _created.Add(new OwnedEntry(fullPath, id, isDirectory));
+        }
+
+        /// <summary>
+        /// Deletes ONLY objects explicitly created by Twyx, in reverse creation order (leaves to root),
+        /// verifying FileObjectId and non-reparse status on an open handle before clearing ReadOnly or deleting.
+        /// Never traverses unknown entries, never follows junctions, and leaves foreign items intact.
+        /// </summary>
+        public string? CleanupAllOwned()
+        {
+            string? firstFailedPath = null;
+
+            for (var i = _created.Count - 1; i >= 0; i--)
+            {
+                var entry = _created[i];
+                if (!TryDeleteOwnedEntry(entry))
+                    firstFailedPath ??= entry.FullPath;
+            }
+
+            return firstFailedPath;
+        }
+
+        private static bool TryDeleteOwnedEntry(OwnedEntry entry)
+        {
+            var extended = Win32PathHelper.ToExtendedPath(entry.FullPath);
+            var flags = FileFlagOpenReparsePoint | (entry.IsDirectory ? FileFlagBackupSemantics : 0u);
+
+            using var handle = CreateFileW(
+                extended,
+                DeleteAccess | FileReadAttributes | FileWriteAttributes,
+                FileShareRead,
+                0,
+                OpenExisting,
+                flags,
+                0);
+
+            if (handle.IsInvalid)
+            {
+                var err = Marshal.GetLastPInvokeError();
+                return err == ErrorFileNotFound;
+            }
+
+            if (!FileIdentity.TryGetFromHandle(handle, out var currentId))
+                return false;
+
+            // Never touch an object whose identity changed or became a reparse point!
+            if (!FileIdentity.SameId(currentId, entry.Id))
+                return false;
+
+            if ((currentId.Attributes & FileAttributeReparsePoint) != 0)
+                return false;
+
+            var isCurrentlyDir = (currentId.Attributes & FileAttributeDirectory) != 0;
+            if (isCurrentlyDir != entry.IsDirectory)
+                return false;
+
+            // Clear ReadOnly ONLY on our verified owned temporary handle.
+            if (!FileIdentity.TryClearReadOnlyOnHandle(handle, currentId.Attributes, out _))
+                return false;
+
+            // Delete the verified handle directly (for directories, only succeeds if empty!).
+            return FileIdentity.TryMarkForDeletion(handle, out _);
+        }
+
+        private readonly record struct OwnedEntry(string FullPath, FileObjectId Id, bool IsDirectory);
+    }
+
     private sealed record ScannedFile(
         string FullPath,
         string RelativePath,
@@ -752,7 +825,8 @@ internal static partial class CopyEngine
         string FullPath,
         string RelativePath,
         string Name,
-        int Depth);
+        int Depth,
+        FileObjectId Id);
 
     private sealed record ScanResult(
         List<ScannedFile> Files,
@@ -789,6 +863,16 @@ internal static partial class CopyEngine
     private static partial bool CreateDirectoryW(string lpPathName, nint lpSecurityAttributes);
 
     [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    private static partial SafeFileHandle CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        nint lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        nint hTemplateFile);
+
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     private static partial nint FindFirstFileExW(
         string lpFileName,
         int fInfoLevelId,
@@ -799,24 +883,5 @@ internal static partial class CopyEngine
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool FindNextFileW(nint hFindFile, out Win32FindDataW lpFindFileData);
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool FindClose(nint hFindFile);
-
-    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
-    private static partial uint GetFileAttributesW(string lpFileName);
-
-    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool SetFileAttributesW(string lpFileName, uint dwFileAttributes);
-
-    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool DeleteFileW(string lpFileName);
-
-    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool RemoveDirectoryW(string lpPathName);
 }

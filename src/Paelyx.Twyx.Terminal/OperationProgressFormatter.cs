@@ -37,7 +37,7 @@ internal static class OperationProgressFormatter
         if (progress.Phase == FileOperationPhase.Scanning)
         {
             var text = progress.TotalItems > 0
-                ? $"Scanning… {spinner}  {progress.TotalItems} items"
+                ? string.Create(CultureInfo.InvariantCulture, $"Scanning… {spinner}  {progress.TotalItems} items")
                 : $"Scanning… {spinner}";
             return AppendCancel(text, cancelHint, maxColumns);
         }
@@ -55,10 +55,10 @@ internal static class OperationProgressFormatter
                 : progress.TotalItems > 0
                     ? (int)Math.Clamp(progress.ItemsProcessed * 100 / progress.TotalItems, 0, 100)
                     : 0;
-            var body = $"Verifying…  {pct}%";
+            var body = string.Create(CultureInfo.InvariantCulture, $"Verifying…  {pct}%");
             if (!string.IsNullOrEmpty(progress.CurrentItemName))
             {
-                var withName = $"Verifying…  {progress.CurrentItemName}  {pct}%";
+                var withName = string.Create(CultureInfo.InvariantCulture, $"Verifying…  {progress.CurrentItemName}  {pct}%");
                 var full = AppendCancel(withName, cancelHint, maxColumns);
                 if (TerminalText.MeasureColumns(full) <= maxColumns)
                     return full;
@@ -70,7 +70,7 @@ internal static class OperationProgressFormatter
         if (progress.Phase == FileOperationPhase.RemovingOriginals)
         {
             var text = progress.TotalItems > 0
-                ? $"Removing originals…  {progress.ItemsProcessed} / {progress.TotalItems}"
+                ? string.Create(CultureInfo.InvariantCulture, $"Removing originals…  {progress.ItemsProcessed} / {progress.TotalItems}")
                 : "Removing originals…";
             return AppendCancel(text, cancelHint, maxColumns);
         }
@@ -81,7 +81,7 @@ internal static class OperationProgressFormatter
                 ? (int)Math.Clamp(progress.ItemsProcessed * 100 / progress.TotalItems, 0, 100)
                 : 0;
             var bar = FormatBar(pct);
-            var text = $"Deleting  {bar} {pct}%  {progress.ItemsProcessed} / {progress.TotalItems} items";
+            var text = string.Create(CultureInfo.InvariantCulture, $"Deleting  {bar} {pct}%  {progress.ItemsProcessed} / {progress.TotalItems} items");
             return AppendCancel(text, cancelHint, maxColumns);
         }
 
@@ -97,7 +97,7 @@ internal static class OperationProgressFormatter
         else if (progress.TotalItems > 0)
         {
             percent = (int)Math.Clamp(progress.ItemsProcessed * 100 / progress.TotalItems, 0, 100);
-            statsPart = $"{progress.ItemsProcessed} / {progress.TotalItems} items";
+            statsPart = string.Create(CultureInfo.InvariantCulture, $"{progress.ItemsProcessed} / {progress.TotalItems} items");
         }
         else
         {
@@ -108,8 +108,7 @@ internal static class OperationProgressFormatter
         var progressBar = FormatBar(percent);
         var speedPart = progress.BytesPerSecond is > 0 and double bps ? $"{FormatBytes((long)bps)}/s" : null;
 
-        // Progressive degradation on narrow borders: drop speed first, then item name, then stats, keep bar + cancel.
-        var candidates = new List<string>(4);
+        var candidates = new List<string>(5);
         if (!string.IsNullOrEmpty(progress.CurrentItemName) && speedPart is not null)
             candidates.Add(JoinNonEmpty(action, progress.CurrentItemName, $"{progressBar} {percent}%", statsPart, speedPart, cancelHint));
         if (!string.IsNullOrEmpty(progress.CurrentItemName))
@@ -136,11 +135,12 @@ internal static class OperationProgressFormatter
         {
             FileOperationKind.Rename => $"Renamed to {Path.GetFileName(result.TargetPath ?? "")}",
             FileOperationKind.CreateFile => $"Created {Path.GetFileName(result.TargetPath ?? "")}",
+            FileOperationKind.CreateDirectory => $"Created folder: {Path.GetFileName(result.TargetPath ?? "")}",
             FileOperationKind.Copy => $"Copied {Path.GetFileName(result.TargetPath ?? "")}",
             FileOperationKind.Move => $"Moved {Path.GetFileName(result.TargetPath ?? "")}",
             FileOperationKind.Recycle => $"Moved to Recycle Bin: {Path.GetFileName(result.SourcePath ?? "")}",
             FileOperationKind.DeletePermanently => result.DeletedCount > 1
-                ? $"Deleted {result.DeletedCount} items permanently"
+                ? string.Create(CultureInfo.InvariantCulture, $"Deleted {result.DeletedCount} items permanently")
                 : $"Deleted {Path.GetFileName(result.SourcePath ?? "")} permanently",
             _ => "Done"
         };
@@ -153,7 +153,19 @@ internal static class OperationProgressFormatter
             : $"{FormatKindName(result.Kind)} Failed";
 
         var sb = new StringBuilder();
-        sb.AppendLine(result.Detail ?? DefaultErrorMessage(result.ErrorCode));
+        // Always format user-facing messages in English from structured codes (never echo OS-localized diagnostics).
+        sb.AppendLine(FormatEnglishErrorSummary(result));
+
+        if (result.FailedPhase is { } phase)
+            sb.AppendLine(CultureInfo.InvariantCulture, $"Phase: {FormatPhaseName(phase)}");
+
+        if (result.Win32Error is int code && code != 0)
+        {
+            var formattedCode = code < 0
+                ? string.Create(CultureInfo.InvariantCulture, $"0x{code:X8}")
+                : code.ToString(CultureInfo.InvariantCulture);
+            sb.AppendLine(CultureInfo.InvariantCulture, $"System error code: {formattedCode}");
+        }
 
         if (!string.IsNullOrEmpty(result.SourcePath))
         {
@@ -171,7 +183,7 @@ internal static class OperationProgressFormatter
             sb.Append("Stopped at: ").AppendLine(result.StoppedPath);
 
         if (!string.IsNullOrEmpty(result.CleanupFailedPath))
-            sb.Append("Temporary data remaining: ").AppendLine(result.CleanupFailedPath);
+            sb.Append("Temporary item remaining: ").AppendLine(result.CleanupFailedPath);
 
         if (result.RemainingPaths is { Count: > 0 } remaining)
         {
@@ -196,9 +208,63 @@ internal static class OperationProgressFormatter
         }
 
         return unitIndex == 0
-            ? $"{(long)value} B"
+            ? string.Create(CultureInfo.InvariantCulture, $"{(long)value} B")
             : $"{value.ToString(value >= 10 ? "0" : "0.0", CultureInfo.InvariantCulture)} {units[unitIndex]}";
     }
+
+    private static string FormatEnglishErrorSummary(FileOperationResult result)
+    {
+        if (result.ErrorCode == FileOperationErrorCode.PartialCompletion)
+        {
+            return result.Kind switch
+            {
+                FileOperationKind.Rename when !string.IsNullOrEmpty(result.CleanupFailedPath) =>
+                    "Case rename failed and could not roll back. The item remains at the temporary path below.",
+                FileOperationKind.Move when result.Cancelled =>
+                    "Move was cancelled while removing originals. The destination copy was preserved.",
+                FileOperationKind.Move =>
+                    "Move stopped before removing all originals. The destination copy was preserved.",
+                FileOperationKind.DeletePermanently when result.Cancelled =>
+                    "Permanent deletion was cancelled. Items already deleted cannot be recovered.",
+                FileOperationKind.DeletePermanently =>
+                    "Permanent deletion stopped after an error. Items already deleted cannot be recovered.",
+                _ => "Operation stopped before completing all steps."
+            };
+        }
+
+        return result.ErrorCode switch
+        {
+            FileOperationErrorCode.NameAlreadyExists => "Name already exists.",
+            FileOperationErrorCode.NotFound => "The item could not be found.",
+            FileOperationErrorCode.ParentNotFound => "The target folder does not exist.",
+            FileOperationErrorCode.AccessDenied => "Access denied or item is in use by another process.",
+            FileOperationErrorCode.ReadOnlyProtected => "Cannot modify or remove a read-only file.",
+            FileOperationErrorCode.DestinationInsideSource => "Cannot place a folder inside itself.",
+            FileOperationErrorCode.SameObject => "Source and destination refer to the same item.",
+            FileOperationErrorCode.UnsupportedReparsePoint => "Symbolic links, junctions, and unsupported reparse points are not supported.",
+            FileOperationErrorCode.UnsupportedDirectoryStreams => "Folders with alternate data streams cannot be moved across volumes.",
+            FileOperationErrorCode.RecycleBinUnavailable => "Recycle Bin unavailable. The original item was left in place.",
+            FileOperationErrorCode.VerificationMismatch => "Item changed or failed verification. The original item was preserved.",
+            FileOperationErrorCode.Cancelled => "Operation cancelled.",
+            FileOperationErrorCode.OperationInProgress => "Operation in progress.",
+            FileOperationErrorCode.InvalidPath => "Invalid path or item name.",
+            FileOperationErrorCode.IoError => "A file system I/O error occurred.",
+            _ => "Operation failed."
+        };
+    }
+
+    private static string FormatPhaseName(FileOperationPhase phase) => phase switch
+    {
+        FileOperationPhase.Scanning => "Scanning",
+        FileOperationPhase.Copying => "Copying",
+        FileOperationPhase.Moving => "Moving",
+        FileOperationPhase.Verifying => "Verifying",
+        FileOperationPhase.RemovingOriginals => "Removing originals",
+        FileOperationPhase.Recycling => "Recycling",
+        FileOperationPhase.Deleting => "Deleting",
+        FileOperationPhase.Cancelling => "Cancelling",
+        _ => "Operation"
+    };
 
     private static string FormatBar(int percent)
     {
@@ -223,28 +289,11 @@ internal static class OperationProgressFormatter
     {
         FileOperationKind.Rename => "Rename",
         FileOperationKind.CreateFile => "Create file",
+        FileOperationKind.CreateDirectory => "Create folder",
         FileOperationKind.Copy => "Copy",
         FileOperationKind.Move => "Move",
         FileOperationKind.Recycle => "Recycle",
         FileOperationKind.DeletePermanently => "Delete permanently",
         _ => "Operation"
-    };
-
-    private static string DefaultErrorMessage(FileOperationErrorCode code) => code switch
-    {
-        FileOperationErrorCode.NameAlreadyExists => "Name already exists.",
-        FileOperationErrorCode.NotFound => "The item could not be found.",
-        FileOperationErrorCode.ParentNotFound => "The target folder does not exist.",
-        FileOperationErrorCode.AccessDenied => "Access denied.",
-        FileOperationErrorCode.ReadOnlyProtected => "Cannot modify or remove a read-only file.",
-        FileOperationErrorCode.DestinationInsideSource => "Cannot place a folder inside itself.",
-        FileOperationErrorCode.SameObject => "Source and destination refer to the same item.",
-        FileOperationErrorCode.UnsupportedReparsePoint => "Symbolic links, junctions, and unsupported reparse points are not supported.",
-        FileOperationErrorCode.RecycleBinUnavailable => "Recycle Bin unavailable.",
-        FileOperationErrorCode.VerificationMismatch => "Source and copied file did not match during verification. Originals were preserved.",
-        FileOperationErrorCode.Cancelled => "Operation cancelled.",
-        FileOperationErrorCode.PartialCompletion => "Operation stopped before completing all steps.",
-        FileOperationErrorCode.OperationInProgress => "Operation in progress.",
-        _ => "Operation failed."
     };
 }

@@ -9,10 +9,16 @@ internal static class DirectoryPaneFormatter
     private const string LabelSeparator = "  ";
     private const int MinWidthForInlineLabel = 6;
 
-    public static string Title(DirectoryPane pane, int maxWidth) =>
-        (pane.OpenError ?? pane.RefreshError) is { } error
-            ? TerminalText.Clip(ErrorMessage(error), maxWidth)
-            : TerminalText.Clip(pane.LoadingPath ?? pane.Path, maxWidth, keepEnd: true);
+    public static string Title(DirectoryPane pane, int maxWidth)
+    {
+        if (pane.OpenError is { } openError)
+            return TerminalText.Clip(ErrorMessage(openError), maxWidth);
+
+        if (pane.RefreshError is { } refreshError)
+            return TerminalText.Clip($"{ErrorMessage(refreshError)} (Ctrl+R retry)", maxWidth);
+
+        return TerminalText.Clip(pane.LoadingPath ?? pane.Path, maxWidth, keepEnd: true);
+    }
 
     public static string? Status(DirectoryPane pane) => pane switch
     {

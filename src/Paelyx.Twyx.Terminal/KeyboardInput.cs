@@ -23,10 +23,12 @@ internal static class KeyboardInput
 
         if (key.IsCtrl)
         {
-            return (key.KeyCode & ~KeyCode.CtrlMask) switch
+            var physical = KeyGesture.NormalizePhysicalKey(key);
+            return physical switch
             {
                 KeyCode.CursorUp => NavigationCommand.BranchUp,
                 KeyCode.CursorDown => NavigationCommand.BranchDown,
+                KeyCode.R => NavigationCommand.Refresh,
                 _ => null
             };
         }
@@ -57,7 +59,7 @@ internal static class KeyboardInput
             return false;
 
         if (gesture.Ctrl)
-            return gesture.Key is KeyCode.CursorUp or KeyCode.CursorDown;
+            return gesture.Key is KeyCode.CursorUp or KeyCode.CursorDown or KeyCode.R;
 
         return gesture.Key is
             KeyCode.Q or

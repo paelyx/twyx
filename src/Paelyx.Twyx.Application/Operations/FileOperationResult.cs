@@ -14,7 +14,9 @@ public sealed record FileOperationResult(
     IReadOnlyList<string>? RemainingPaths = null,
     int DeletedCount = 0,
     string? StoppedPath = null,
-    string? CleanupFailedPath = null)
+    string? CleanupFailedPath = null,
+    int? Win32Error = null,
+    FileOperationPhase? FailedPhase = null)
 {
     public static FileOperationResult Success(
         FileOperationKind kind,
@@ -36,9 +38,12 @@ public sealed record FileOperationResult(
         int deletedCount = 0,
         string? stoppedPath = null,
         string? cleanupFailedPath = null,
-        bool cancelled = false) =>
+        bool cancelled = false,
+        int? win32Error = null,
+        FileOperationPhase? failedPhase = null) =>
         new(kind, Succeeded: false, Cancelled: cancelled, ErrorCode: errorCode, Detail: detail,
             SourcePath: sourcePath, TargetPath: targetPath, RefreshPlan: refreshPlan,
             RemainingPaths: remainingPaths, DeletedCount: deletedCount,
-            StoppedPath: stoppedPath, CleanupFailedPath: cleanupFailedPath);
+            StoppedPath: stoppedPath, CleanupFailedPath: cleanupFailedPath,
+            Win32Error: win32Error, FailedPhase: failedPhase);
 }

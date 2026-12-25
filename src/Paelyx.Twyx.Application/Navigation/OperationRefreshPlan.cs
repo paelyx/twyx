@@ -7,4 +7,5 @@ public sealed record OperationRefreshPlan(
     string? TargetParentPath = null,
     string? TargetEntryName = null,
     PathRename? RenamedPath = null,
-    string? DeletedPath = null);
+    string? DeletedPath = null,
+    IReadOnlyCollection<string>? DeletedPaths = null);

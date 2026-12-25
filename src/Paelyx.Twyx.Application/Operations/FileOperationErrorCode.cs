@@ -11,6 +11,7 @@ public enum FileOperationErrorCode
     DestinationInsideSource,
     SameObject,
     UnsupportedReparsePoint,
+    UnsupportedDirectoryStreams,
     RecycleBinUnavailable,
     VerificationMismatch,
     Cancelled,

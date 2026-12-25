@@ -13,6 +13,7 @@ public static class TerminalApp
         FileCommand.Rename,
         FileCommand.Copy,
         FileCommand.Move,
+        FileCommand.NewFolder,
         FileCommand.Recycle,
         FileCommand.DeletePermanently,
         FileCommand.NewFile
@@ -105,10 +106,13 @@ public static class TerminalApp
             {
                 wakeup.Post(app, () =>
                 {
+                    var suffix = warning.UsedDefaults
+                        ? "\n\nDefault settings will be used."
+                        : "";
                     void ShowWarning() => MessageDialog.Show(
                         app,
                         "Settings Warning",
-                        $"Could not load settings from:\n{warning.Path}\n\nReason: {warning.Reason}\n\nDefault settings will be used.");
+                        $"Settings warning for:\n{warning.Path}\n\nReason: {warning.Reason}{suffix}");
 
                     if (coordinator is not null)
                         coordinator.RunModal(ShowWarning);

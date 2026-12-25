@@ -4,12 +4,13 @@ internal static class KeyHintsFormatter
 {
     private static readonly KeyHintDefinition[] Definitions =
     [
-        new(FileCommand.Rename, "Rename", "Ren"),
-        new(FileCommand.Copy, "Copy", "Cp"),
-        new(FileCommand.Move, "Move", "Mv"),
-        new(FileCommand.Recycle, "Recycle", "Rec"),
-        new(FileCommand.DeletePermanently, "Delete", "Del"),
-        new(FileCommand.NewFile, "New", "New")
+        new(FileCommand.Rename, "Rename", "Rename", "Ren"),
+        new(FileCommand.Copy, "Copy", "Copy", "Cp"),
+        new(FileCommand.Move, "Move", "Move", "Mv"),
+        new(FileCommand.NewFolder, "New folder", "Folder", "Folder"),
+        new(FileCommand.Recycle, "Recycle", "Recycle", "Rec"),
+        new(FileCommand.DeletePermanently, "Delete", "Delete", "Del"),
+        new(FileCommand.NewFile, "New file", "File", "File")
     ];
 
     public static string Format(CommandKeyBindings bindings, IReadOnlySet<FileCommand> available, int width)
@@ -17,7 +18,7 @@ internal static class KeyHintsFormatter
         if (width <= 0 || available.Count == 0)
             return "";
 
-        var entries = new List<(string Key, string Label, string ShortLabel)>(Definitions.Length);
+        var entries = new List<(string Key, string Full, string Compact, string Short)>(Definitions.Length);
         foreach (var def in Definitions)
         {
             if (!available.Contains(def.Command))
@@ -26,7 +27,7 @@ internal static class KeyHintsFormatter
             if (bindings.GetGesture(def.Command) is not { } gesture)
                 continue;
 
-            entries.Add((gesture.Format(), def.Label, def.ShortLabel));
+            entries.Add((gesture.Format(), def.Label, def.CompactLabel, def.ShortLabel));
         }
 
         if (entries.Count == 0)
@@ -34,21 +35,28 @@ internal static class KeyHintsFormatter
 
         foreach (var separator in new[] { "   ", "  ", " " })
         {
-            var candidate = Join(entries, useShort: false, separator, entries.Count);
+            var candidate = Join(entries, LabelTier.Full, separator, entries.Count);
             if (TerminalText.MeasureColumns(candidate) <= width)
                 return candidate;
         }
 
         foreach (var separator in new[] { "  ", " " })
         {
-            var candidate = Join(entries, useShort: true, separator, entries.Count);
+            var candidate = Join(entries, LabelTier.Compact, separator, entries.Count);
+            if (TerminalText.MeasureColumns(candidate) <= width)
+                return candidate;
+        }
+
+        foreach (var separator in new[] { "  ", " " })
+        {
+            var candidate = Join(entries, LabelTier.Short, separator, entries.Count);
             if (TerminalText.MeasureColumns(candidate) <= width)
                 return candidate;
         }
 
         for (var count = entries.Count - 1; count >= 1; count--)
         {
-            var candidate = Join(entries, useShort: true, " ", count);
+            var candidate = Join(entries, LabelTier.Short, " ", count);
             if (TerminalText.MeasureColumns(candidate) <= width)
                 return candidate;
         }
@@ -56,9 +64,11 @@ internal static class KeyHintsFormatter
         return "";
     }
 
+    private enum LabelTier { Full, Compact, Short }
+
     private static string Join(
-        List<(string Key, string Label, string ShortLabel)> entries,
-        bool useShort,
+        List<(string Key, string Full, string Compact, string Short)> entries,
+        LabelTier tier,
         string separator,
         int count)
     {
@@ -66,7 +76,13 @@ internal static class KeyHintsFormatter
         for (var i = 0; i < count; i++)
         {
             var entry = entries[i];
-            items[i] = $"{entry.Key} {(useShort ? entry.ShortLabel : entry.Label)}";
+            var label = tier switch
+            {
+                LabelTier.Full => entry.Full,
+                LabelTier.Compact => entry.Compact,
+                _ => entry.Short
+            };
+            items[i] = $"{entry.Key} {label}";
         }
 
         return " " + string.Join(separator, items);

@@ -11,38 +11,48 @@ public class KeyHintsFormatterTests
         FileCommand.Rename,
         FileCommand.Copy,
         FileCommand.Move,
+        FileCommand.NewFolder,
         FileCommand.Recycle,
         FileCommand.DeletePermanently,
         FileCommand.NewFile
     ];
 
     [Fact]
-    public void Format_ShowsDefaultBarOnWideWindow()
+    public void Format_ShowsFullLabelsOnWideWindowAndCompactFolderFileOn80Columns()
     {
-        var line = KeyHintsFormatter.Format(CommandKeyBindings.Default, AllBarCommands, 100);
+        var wide = KeyHintsFormatter.Format(CommandKeyBindings.Default, AllBarCommands, 120);
+        wide.Should().Be(" F2 Rename   F5 Copy   F6 Move   F7 New folder   Del Recycle   Shift+Del Delete   Ctrl+N New file");
 
-        line.Should().Be(" F2 Rename   F5 Copy   F6 Move   Del Recycle   Shift+Del Delete   Ctrl+N New");
+        var compact80 = KeyHintsFormatter.Format(CommandKeyBindings.Default, AllBarCommands, 80);
+        compact80.Should().Be(" F2 Rename F5 Copy F6 Move F7 Folder Del Recycle Shift+Del Delete Ctrl+N File");
+        TerminalText.MeasureColumns(compact80).Should().BeLessThanOrEqualTo(80);
     }
 
     [Fact]
     public void Format_ReflectsCustomBindingsAndOmitsDisabledOrUnavailableCommands()
     {
         CommandKeyBindings.TryBuild(
-            new Dictionary<string, string?> { ["copy"] = "F9", ["deletePermanently"] = null },
+            new Dictionary<string, string?> { ["copy"] = "F9", ["newFolder"] = "F8", ["deletePermanently"] = null },
             out var bindings,
             out _).Should().BeTrue();
 
-        var available = new HashSet<FileCommand> { FileCommand.Rename, FileCommand.Copy, FileCommand.DeletePermanently };
+        var available = new HashSet<FileCommand>
+        {
+            FileCommand.Rename,
+            FileCommand.Copy,
+            FileCommand.NewFolder,
+            FileCommand.DeletePermanently
+        };
         var line = KeyHintsFormatter.Format(bindings!, available, 80);
 
-        line.Should().Be(" F2 Rename   F9 Copy");
+        line.Should().Be(" F2 Rename   F9 Copy   F8 New folder");
     }
 
     [Fact]
     public void Format_ShortensLabelsThenDropsWholeHintsWithoutCuttingModifiers()
     {
-        var narrow = KeyHintsFormatter.Format(CommandKeyBindings.Default, AllBarCommands, 56);
-        TerminalText.MeasureColumns(narrow).Should().BeLessThanOrEqualTo(56);
+        var narrow = KeyHintsFormatter.Format(CommandKeyBindings.Default, AllBarCommands, 64);
+        TerminalText.MeasureColumns(narrow).Should().BeLessThanOrEqualTo(64);
         narrow.Should().Contain("Shift+Del");
 
         var veryNarrow = KeyHintsFormatter.Format(CommandKeyBindings.Default, AllBarCommands, 25);

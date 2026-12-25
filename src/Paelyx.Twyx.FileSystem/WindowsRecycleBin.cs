@@ -20,43 +20,33 @@ public sealed class WindowsRecycleBin : IRecycleBin
     internal static FileOperationResult RecycleInternal(
         string targetPath,
         CancellationToken token,
-        out RecycledItemHandle? recycledHandle)
+        out RecycledItemHandle? recycledHandle,
+        Func<string, string, string, bool, (FileOperationResult Result, RecycledItemHandle? Handle)>? shellInvoker = null)
     {
         recycledHandle = null;
         token.ThrowIfCancellationRequested();
 
         var displayTarget = Win32PathHelper.ToDisplayPath(targetPath);
-        var inspection = ReparsePointInspector.Inspect(displayTarget);
-        if (!inspection.Exists)
-        {
-            return FileOperationResult.Failure(
-                FileOperationKind.Recycle,
-                inspection.Win32Error == ErrorAccessDenied
-                    ? FileOperationErrorCode.AccessDenied
-                    : FileOperationErrorCode.NotFound,
-                inspection.Win32Error == ErrorAccessDenied
-                    ? $"Access denied: {displayTarget}"
-                    : $"Item not found: {displayTarget}",
-                sourcePath: displayTarget);
-        }
 
-        if (inspection.IsUnsupportedReparsePoint)
-        {
-            return FileOperationResult.Failure(
-                FileOperationKind.Recycle,
-                FileOperationErrorCode.UnsupportedReparsePoint,
-                $"Unsupported link or reparse point: {displayTarget}",
-                sourcePath: displayTarget);
-        }
-
-        // Network/UNC paths have no Windows Recycle Bin — leave item untouched immediately.
+        // Check UNC / network paths BEFORE touching the disk or network!
         if (displayTarget.StartsWith(@"\\", StringComparison.Ordinal))
         {
             return FileOperationResult.Failure(
                 FileOperationKind.Recycle,
                 FileOperationErrorCode.RecycleBinUnavailable,
-                $"Recycle Bin unavailable for network path: {displayTarget}",
-                sourcePath: displayTarget);
+                sourcePath: displayTarget,
+                failedPhase: FileOperationPhase.Recycling);
+        }
+
+        // Shell APIs normalize away trailing dots/spaces and could target a neighbor file (e.g. "a" instead of "a.").
+        // Refuse before invoking Shell.
+        if (Win32PathHelper.HasAmbiguousTrailingDotOrSpace(displayTarget))
+        {
+            return FileOperationResult.Failure(
+                FileOperationKind.Recycle,
+                FileOperationErrorCode.RecycleBinUnavailable,
+                sourcePath: displayTarget,
+                failedPhase: FileOperationPhase.Recycling);
         }
 
         var parentDir = PathComparison.GetParentPath(displayTarget);
@@ -65,11 +55,39 @@ public sealed class WindowsRecycleBin : IRecycleBin
             return FileOperationResult.Failure(
                 FileOperationKind.Recycle,
                 FileOperationErrorCode.InvalidPath,
-                $"Cannot recycle root path: {displayTarget}",
-                sourcePath: displayTarget);
+                sourcePath: displayTarget,
+                failedPhase: FileOperationPhase.Recycling);
+        }
+
+        var inspection = ReparsePointInspector.Inspect(displayTarget);
+        if (!inspection.Exists)
+        {
+            return FileOperationResult.Failure(
+                FileOperationKind.Recycle,
+                inspection.Win32Error == ErrorAccessDenied
+                    ? FileOperationErrorCode.AccessDenied
+                    : FileOperationErrorCode.NotFound,
+                sourcePath: displayTarget,
+                win32Error: inspection.Win32Error,
+                failedPhase: FileOperationPhase.Recycling);
+        }
+
+        if (inspection.IsUnsupportedReparsePoint)
+        {
+            return FileOperationResult.Failure(
+                FileOperationKind.Recycle,
+                FileOperationErrorCode.UnsupportedReparsePoint,
+                sourcePath: displayTarget,
+                failedPhase: FileOperationPhase.Recycling);
         }
 
         var shellPath = Win32PathHelper.ToShellPath(displayTarget);
+        if (shellInvoker is not null)
+        {
+            var custom = shellInvoker(shellPath, displayTarget, parentDir, inspection.IsDirectory);
+            recycledHandle = custom.Handle;
+            return custom.Result;
+        }
 
         // Run COM ITransferSource::RecycleItem on a dedicated background STA thread.
         FileOperationResult? staResult = null;
@@ -94,8 +112,8 @@ public sealed class WindowsRecycleBin : IRecycleBin
         return staResult ?? FileOperationResult.Failure(
             FileOperationKind.Recycle,
             FileOperationErrorCode.RecycleBinUnavailable,
-            "Recycle Bin unavailable.",
-            sourcePath: displayTarget);
+            sourcePath: displayTarget,
+            failedPhase: FileOperationPhase.Recycling);
     }
 
     private static FileOperationResult ExecuteOnSta(
@@ -114,8 +132,9 @@ public sealed class WindowsRecycleBin : IRecycleBin
                 return FileOperationResult.Failure(
                     FileOperationKind.Recycle,
                     FileOperationErrorCode.RecycleBinUnavailable,
-                    $"Recycle Bin unavailable (Shell error 0x{hr:X8}): {displayTarget}",
-                    sourcePath: displayTarget);
+                    sourcePath: displayTarget,
+                    win32Error: hr,
+                    failedPhase: FileOperationPhase.Recycling);
             }
 
             hr = item.GetParent(out var parent);
@@ -124,8 +143,9 @@ public sealed class WindowsRecycleBin : IRecycleBin
                 return FileOperationResult.Failure(
                     FileOperationKind.Recycle,
                     FileOperationErrorCode.RecycleBinUnavailable,
-                    $"Recycle Bin unavailable (parent error 0x{hr:X8}): {displayTarget}",
-                    sourcePath: displayTarget);
+                    sourcePath: displayTarget,
+                    win32Error: hr,
+                    failedPhase: FileOperationPhase.Recycling);
             }
 
             hr = parent.BindToHandler(0, in BhidTransfer, in IidITransferSource, out var transferObj);
@@ -134,8 +154,9 @@ public sealed class WindowsRecycleBin : IRecycleBin
                 return FileOperationResult.Failure(
                     FileOperationKind.Recycle,
                     FileOperationErrorCode.RecycleBinUnavailable,
-                    $"Recycle Bin unavailable (transfer handler 0x{hr:X8}): {displayTarget}",
-                    sourcePath: displayTarget);
+                    sourcePath: displayTarget,
+                    win32Error: hr,
+                    failedPhase: FileOperationPhase.Recycling);
             }
 
             var sink = new StrictRecycleAdviseSink();
@@ -144,8 +165,6 @@ public sealed class WindowsRecycleBin : IRecycleBin
             try
             {
                 // Flags = 0 (TSF_NORMAL): NEVER pass TSF_DELETE_RECYCLE_IF_POSSIBLE!
-                // If Recycle Bin is unavailable/disabled/over-limit, FileFailure rejects permanent delete
-                // and leaves the original item untouched.
                 hr = transferSource.RecycleItem(item, parent, flags: 0, out recycledItem);
             }
             finally
@@ -173,16 +192,18 @@ public sealed class WindowsRecycleBin : IRecycleBin
             return FileOperationResult.Failure(
                 FileOperationKind.Recycle,
                 FileOperationErrorCode.RecycleBinUnavailable,
-                $"Recycle Bin unavailable (0x{effectiveHr:X8}). Original item was left in place: {displayTarget}",
-                sourcePath: displayTarget);
+                sourcePath: displayTarget,
+                win32Error: effectiveHr,
+                failedPhase: FileOperationPhase.Recycling);
         }
         catch (COMException ex)
         {
             return FileOperationResult.Failure(
                 FileOperationKind.Recycle,
                 FileOperationErrorCode.RecycleBinUnavailable,
-                $"Recycle Bin unavailable (0x{ex.HResult:X8}). Original item was left in place: {displayTarget}",
-                sourcePath: displayTarget);
+                sourcePath: displayTarget,
+                win32Error: ex.HResult,
+                failedPhase: FileOperationPhase.Recycling);
         }
     }
 
@@ -243,7 +264,6 @@ public sealed class WindowsRecycleBin : IRecycleBin
         public int FileFailure(IShellItem psi, string? pszItem, int hrError, string? pszRename, uint cchRename)
         {
             LastFailureHr = hrError;
-            // Always reject permanent delete fallback or confirmation prompts!
             return CopyEngineEUserCancelled;
         }
 

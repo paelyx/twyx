@@ -13,28 +13,36 @@ public sealed class CommandKeyBindings
             ["rename"] = FileCommand.Rename,
             ["copy"] = FileCommand.Copy,
             ["move"] = FileCommand.Move,
+            ["newFolder"] = FileCommand.NewFolder,
             ["recycle"] = FileCommand.Recycle,
             ["deletePermanently"] = FileCommand.DeletePermanently,
             ["newFile"] = FileCommand.NewFile,
             ["cancelOperation"] = FileCommand.CancelOperation
         }.ToFrozenDictionary(StringComparer.Ordinal);
 
-    private static readonly FrozenDictionary<FileCommand, KeyGesture> DefaultGestures =
+    private static readonly FrozenDictionary<FileCommand, KeyGesture> FallbackGestures =
         new Dictionary<FileCommand, KeyGesture>
         {
             [FileCommand.Rename] = new(KeyCode.F2),
             [FileCommand.Copy] = new(KeyCode.F5),
             [FileCommand.Move] = new(KeyCode.F6),
+            [FileCommand.NewFolder] = new(KeyCode.F7),
             [FileCommand.Recycle] = new(KeyCode.Delete),
             [FileCommand.DeletePermanently] = new(KeyCode.Delete, Shift: true),
             [FileCommand.NewFile] = new(KeyCode.N, Ctrl: true),
             [FileCommand.CancelOperation] = new(KeyCode.Esc)
         }.ToFrozenDictionary();
 
+    // Commands added after the initial schemaVersion 1 release. If an older user config omits one of these
+    // and already assigned its default key to another command, keep the user's binding, leave the new command
+    // unbound, and emit a warning instead of discarding the entire user config.
+    private static readonly FrozenSet<FileCommand> BackwardCompatibleDefaults =
+        new HashSet<FileCommand> { FileCommand.NewFolder }.ToFrozenSet();
+
     private readonly FrozenDictionary<FileCommand, KeyGesture> _byCommand;
     private readonly FrozenDictionary<KeyGesture, FileCommand> _byGesture;
 
-    public static CommandKeyBindings Default { get; } = new(DefaultGestures);
+    public static CommandKeyBindings Default { get; } = new(FallbackGestures);
 
     private CommandKeyBindings(IReadOnlyDictionary<FileCommand, KeyGesture> byCommand)
     {
@@ -45,10 +53,21 @@ public sealed class CommandKeyBindings
     public static bool TryBuild(
         IReadOnlyDictionary<string, string?>? overrides,
         [NotNullWhen(true)] out CommandKeyBindings? result,
-        [NotNullWhen(false)] out string? error)
+        [NotNullWhen(false)] out string? error,
+        CommandKeyBindings? baseDefaults = null) =>
+        TryBuild(overrides, out result, out error, out _, baseDefaults);
+
+    public static bool TryBuild(
+        IReadOnlyDictionary<string, string?>? overrides,
+        [NotNullWhen(true)] out CommandKeyBindings? result,
+        [NotNullWhen(false)] out string? error,
+        out string? nonFatalWarning,
+        CommandKeyBindings? baseDefaults = null)
     {
         result = null;
-        var merged = new Dictionary<FileCommand, KeyGesture>(DefaultGestures);
+        nonFatalWarning = null;
+        var merged = new Dictionary<FileCommand, KeyGesture>(baseDefaults?._byCommand ?? FallbackGestures);
+        var explicitlySet = new HashSet<FileCommand>();
 
         if (overrides is not null)
         {
@@ -59,6 +78,8 @@ public sealed class CommandKeyBindings
                     error = $"Unknown keybinding command '{name}'.";
                     return false;
                 }
+
+                explicitlySet.Add(command);
 
                 if (rawValue is null)
                 {
@@ -73,6 +94,32 @@ public sealed class CommandKeyBindings
                 }
 
                 merged[command] = gesture;
+            }
+        }
+
+        // Handle backward-compatible defaults whose key is already taken by an explicit user binding.
+        List<string>? deferredWarnings = null;
+        foreach (var compatCommand in BackwardCompatibleDefaults)
+        {
+            if (explicitlySet.Contains(compatCommand) || !merged.TryGetValue(compatCommand, out var defaultGesture))
+                continue;
+
+            FileCommand? conflictingUserCommand = null;
+            foreach (var (otherCommand, otherGesture) in merged)
+            {
+                if (otherCommand != compatCommand && explicitlySet.Contains(otherCommand) && otherGesture == defaultGesture)
+                {
+                    conflictingUserCommand = otherCommand;
+                    break;
+                }
+            }
+
+            if (conflictingUserCommand is { } owner)
+            {
+                merged.Remove(compatCommand);
+                deferredWarnings ??= [];
+                deferredWarnings.Add(
+                    $"Default key '{defaultGesture.Format()}' for '{compatCommand}' is already assigned to '{owner}'; '{compatCommand}' was left unbound.");
             }
         }
 
@@ -96,7 +143,18 @@ public sealed class CommandKeyBindings
 
         result = new CommandKeyBindings(merged);
         error = null;
+        nonFatalWarning = deferredWarnings is not null ? string.Join(" ", deferredWarnings) : null;
         return true;
+    }
+
+    public static bool TryBuildStrict(
+        IReadOnlyDictionary<string, string?> rawBindings,
+        [NotNullWhen(true)] out CommandKeyBindings? result,
+        [NotNullWhen(false)] out string? error)
+    {
+        result = null;
+        var emptyBase = new CommandKeyBindings(new Dictionary<FileCommand, KeyGesture>());
+        return TryBuild(rawBindings, out result, out error, out _, emptyBase);
     }
 
     public KeyGesture? GetGesture(FileCommand command) =>

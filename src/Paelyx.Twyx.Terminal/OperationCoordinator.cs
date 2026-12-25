@@ -15,6 +15,7 @@ internal sealed class OperationCoordinator : IDisposable
     private readonly Action<Action> _post;
     private readonly FileOperationRunner _runner;
     private readonly Queue<Action> _deferredDialogs = new();
+    private readonly Dictionary<long, OperationContext> _contexts = [];
 
     private Timer? _statusClearTimer;
     private int _spinnerTick;
@@ -22,10 +23,6 @@ internal sealed class OperationCoordinator : IDisposable
     private bool _exitPending;
     private bool _exitDialogOpen;
     private bool _disposed;
-
-    // Context for re-opening inline prompt on NameAlreadyExists
-    private RenameContext? _activeRenameContext;
-    private NewFileContext? _activeNewFileContext;
 
     public OperationCoordinator(
         IApplication app,
@@ -73,6 +70,9 @@ internal sealed class OperationCoordinator : IDisposable
                 break;
             case FileCommand.NewFile:
                 StartNewFileFlow();
+                break;
+            case FileCommand.NewFolder:
+                StartNewFolderFlow();
                 break;
             case FileCommand.Copy:
                 StartTransferFlow(FileOperationKind.Copy);
@@ -132,7 +132,7 @@ internal sealed class OperationCoordinator : IDisposable
         {
             // Operation finished while the exit confirmation dialog was open!
             FlushDeferredDialogs();
-            if (!_disposed)
+            if (!_disposed && _modalDepth == 0 && _deferredDialogs.Count == 0)
                 _app.RequestStop();
         }
     }
@@ -185,14 +185,16 @@ internal sealed class OperationCoordinator : IDisposable
             return;
 
         ClearStatusTimer();
-        _activeRenameContext = ctx with { AttemptedName = submitted };
-        var started = _runner.TryStart(
+        var updatedCtx = ctx with { AttemptedName = submitted };
+        if (_runner.TryStart(
             FileOperationKind.Rename,
-            (_, token) => _operations.Rename(ctx.FullPath, submitted, ctx.IsDirectory, token));
-
-        if (!started)
+            (_, token) => _operations.Rename(ctx.FullPath, submitted, ctx.IsDirectory, token),
+            out var operationId))
         {
-            _activeRenameContext = null;
+            _contexts[operationId] = new OperationContext(ctx.Anchor, Rename: updatedCtx);
+        }
+        else
+        {
             ShowTransientStatus("Operation in progress");
         }
     }
@@ -224,19 +226,60 @@ internal sealed class OperationCoordinator : IDisposable
             return;
 
         ClearStatusTimer();
-        _activeNewFileContext = ctx with { AttemptedName = submitted };
-        var started = _runner.TryStart(
+        var updatedCtx = ctx with { AttemptedName = submitted };
+        if (_runner.TryStart(
             FileOperationKind.CreateFile,
-            (_, token) => _operations.CreateEmptyFile(ctx.TargetDirectory, submitted, token));
-
-        if (!started)
+            (_, token) => _operations.CreateEmptyFile(ctx.TargetDirectory, submitted, token),
+            out var operationId))
         {
-            _activeNewFileContext = null;
+            _contexts[operationId] = new OperationContext(ctx.Anchor, NewFile: updatedCtx);
+        }
+        else
+        {
             ShowTransientStatus("Operation in progress");
         }
     }
 
-    private PaneSelectionAnchor? _activeTransferAnchor;
+    private void StartNewFolderFlow(string? initialText = null, string? initialError = null, NewFolderContext? retryContext = null)
+    {
+        NewFolderContext ctx;
+        if (retryContext is not null)
+        {
+            ctx = retryContext;
+        }
+        else
+        {
+            var pane = _session.Active;
+            if (!pane.IsReadyForDirectoryOperation)
+                return;
+
+            var targetDir = pane.SelectedEntry?.ParentPath ?? pane.Path;
+            ctx = new NewFolderContext(pane.CaptureAnchor(), targetDir);
+        }
+
+        string? submitted = null;
+        RunModal(() =>
+        {
+            submitted = NewFolderDialog.Show(_app, ctx.TargetDirectory, initialText, initialError);
+        });
+
+        if (submitted is null)
+            return;
+
+        ClearStatusTimer();
+        var updatedCtx = ctx with { AttemptedName = submitted };
+        if (_runner.TryStart(
+            FileOperationKind.CreateDirectory,
+            (_, token) => _operations.CreateDirectory(ctx.TargetDirectory, submitted, token),
+            out var operationId))
+        {
+            _contexts[operationId] = new OperationContext(ctx.Anchor, NewFolder: updatedCtx);
+        }
+        else
+        {
+            ShowTransientStatus("Operation in progress");
+        }
+    }
 
     private void StartTransferFlow(FileOperationKind kind)
     {
@@ -261,30 +304,32 @@ internal sealed class OperationCoordinator : IDisposable
                 title,
                 selected.FullPath,
                 fixedBaseDir,
-                _operations.ProbePath);
+                _operations.ProbePath,
+                _post);
         });
 
         if (resolvedDestination is null)
             return;
 
         ClearStatusTimer();
-        _activeTransferAnchor = anchor;
         var initialProgress = new FileOperationProgress(
             kind,
             kind == FileOperationKind.Copy ? FileOperationPhase.Scanning : FileOperationPhase.Moving,
             IsIndeterminate: true,
             CanCancel: true);
 
-        var started = _runner.TryStart(
+        if (_runner.TryStart(
             kind,
             (report, token) => kind == FileOperationKind.Copy
                 ? _operations.Copy(selected.FullPath, resolvedDestination, report, token)
                 : _operations.Move(selected.FullPath, resolvedDestination, report, token),
-            initialProgress);
-
-        if (!started)
+            out var operationId,
+            initialProgress))
         {
-            _activeTransferAnchor = null;
+            _contexts[operationId] = new OperationContext(anchor);
+        }
+        else
+        {
             ShowTransientStatus("Operation in progress");
         }
     }
@@ -319,7 +364,6 @@ internal sealed class OperationCoordinator : IDisposable
             return;
 
         ClearStatusTimer();
-        _activeTransferAnchor = anchor;
         var initialProgress = new FileOperationProgress(
             FileOperationKind.Recycle,
             FileOperationPhase.Recycling,
@@ -327,14 +371,16 @@ internal sealed class OperationCoordinator : IDisposable
             IsIndeterminate: true,
             CanCancel: false);
 
-        var started = _runner.TryStart(
+        if (_runner.TryStart(
             FileOperationKind.Recycle,
             (_, token) => _recycleBin.Recycle(selected.FullPath, token),
-            initialProgress);
-
-        if (!started)
+            out var operationId,
+            initialProgress))
         {
-            _activeTransferAnchor = null;
+            _contexts[operationId] = new OperationContext(anchor);
+        }
+        else
+        {
             ShowTransientStatus("Operation in progress");
         }
     }
@@ -366,21 +412,22 @@ internal sealed class OperationCoordinator : IDisposable
             return;
 
         ClearStatusTimer();
-        _activeTransferAnchor = anchor;
         var initialProgress = new FileOperationProgress(
             FileOperationKind.DeletePermanently,
             FileOperationPhase.Scanning,
             IsIndeterminate: true,
             CanCancel: true);
 
-        var started = _runner.TryStart(
+        if (_runner.TryStart(
             FileOperationKind.DeletePermanently,
             (report, token) => _operations.DeletePermanently(selected.FullPath, report, token),
-            initialProgress);
-
-        if (!started)
+            out var operationId,
+            initialProgress))
         {
-            _activeTransferAnchor = null;
+            _contexts[operationId] = new OperationContext(anchor);
+        }
+        else
+        {
             ShowTransientStatus("Operation in progress");
         }
     }
@@ -403,23 +450,17 @@ internal sealed class OperationCoordinator : IDisposable
         _window.SetFooterText(formatted);
     }
 
-    private void HandleCompleted(FileOperationResult result)
+    private void HandleCompleted(long operationId, FileOperationResult result)
     {
         if (_disposed)
             return;
 
-        var renameCtx = _activeRenameContext;
-        var newFileCtx = _activeNewFileContext;
-        var transferAnchor = _activeTransferAnchor;
-        _activeRenameContext = null;
-        _activeNewFileContext = null;
-        _activeTransferAnchor = null;
+        _contexts.Remove(operationId, out var ctx);
 
         if (result.RefreshPlan is { } plan)
         {
-            var anchor = renameCtx?.Anchor ?? newFileCtx?.Anchor ?? transferAnchor;
-            var enrichedPlan = anchor is not null && plan.OriginAnchor is null
-                ? plan with { OriginAnchor = anchor }
+            var enrichedPlan = ctx?.Anchor is not null && plan.OriginAnchor is null
+                ? plan with { OriginAnchor = ctx.Anchor }
                 : plan;
             _ = _session.RefreshAfterOperationAsync(enrichedPlan);
         }
@@ -436,15 +477,21 @@ internal sealed class OperationCoordinator : IDisposable
         // Inline retry on NameAlreadyExists for Rename / CreateFile
         if (!_exitPending && result.ErrorCode == FileOperationErrorCode.NameAlreadyExists)
         {
-            if (result.Kind == FileOperationKind.Rename && renameCtx is not null)
+            if (result.Kind == FileOperationKind.Rename && ctx?.Rename is { } renameCtx)
             {
                 EnqueueOrShowDialog(() => StartRenameFlow(renameCtx.AttemptedName, "Name already exists", renameCtx));
                 return;
             }
 
-            if (result.Kind == FileOperationKind.CreateFile && newFileCtx is not null)
+            if (result.Kind == FileOperationKind.CreateFile && ctx?.NewFile is { } newFileCtx)
             {
                 EnqueueOrShowDialog(() => StartNewFileFlow(newFileCtx.AttemptedName, "Name already exists", newFileCtx));
+                return;
+            }
+
+            if (result.Kind == FileOperationKind.CreateDirectory && ctx?.NewFolder is { } newFolderCtx)
+            {
+                EnqueueOrShowDialog(() => StartNewFolderFlow(newFolderCtx.AttemptedName, "Name already exists", newFolderCtx));
                 return;
             }
         }
@@ -509,6 +556,12 @@ internal sealed class OperationCoordinator : IDisposable
         _runner.Dispose();
     }
 
+    private sealed record OperationContext(
+        PaneSelectionAnchor Anchor,
+        RenameContext? Rename = null,
+        NewFileContext? NewFile = null,
+        NewFolderContext? NewFolder = null);
+
     private sealed record RenameContext(
         PaneSelectionAnchor Anchor,
         string ParentPath,
@@ -518,6 +571,11 @@ internal sealed class OperationCoordinator : IDisposable
         string? AttemptedName = null);
 
     private sealed record NewFileContext(
+        PaneSelectionAnchor Anchor,
+        string TargetDirectory,
+        string? AttemptedName = null);
+
+    private sealed record NewFolderContext(
         PaneSelectionAnchor Anchor,
         string TargetDirectory,
         string? AttemptedName = null);

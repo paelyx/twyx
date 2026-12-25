@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.FileSystem;
@@ -7,19 +8,14 @@ namespace Paelyx.Twyx.IntegrationTests;
 
 public class CopyOperationTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), $"twyx-copy-{Guid.NewGuid():N}");
+    private readonly TempTestDirectory _temp = new();
     private readonly FileSystemOperations _ops = new();
-
-    public CopyOperationTests()
-    {
-        Directory.CreateDirectory(_root);
-    }
 
     [Fact]
     public void Copy_SingleLargeFileReportsProgressAndMatchesByteForByte()
     {
-        var src = Path.Combine(_root, "source.bin");
-        var dstDir = Path.Combine(_root, "dest");
+        var src = Path.Combine(_temp.RootPath, "source.bin");
+        var dstDir = Path.Combine(_temp.RootPath, "dest");
         Directory.CreateDirectory(dstDir);
         var dst = Path.Combine(dstDir, "source.bin");
 
@@ -30,7 +26,7 @@ public class CopyOperationTests : IDisposable
         var progressReports = new List<FileOperationProgress>();
         var result = _ops.Copy(src, dst, progressReports.Add, CancellationToken.None);
 
-        result.Succeeded.Should().BeTrue(result.Detail);
+        result.Succeeded.Should().BeTrue();
         File.ReadAllBytes(dst).Should().Equal(data);
         File.Exists(src).Should().BeTrue();
         progressReports.Should().Contain(p => p.Phase == FileOperationPhase.Copying && p.TotalBytes == data.Length);
@@ -40,21 +36,20 @@ public class CopyOperationTests : IDisposable
     [Fact]
     public void Copy_DirectoryTreePreservesEmptyFoldersAndRejectsSelfContainment()
     {
-        var srcDir = Path.Combine(_root, "tree");
+        var srcDir = Path.Combine(_temp.RootPath, "tree");
         var emptySub = Path.Combine(srcDir, "empty-folder");
         var nestedDir = Path.Combine(srcDir, "nested", "deep");
         Directory.CreateDirectory(emptySub);
         Directory.CreateDirectory(nestedDir);
         File.WriteAllText(Path.Combine(nestedDir, "notes.txt"), "hello world");
 
-        var dstDir = Path.Combine(_root, "tree-copy");
+        var dstDir = Path.Combine(_temp.RootPath, "tree-copy");
         var result = _ops.Copy(srcDir, dstDir, _ => { }, CancellationToken.None);
 
-        result.Succeeded.Should().BeTrue(result.Detail);
+        result.Succeeded.Should().BeTrue();
         Directory.Exists(Path.Combine(dstDir, "empty-folder")).Should().BeTrue();
         File.ReadAllText(Path.Combine(dstDir, "nested", "deep", "notes.txt")).Should().Be("hello world");
 
-        // Reject copying a directory inside itself
         var insideResult = _ops.Copy(srcDir, Path.Combine(srcDir, "nested", "self"), _ => { }, CancellationToken.None);
         insideResult.Succeeded.Should().BeFalse();
         insideResult.ErrorCode.Should().Be(FileOperationErrorCode.DestinationInsideSource);
@@ -63,8 +58,8 @@ public class CopyOperationTests : IDisposable
     [Fact]
     public void Copy_LongPathExceeding260CharsSucceedsWithoutWin32PrefixLeak()
     {
-        var deepSrcDir = Path.Combine(_root, new string('a', 120), new string('b', 120));
-        var deepDstDir = Path.Combine(_root, new string('c', 120), new string('d', 120));
+        var deepSrcDir = Path.Combine(_temp.RootPath, new string('a', 120), new string('b', 120));
+        var deepDstDir = Path.Combine(_temp.RootPath, new string('c', 120), new string('d', 120));
         Directory.CreateDirectory(@"\\?\" + deepSrcDir);
         Directory.CreateDirectory(@"\\?\" + deepDstDir);
 
@@ -77,7 +72,7 @@ public class CopyOperationTests : IDisposable
 
         var result = _ops.Copy(srcFile, dstFile, _ => { }, CancellationToken.None);
 
-        result.Succeeded.Should().BeTrue(result.Detail);
+        result.Succeeded.Should().BeTrue();
         result.SourcePath.Should().NotStartWith(@"\\?\");
         result.TargetPath.Should().NotStartWith(@"\\?\");
         File.ReadAllText(@"\\?\" + dstFile).Should().Be("long path payload");
@@ -86,7 +81,7 @@ public class CopyOperationTests : IDisposable
     [Fact]
     public void Copy_CancellationCleansUpOwnReadOnlyStagingDataWithoutAffectingSource()
     {
-        var srcDir = Path.Combine(_root, "ro-src");
+        var srcDir = Path.Combine(_temp.RootPath, "ro-src");
         Directory.CreateDirectory(srcDir);
         var roFile1 = Path.Combine(srcDir, "01-readonly.bin");
         var roFile2 = Path.Combine(srcDir, "02-readonly.bin");
@@ -94,8 +89,10 @@ public class CopyOperationTests : IDisposable
         File.WriteAllBytes(roFile2, new byte[2 * 1024 * 1024]);
         File.SetAttributes(roFile1, FileAttributes.ReadOnly);
         File.SetAttributes(roFile2, FileAttributes.ReadOnly);
+        _temp.TrackReadOnlyFile(roFile1);
+        _temp.TrackReadOnlyFile(roFile2);
 
-        var dstParent = Path.Combine(_root, "dst-parent");
+        var dstParent = Path.Combine(_temp.RootPath, "dst-parent");
         Directory.CreateDirectory(dstParent);
         var dstDir = Path.Combine(dstParent, "ro-copy");
 
@@ -110,20 +107,71 @@ public class CopyOperationTests : IDisposable
         result.CleanupFailedPath.Should().BeNull();
         Directory.Exists(dstDir).Should().BeFalse();
         Directory.EnumerateFileSystemEntries(dstParent).Should().BeEmpty();
-        // Original read-only attributes are untouched!
         (File.GetAttributes(roFile1) & FileAttributes.ReadOnly).Should().Be(FileAttributes.ReadOnly);
         (File.GetAttributes(roFile2) & FileAttributes.ReadOnly).Should().Be(FileAttributes.ReadOnly);
+    }
 
-        // Cleanup our test fixtures
-        File.SetAttributes(roFile1, FileAttributes.Normal);
-        File.SetAttributes(roFile2, FileAttributes.Normal);
+    [Fact]
+    public void Copy_CleanupNeverDeletesForeignReadOnlyFilesOrFollowsJunctionPlacedInsideStaging()
+    {
+        var srcDir = Path.Combine(_temp.RootPath, "src-foreign");
+        Directory.CreateDirectory(srcDir);
+        File.WriteAllBytes(Path.Combine(srcDir, "owned.bin"), new byte[1024 * 1024]);
+
+        var outsideTarget = Path.Combine(_temp.RootPath, "outside-target");
+        Directory.CreateDirectory(outsideTarget);
+        var outsideFile = Path.Combine(outsideTarget, "precious.txt");
+        File.WriteAllText(outsideFile, "never delete");
+
+        var dstParent = Path.Combine(_temp.RootPath, "dst-foreign");
+        Directory.CreateDirectory(dstParent);
+        var dstDir = Path.Combine(dstParent, "copied");
+
+        string? foreignFilePath = null;
+        string? foreignJunctionPath = null;
+
+        using var cts = new CancellationTokenSource();
+        var exec = CopyEngine.ExecuteCopy(
+            FileOperationKind.Copy,
+            srcDir,
+            dstDir,
+            p =>
+            {
+                if (p.Phase == FileOperationPhase.Copying)
+                    cts.Cancel();
+            },
+            cts.Token,
+            beforeCleanupHookForTest: staging =>
+            {
+                foreignFilePath = Path.Combine(staging, "foreign-user-file.txt");
+                File.WriteAllText(foreignFilePath, "foreign data");
+                File.SetAttributes(foreignFilePath, FileAttributes.ReadOnly);
+                _temp.TrackReadOnlyFile(foreignFilePath);
+
+                foreignJunctionPath = Path.Combine(staging, "foreign-link");
+                using var proc = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{foreignJunctionPath}\" \"{outsideTarget}\"")
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false
+                })!;
+                proc.WaitForExit();
+                _temp.TrackJunction(foreignJunctionPath);
+            });
+
+        exec.Result.Cancelled.Should().BeTrue();
+        exec.Result.CleanupFailedPath.Should().NotBeNullOrEmpty();
+
+        // Foreign file AND its ReadOnly attribute AND junction target MUST remain 100% untouched!
+        File.ReadAllText(foreignFilePath!).Should().Be("foreign data");
+        (File.GetAttributes(foreignFilePath!) & FileAttributes.ReadOnly).Should().Be(FileAttributes.ReadOnly);
+        File.ReadAllText(outsideFile).Should().Be("never delete");
     }
 
     [Fact]
     public void Copy_DestinationConflictPreservesExistingFile()
     {
-        var src = Path.Combine(_root, "src.txt");
-        var dst = Path.Combine(_root, "dst.txt");
+        var src = Path.Combine(_temp.RootPath, "src.txt");
+        var dst = Path.Combine(_temp.RootPath, "dst.txt");
         File.WriteAllText(src, "new content");
         File.WriteAllText(dst, "existing precious content");
 
@@ -134,13 +182,5 @@ public class CopyOperationTests : IDisposable
         File.ReadAllText(dst).Should().Be("existing precious content");
     }
 
-    public void Dispose()
-    {
-        if (Directory.Exists(@"\\?\" + _root))
-        {
-            foreach (var file in Directory.EnumerateFiles(@"\\?\" + _root, "*", SearchOption.AllDirectories))
-                File.SetAttributes(file, FileAttributes.Normal);
-            Directory.Delete(@"\\?\" + _root, recursive: true);
-        }
-    }
+    public void Dispose() => _temp.Dispose();
 }

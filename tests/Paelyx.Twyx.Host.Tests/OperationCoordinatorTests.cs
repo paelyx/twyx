@@ -94,9 +94,9 @@ public class OperationCoordinatorTests
         await session.StartAsync(posted.Enqueue, window.NavigationChanged);
         while (posted.Count > 0) posted.Dequeue()();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default, ops, null, posted.Enqueue);
+        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default, ops, null, action => app.Invoke(action));
 
-        // Start a blocking Copy via DestinationDialog (edit to big-copy.bin + Enter)
+        // Start a blocking Copy via DestinationDialog (edit to big.bi2 + Enter -> async probe confirms & launches!)
         app.Invoke(() =>
         {
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Backspace));
@@ -115,16 +115,93 @@ public class OperationCoordinatorTests
         });
         coordinator.HandleQuitRequest();
 
-        // Drain completion callback posted by background thread
+        // Run Terminal.Gui timed events so app.Invoke completion callback executes on UI thread!
         var deadline = DateTime.UtcNow.AddSeconds(5);
         while (coordinator.IsOperationRunning && DateTime.UtcNow < deadline)
+        {
+            app.TimedEvents?.RunTimers();
             await Task.Delay(10);
-
-        while (posted.Count > 0)
-            posted.Dequeue()();
+        }
 
         coordinator.IsOperationRunning.Should().BeFalse();
         ops.WasCancelled.Should().BeTrue();
+    }
+
+    [Fact]
+    public void DestinationDialog_DoesNotBlockUiOnSlowProbeAndClosesImmediatelyOnEsc()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+
+        using var blockProbe = new ManualResetEventSlim(false);
+        try
+        {
+            app.Invoke(() => app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc)));
+
+            var result = DestinationDialog.Show(
+                app,
+                "Copy",
+                "Copy",
+                @"C:\Work\big.bin",
+                @"D:\Backup",
+                _ =>
+                {
+                    blockProbe.Wait(TimeSpan.FromSeconds(5));
+                    return PathProbeKind.Missing;
+                },
+                action => app.Invoke(action));
+
+            result.Should().BeNull();
+        }
+        finally
+        {
+            blockProbe.Set();
+        }
+    }
+
+    [Fact]
+    public async Task NewFolderCommand_WorksInEmptyDirectoryAndSelectsCreatedFolderWithoutEntering()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+
+        var created = false;
+        var ops = new StubFileOperations();
+        using var session = new NavigationSession(@"C:\Empty", (_, _) =>
+            created ? new DirectoryListing([new("Релиз 1.2", true)]) : new DirectoryListing([]));
+        using var window = new MainWindow(session, TerminalTheme.Default) { App = app };
+        var posted = new Queue<Action>();
+        await session.StartAsync(posted.Enqueue, window.NavigationChanged);
+        while (posted.Count > 0) posted.Dequeue()();
+        session.Left.Cursor.Should().BeNull();
+
+        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default, ops, null, posted.Enqueue);
+
+        app.Invoke(() =>
+        {
+            var dlg = (NewFolderDialog)app.TopRunnableView!;
+            dlg.InputField.Text = "Релиз 1.2";
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+        created = true;
+        coordinator.HandleCommand(FileCommand.NewFolder);
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            while (posted.Count > 0) posted.Dequeue()();
+            if (session.Left.SelectedEntry is { Entry.Name: "Релиз 1.2" })
+                break;
+            await Task.Delay(10);
+        }
+
+        ops.CreateDirCalls.Should().ContainSingle().Which.Should().Be((@"C:\Empty", "Релиз 1.2"));
+        session.Left.Path.Should().Be(@"C:\Empty"); // did NOT enter the new folder
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("Релиз 1.2");
+        session.Left.SelectedEntry!.Value.Entry.IsDirectory.Should().BeTrue();
+        OperationProgressFormatter.FormatSuccessStatus(
+            FileOperationResult.Success(FileOperationKind.CreateDirectory, targetPath: @"C:\Empty\Релиз 1.2"))
+            .Should().Be("Created folder: Релиз 1.2");
     }
 
     private sealed class BlockingCopyOperations(ManualResetEventSlim started) : IFileOperations
@@ -134,6 +211,7 @@ public class OperationCoordinatorTests
             path.EndsWith("Work", StringComparison.OrdinalIgnoreCase) ? PathProbeKind.Directory : PathProbeKind.Missing;
         public FileOperationResult Rename(string s, string n, bool d, CancellationToken t) => FileOperationResult.Success(FileOperationKind.Rename);
         public FileOperationResult CreateEmptyFile(string p, string f, CancellationToken t) => FileOperationResult.Success(FileOperationKind.CreateFile);
+        public FileOperationResult CreateDirectory(string p, string f, CancellationToken t) => FileOperationResult.Success(FileOperationKind.CreateDirectory);
         public FileOperationResult Move(string s, string d, Action<FileOperationProgress> r, CancellationToken t) => FileOperationResult.Success(FileOperationKind.Move);
         public FileOperationResult DeletePermanently(string s, Action<FileOperationProgress> r, CancellationToken t) => FileOperationResult.Success(FileOperationKind.DeletePermanently);
         public FileOperationResult Copy(string s, string d, Action<FileOperationProgress> r, CancellationToken token)
@@ -154,11 +232,25 @@ public class OperationCoordinatorTests
     private sealed class StubFileOperations : IFileOperations
     {
         public List<string> DeleteCalls { get; } = [];
+        public List<(string Parent, string Name)> CreateDirCalls { get; } = [];
         public PathProbeKind ProbePath(string path) => PathProbeKind.Missing;
         public FileOperationResult Rename(string sourcePath, string newName, bool isDirectory, CancellationToken token) =>
             FileOperationResult.Success(FileOperationKind.Rename);
         public FileOperationResult CreateEmptyFile(string parentDirectory, string fileName, CancellationToken token) =>
             FileOperationResult.Success(FileOperationKind.CreateFile);
+        public FileOperationResult CreateDirectory(string parentDirectory, string folderName, CancellationToken token)
+        {
+            CreateDirCalls.Add((parentDirectory, folderName));
+            var target = Path.Combine(parentDirectory, folderName);
+            return FileOperationResult.Success(
+                FileOperationKind.CreateDirectory,
+                targetPath: target,
+                refreshPlan: new OperationRefreshPlan(
+                    [parentDirectory],
+                    SelectionKind: RefreshSelectionKind.SelectName,
+                    TargetParentPath: parentDirectory,
+                    TargetEntryName: folderName));
+        }
         public FileOperationResult Copy(string sourcePath, string destinationPath, Action<FileOperationProgress> reportProgress, CancellationToken token) =>
             FileOperationResult.Success(FileOperationKind.Copy);
         public FileOperationResult Move(string sourcePath, string destinationPath, Action<FileOperationProgress> reportProgress, CancellationToken token) =>

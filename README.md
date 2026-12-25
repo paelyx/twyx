@@ -16,16 +16,18 @@ Default shortcuts (bound to physical keys across keyboard layouts):
 | `Enter` / `Backspace` | Open directory / go to parent directory |
 | `Right` / `Left` | Expand / collapse directory branch inline |
 | `Ctrl+Up` / `Ctrl+Down` | Jump between expanded branches |
+| `Ctrl+R` | Refresh active pane (and retry after refresh error) |
 | `F2` | Rename selected file or folder (selects file stem before extension) |
 | `F5` | Copy selected file or folder to the other pane's directory |
 | `F6` | Move selected file or folder (same-volume atomic move or verified cross-volume move) |
+| `F7` | Create a new empty folder in the active directory or selected item's parent |
 | `Del` | Move selected item to Windows Recycle Bin (with confirmation) |
 | `Shift+Del` | Permanently delete selected item (with explicit confirmation) |
 | `Ctrl+N` | Create a new empty file in the active directory or selected item's parent |
 | `Esc` | Close dialog, or request cancellation of the active background operation |
 | `Q` | Exit Twyx (prompts to stay or cancel if an operation is running) |
 
-User settings are stored in UTF-8 JSON at `%APPDATA%\Paelyx\Twyx\settings.json` and created automatically on first launch from [settings.json](src/Paelyx.Twyx.Host/settings.json). Set `TWYX_CONFIG_DIR` to an absolute directory path to isolate configuration for testing or benchmarks. Set any entry under `keybindings` to `null` to disable it and hide its hint, or set `ui.showKeyHints` to `false` to reclaim the bottom row for the file lists.
+User settings are stored in UTF-8 JSON at `%APPDATA%\Paelyx\Twyx\settings.json` and created automatically on first launch from [settings.json](src/Paelyx.Twyx.Host/settings.json). Set `TWYX_CONFIG_DIR` to an absolute directory path to isolate configuration for testing or benchmarks. Set any entry under `keybindings` (including `newFolder`) to `null` to disable it and hide its hint, or set `ui.showKeyHints` to `false` to reclaim the bottom row for the file lists. Both `F7` (`newFolder`) and `Ctrl+N` (`newFile`) create inside `SelectedEntry.ParentPath ?? Active.Path`.
 
 ## Architecture
 

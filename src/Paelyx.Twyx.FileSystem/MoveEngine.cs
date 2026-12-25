@@ -9,25 +9,21 @@ internal static partial class MoveEngine
 {
     private const int ErrorNotSameDevice = 17;
     private const int ErrorAccessDenied = 5;
-    private const int ErrorDirNotEmpty = 145;
-    private const int ErrorHandleEof = 38;
-    private const int ErrorFileNotFound = 2;
 
     private const uint GenericRead = 0x80000000;
     private const uint DeleteAccess = 0x00010000;
+    private const uint FileReadAttributes = 0x00000080;
     private const uint FileShareRead = 0x00000001;
     private const uint FileShareDelete = 0x00000004;
     private const uint OpenExisting = 3;
+    private const uint FileFlagBackupSemantics = 0x02000000;
     private const uint FileFlagOpenReparsePoint = 0x00200000;
     private const uint FileFlagSequentialScan = 0x08000000;
     private const uint FileAttributeReadOnly = 0x00000001;
     private const uint FileAttributeDirectory = 0x00000010;
     private const uint FileAttributeReparsePoint = 0x00000400;
 
-    private const int FileDispositionInfo = 4;
-    private const int FindStreamInfoStandard = 0;
-    private const int FindExInfoBasic = 1;
-    private const int FindExSearchNameMatch = 0;
+    private const int CompareBufferSize = 128 * 1024;
 
     public static FileOperationResult ExecuteMove(
         string sourcePath,
@@ -35,6 +31,8 @@ internal static partial class MoveEngine
         Action<FileOperationProgress> reportProgress,
         CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
+
         var displaySource = Win32PathHelper.ToDisplayPath(sourcePath);
         var displayDest = Win32PathHelper.ToDisplayPath(destinationPath);
 
@@ -42,8 +40,13 @@ internal static partial class MoveEngine
         if (precheck is not null)
             return precheck;
 
+        token.ThrowIfCancellationRequested();
+
         var sourceParent = PathComparison.GetParentPath(displaySource)!;
         var destParent = PathComparison.GetParentPath(displayDest)!;
+
+        // Check cancellation immediately before entering the indivisible MoveFileExW call.
+        token.ThrowIfCancellationRequested();
 
         reportProgress(new FileOperationProgress(
             FileOperationKind.Move,
@@ -70,7 +73,7 @@ internal static partial class MoveEngine
 
         var moveErr = Marshal.GetLastPInvokeError();
         if (moveErr != ErrorNotSameDevice)
-            return FileSystemOperations.MapWin32Failure(FileOperationKind.Move, moveErr, displaySource, displayDest);
+            return FileSystemOperations.MapWin32Failure(FileOperationKind.Move, moveErr, displaySource, displayDest, FileOperationPhase.Moving);
 
         // Confirmed cross-volume boundary!
         return ExecuteCrossVolumeMove(displaySource, displayDest, sourceInspection.IsDirectory, reportProgress, token);
@@ -84,13 +87,15 @@ internal static partial class MoveEngine
         CancellationToken token,
         Action<CopySnapshot>? beforeVerificationHook = null)
     {
+        token.ThrowIfCancellationRequested();
+
         var sourceParent = PathComparison.GetParentPath(displaySource)!;
         var destParent = PathComparison.GetParentPath(displayDest)!;
 
-        // Detect ReadOnly files in source BEFORE making any changes!
-        var roCheck = FindFirstReadOnlyOrUnsupported(displaySource, isDirectory, token);
-        if (roCheck is not null)
-            return roCheck;
+        // Pre-check ReadOnly files, unsupported reparse points, and directory ADS BEFORE making any changes!
+        var preScanErr = PreScanCrossVolumeSource(displaySource, isDirectory, token);
+        if (preScanErr is not null)
+            return preScanErr;
 
         // Step 1: Perform full F5 copy and publish copy before touching source.
         var copyExec = CopyEngine.ExecuteCopy(
@@ -107,44 +112,67 @@ internal static partial class MoveEngine
         var snapshot = copyExec.Snapshot;
         beforeVerificationHook?.Invoke(snapshot);
 
-        // Step 2 & 3: Verify each copied file on locked open handles and delete verified original handle.
-        var totalRemovals = snapshot.Files.Count + snapshot.SourceDirectoriesBottomUp.Count;
+        // Allocate ONE reusable buffer pair lazily for the entire move operation (avoids LOH churn on small files).
+        byte[]? srcBuf = null;
+        byte[]? dstBuf = null;
+
+        // Step 2 & 3: Verify each copied file on locked open handles (including ADS held open during deletion)
+        // and delete the verified original handle directly.
+        var totalRemovals = snapshot.Files.Count + snapshot.DirectoriesBottomUp.Count;
         var removedCount = 0;
         var remaining = new List<string>();
+        var modifiedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { sourceParent, destParent };
+        var deletedSubtrees = new List<string>();
         var totalVerifyBytes = snapshot.Files.Sum(static f => f.Size);
         long verifiedBytesSoFar = 0;
-        string? failureReason = null;
-        string? stoppedPath = null;
+        var failed = false;
         var wasCancelled = false;
+        var failurePhase = FileOperationPhase.Verifying;
+        int? failureWin32 = null;
+        string? stoppedPath = null;
 
         for (var i = 0; i < snapshot.Files.Count; i++)
         {
             var file = snapshot.Files[i];
             if (token.IsCancellationRequested)
             {
+                failed = true;
                 wasCancelled = true;
-                failureReason = "Move cancelled while removing originals. The destination copy was kept intact.";
+                failurePhase = FileOperationPhase.RemovingOriginals;
                 stoppedPath = file.SourcePath;
-                CollectRemaining(remaining, snapshot.Files, i, snapshot.SourceDirectoriesBottomUp, 0);
+                CollectRemaining(remaining, snapshot.Files, i, snapshot.DirectoriesBottomUp, 0);
                 break;
+            }
+
+            if (file.Size > 0 && srcBuf is null)
+            {
+                srcBuf = new byte[CompareBufferSize];
+                dstBuf = new byte[CompareBufferSize];
             }
 
             var verifyResult = VerifyAndDeleteSingleFile(
                 file,
                 verifiedBytesSoFar,
                 totalVerifyBytes,
+                ref srcBuf,
+                ref dstBuf,
                 reportProgress,
                 token,
-                out var fileFailReason);
+                out var fileWin32);
 
             if (verifyResult != VerifyDeleteOutcome.Deleted)
             {
+                failed = true;
                 wasCancelled = verifyResult == VerifyDeleteOutcome.Cancelled;
-                failureReason = fileFailReason ?? "Source could not be verified and was preserved.";
+                failurePhase = FileOperationPhase.Verifying;
+                failureWin32 = fileWin32;
                 stoppedPath = file.SourcePath;
-                CollectRemaining(remaining, snapshot.Files, i, snapshot.SourceDirectoriesBottomUp, 0);
+                CollectRemaining(remaining, snapshot.Files, i, snapshot.DirectoriesBottomUp, 0);
                 break;
             }
+
+            if (PathComparison.GetParentPath(file.SourcePath) is { } fileParent)
+                modifiedDirs.Add(fileParent);
 
             verifiedBytesSoFar += file.Size;
             removedCount++;
@@ -158,38 +186,41 @@ internal static partial class MoveEngine
                 CanCancel: true));
         }
 
-        // Step 4: Remove source directories bottom-up, only if empty and from original snapshot.
-        if (failureReason is null)
+        // Step 4: Verify destination directory existence/identity and remove original directories bottom-up by handle.
+        if (!failed)
         {
-            for (var d = 0; d < snapshot.SourceDirectoriesBottomUp.Count; d++)
+            for (var d = 0; d < snapshot.DirectoriesBottomUp.Count; d++)
             {
-                var dir = snapshot.SourceDirectoriesBottomUp[d];
+                var dir = snapshot.DirectoriesBottomUp[d];
                 if (token.IsCancellationRequested)
                 {
+                    failed = true;
                     wasCancelled = true;
-                    failureReason = "Move cancelled while removing original folders. The destination copy was kept intact.";
-                    stoppedPath = dir;
-                    CollectRemaining(remaining, snapshot.Files, snapshot.Files.Count, snapshot.SourceDirectoriesBottomUp, d);
+                    failurePhase = FileOperationPhase.RemovingOriginals;
+                    stoppedPath = dir.SourcePath;
+                    CollectRemaining(remaining, snapshot.Files, snapshot.Files.Count, snapshot.DirectoriesBottomUp, d);
                     break;
                 }
 
-                var extendedDir = Win32PathHelper.ToExtendedPath(dir);
-                if (!RemoveDirectoryW(extendedDir))
+                if (!VerifyAndDeleteSingleDirectory(dir, out var dirWin32))
                 {
-                    var err = Marshal.GetLastPInvokeError();
-                    failureReason = err == ErrorDirNotEmpty
-                        ? $"Original folder is not empty (new or preserved files remain): {dir}"
-                        : $"Could not remove original folder '{dir}' (Win32 {err}: {Marshal.GetPInvokeErrorMessage(err)}).";
-                    stoppedPath = dir;
-                    CollectRemaining(remaining, snapshot.Files, snapshot.Files.Count, snapshot.SourceDirectoriesBottomUp, d);
+                    failed = true;
+                    failurePhase = FileOperationPhase.RemovingOriginals;
+                    failureWin32 = dirWin32;
+                    stoppedPath = dir.SourcePath;
+                    CollectRemaining(remaining, snapshot.Files, snapshot.Files.Count, snapshot.DirectoriesBottomUp, d);
                     break;
                 }
+
+                deletedSubtrees.Add(dir.SourcePath);
+                if (PathComparison.GetParentPath(dir.SourcePath) is { } dirParent)
+                    modifiedDirs.Add(dirParent);
 
                 removedCount++;
                 reportProgress(new FileOperationProgress(
                     FileOperationKind.Move,
                     FileOperationPhase.RemovingOriginals,
-                    Path.GetFileName(dir),
+                    Path.GetFileName(dir.SourcePath),
                     ItemsProcessed: removedCount,
                     TotalItems: totalRemovals,
                     IsIndeterminate: false,
@@ -197,21 +228,23 @@ internal static partial class MoveEngine
             }
         }
 
-        if (failureReason is not null)
+        if (failed)
         {
             return FileOperationResult.Failure(
                 FileOperationKind.Move,
                 FileOperationErrorCode.PartialCompletion,
-                detail: $"{failureReason}\nDestination copy was preserved: {displayDest}",
                 sourcePath: displaySource,
                 targetPath: displayDest,
                 refreshPlan: new OperationRefreshPlan(
-                    [sourceParent, destParent],
-                    SelectionKind: RefreshSelectionKind.PreserveCurrent),
+                    [.. modifiedDirs],
+                    SelectionKind: RefreshSelectionKind.PreserveCurrent,
+                    DeletedPaths: deletedSubtrees.Count > 0 ? deletedSubtrees : null),
                 remainingPaths: remaining,
                 deletedCount: removedCount,
                 stoppedPath: stoppedPath,
-                cancelled: wasCancelled);
+                cancelled: wasCancelled,
+                win32Error: failureWin32,
+                failedPhase: failurePhase);
         }
 
         return FileOperationResult.Success(
@@ -224,20 +257,77 @@ internal static partial class MoveEngine
                 RenamedPath: new PathRename(displaySource, displayDest)));
     }
 
+    private static bool VerifyAndDeleteSingleDirectory(CopiedDirectoryRecord dir, out int? win32Error)
+    {
+        win32Error = null;
+
+        // Verify copied directory still exists and keeps its expected FileObjectId!
+        if (!FileIdentity.TryGet(dir.DestinationPath, out var currentDstId) ||
+            !FileIdentity.SameId(currentDstId, dir.DestinationId) ||
+            (currentDstId.Attributes & FileAttributeDirectory) == 0)
+        {
+            return false;
+        }
+
+        // Verify original directory has no alternate data streams before removing.
+        var dirStreams = StreamInspector.EnumerateAlternateDataStreams(dir.SourcePath);
+        if (dirStreams.Status == StreamEnumerationStatus.Error ||
+            (dirStreams.Status == StreamEnumerationStatus.Ok && dirStreams.AlternateStreams.Count > 0))
+        {
+            win32Error = dirStreams.Win32Error == 0 ? null : dirStreams.Win32Error;
+            return false;
+        }
+
+        var extendedSrc = Win32PathHelper.ToExtendedPath(dir.SourcePath);
+        using var srcHandle = CreateFileW(
+            extendedSrc,
+            DeleteAccess | FileReadAttributes,
+            FileShareRead,
+            0,
+            OpenExisting,
+            FileFlagBackupSemantics | FileFlagOpenReparsePoint,
+            0);
+
+        if (srcHandle.IsInvalid)
+        {
+            win32Error = Marshal.GetLastPInvokeError();
+            return false;
+        }
+
+        if (!FileIdentity.TryGetFromHandle(srcHandle, out var currentSrcId) ||
+            !FileIdentity.SameId(currentSrcId, dir.SourceId) ||
+            (currentSrcId.Attributes & FileAttributeDirectory) == 0 ||
+            (currentSrcId.Attributes & FileAttributeReparsePoint) != 0)
+        {
+            return false;
+        }
+
+        // FileDispositionInfo on a directory only succeeds if it is empty and deletes the verified inode!
+        if (!FileIdentity.TryMarkForDeletion(srcHandle, out var delErr))
+        {
+            win32Error = delErr;
+            return false;
+        }
+
+        return true;
+    }
+
     private static VerifyDeleteOutcome VerifyAndDeleteSingleFile(
         CopiedFileRecord record,
         long verifiedBytesBefore,
         long totalVerifyBytes,
+        ref byte[]? srcBuf,
+        ref byte[]? dstBuf,
         Action<FileOperationProgress> reportProgress,
         CancellationToken token,
-        out string? failureReason)
+        out int? win32Error)
     {
-        failureReason = null;
+        win32Error = null;
         var srcWin32 = Win32PathHelper.ToExtendedPath(record.SourcePath);
         var dstWin32 = Win32PathHelper.ToExtendedPath(record.DestinationPath);
 
-        // Open BOTH handles with FILE_SHARE_READ only: prevents any writer or rename/delete substitution
-        // while we verify identity, data, streams, and mark the source handle for deletion!
+        // Open BOTH primary data stream handles with FILE_SHARE_READ only:
+        // prevents writers and rename/delete substitution while verifying and deleting.
         using var srcHandle = CreateFileW(
             srcWin32,
             GenericRead | DeleteAccess,
@@ -249,8 +339,7 @@ internal static partial class MoveEngine
 
         if (srcHandle.IsInvalid)
         {
-            var err = Marshal.GetLastPInvokeError();
-            failureReason = $"Could not lock original file for verification/deletion ({Marshal.GetPInvokeErrorMessage(err)}): {record.SourcePath}";
+            win32Error = Marshal.GetLastPInvokeError();
             return VerifyDeleteOutcome.Failed;
         }
 
@@ -265,109 +354,234 @@ internal static partial class MoveEngine
 
         if (dstHandle.IsInvalid)
         {
-            var err = Marshal.GetLastPInvokeError();
-            failureReason = $"Could not open copied file for verification ({Marshal.GetPInvokeErrorMessage(err)}): {record.DestinationPath}";
+            win32Error = Marshal.GetLastPInvokeError();
             return VerifyDeleteOutcome.Failed;
         }
 
         // Verify both handles still refer to the exact same object IDs captured at copy time!
         if (!FileIdentity.TryGetFromHandle(srcHandle, out var currentSrcId) ||
-            !SameId(currentSrcId, record.SourceId))
+            !FileIdentity.SameId(currentSrcId, record.SourceId) ||
+            (currentSrcId.Attributes & FileAttributeReadOnly) != 0)
         {
-            failureReason = $"Original file was replaced or changed identity since copying: {record.SourcePath}";
-            return VerifyDeleteOutcome.Failed;
-        }
-
-        if ((currentSrcId.Attributes & FileAttributeReadOnly) != 0)
-        {
-            failureReason = $"Original file is read-only and was preserved: {record.SourcePath}";
             return VerifyDeleteOutcome.Failed;
         }
 
         if (!FileIdentity.TryGetFromHandle(dstHandle, out var currentDstId) ||
-            !SameId(currentDstId, record.DestinationId))
+            !FileIdentity.SameId(currentDstId, record.DestinationId))
         {
-            failureReason = $"Destination copy changed identity before verification: {record.DestinationPath}";
             return VerifyDeleteOutcome.Failed;
         }
 
-        // Verify file sizes match snapshot and each other.
         if (!GetFileSizeEx(srcHandle, out var srcSize) ||
             !GetFileSizeEx(dstHandle, out var dstSize) ||
             srcSize != record.Size ||
             dstSize != record.Size)
         {
-            failureReason = $"File size changed before cleanup: {record.SourcePath}";
             return VerifyDeleteOutcome.Failed;
         }
 
-        // Full byte-for-byte comparison on the two open handles!
-        var fileName = Path.GetFileName(record.SourcePath);
-        var compareStatus = CompareOpenHandles(
-            srcHandle,
-            dstHandle,
-            fileName,
-            verifiedBytesBefore,
-            totalVerifyBytes,
-            reportProgress,
-            token);
-
-        if (compareStatus == CompareOutcome.Cancelled)
+        // Full byte-for-byte comparison on the two open handles (zero allocation for empty files!).
+        if (srcSize > 0)
         {
-            failureReason = "Verification cancelled. Destination copy and original file were both preserved.";
-            return VerifyDeleteOutcome.Cancelled;
+            srcBuf ??= new byte[CompareBufferSize];
+            dstBuf ??= new byte[CompareBufferSize];
+
+            var fileName = Path.GetFileName(record.SourcePath);
+            var compareStatus = CompareOpenHandles(
+                srcHandle,
+                dstHandle,
+                srcBuf,
+                dstBuf,
+                fileName,
+                verifiedBytesBefore,
+                totalVerifyBytes,
+                reportProgress,
+                token);
+
+            if (compareStatus == CompareOutcome.Cancelled)
+                return VerifyDeleteOutcome.Cancelled;
+
+            if (compareStatus != CompareOutcome.Equal)
+                return VerifyDeleteOutcome.Failed;
         }
 
-        if (compareStatus != CompareOutcome.Equal)
+        // Verify Alternate Data Streams AND keep all verified ADS handles open (blocking writes!)
+        // until AFTER SetFileInformationByHandle(FileDispositionInfo) marks the source for deletion!
+        var heldStreamHandles = new List<SafeFileHandle>();
+        try
         {
-            failureReason = $"Content mismatch detected during verification; original preserved: {record.SourcePath}";
-            return VerifyDeleteOutcome.Failed;
+            var adsStatus = VerifyAndLockAlternateDataStreams(
+                record.SourcePath,
+                record.DestinationPath,
+                srcWin32,
+                dstWin32,
+                ref srcBuf,
+                ref dstBuf,
+                heldStreamHandles,
+                token,
+                out var adsWin32);
+
+            if (adsStatus == CompareOutcome.Cancelled)
+                return VerifyDeleteOutcome.Cancelled;
+
+            if (adsStatus != CompareOutcome.Equal)
+            {
+                win32Error = adsWin32;
+                return VerifyDeleteOutcome.Failed;
+            }
+
+            if (token.IsCancellationRequested)
+                return VerifyDeleteOutcome.Cancelled;
+
+            // Delete the verified open source handle directly (zero path re-lookup!).
+            if (!FileIdentity.TryMarkForDeletion(srcHandle, out var delErr))
+            {
+                win32Error = delErr;
+                return VerifyDeleteOutcome.Failed;
+            }
+
+            return VerifyDeleteOutcome.Deleted;
+        }
+        finally
+        {
+            foreach (var h in heldStreamHandles)
+                h.Dispose();
+        }
+    }
+
+    internal static CompareOutcome CompareStreamSets(
+        StreamEnumerationResult srcStreams,
+        StreamEnumerationResult dstStreams,
+        out int? win32Error)
+    {
+        win32Error = null;
+
+        // Any actual enumeration error MUST preserve the original!
+        if (srcStreams.Status == StreamEnumerationStatus.Error)
+        {
+            win32Error = srcStreams.Win32Error;
+            return CompareOutcome.Different;
         }
 
-        // Verify Alternate Data Streams (ADS) match if any exist!
-        var adsStatus = VerifyAlternateDataStreams(srcWin32, dstWin32, token, out var adsReason);
-        if (adsStatus == CompareOutcome.Cancelled)
+        if (dstStreams.Status == StreamEnumerationStatus.Error)
         {
-            failureReason = "Verification cancelled while checking alternate data streams. Original preserved.";
-            return VerifyDeleteOutcome.Cancelled;
+            win32Error = dstStreams.Win32Error;
+            return CompareOutcome.Different;
         }
 
-        if (adsStatus != CompareOutcome.Equal)
+        if (srcStreams.Status == StreamEnumerationStatus.UnsupportedByFileSystem &&
+            dstStreams.Status == StreamEnumerationStatus.UnsupportedByFileSystem)
         {
-            failureReason = adsReason ?? $"Alternate data streams did not match; original preserved: {record.SourcePath}";
-            return VerifyDeleteOutcome.Failed;
+            return CompareOutcome.Equal;
         }
 
-        if (token.IsCancellationRequested)
+        if (srcStreams.Status == StreamEnumerationStatus.UnsupportedByFileSystem)
+            return dstStreams.AlternateStreams.Count == 0 ? CompareOutcome.Equal : CompareOutcome.Different;
+
+        if (dstStreams.Status == StreamEnumerationStatus.UnsupportedByFileSystem)
+            return srcStreams.AlternateStreams.Count == 0 ? CompareOutcome.Equal : CompareOutcome.Different;
+
+        if (srcStreams.AlternateStreams.Count != dstStreams.AlternateStreams.Count)
+            return CompareOutcome.Different;
+
+        foreach (var (name, size) in srcStreams.AlternateStreams)
         {
-            failureReason = "Move cancelled before deleting original file.";
-            return VerifyDeleteOutcome.Cancelled;
+            if (!dstStreams.AlternateStreams.TryGetValue(name, out var dstSize) || dstSize != size)
+                return CompareOutcome.Different;
         }
 
-        // Delete the verified open source handle directly (zero path re-lookup!).
-        var disposition = new FileDispositionInfoStruct { DeleteFile = 1 };
-        if (!SetFileInformationByHandle(srcHandle, FileDispositionInfo, ref disposition, sizeof(byte)))
+        return CompareOutcome.Equal;
+    }
+
+    private static CompareOutcome VerifyAndLockAlternateDataStreams(
+        string displaySource,
+        string displayDest,
+        string srcWin32,
+        string dstWin32,
+        ref byte[]? srcBuf,
+        ref byte[]? dstBuf,
+        List<SafeFileHandle> heldHandles,
+        CancellationToken token,
+        out int? win32Error)
+    {
+        var srcStreams = StreamInspector.EnumerateAlternateDataStreams(displaySource);
+        var dstStreams = StreamInspector.EnumerateAlternateDataStreams(displayDest);
+
+        var setOutcome = CompareStreamSets(srcStreams, dstStreams, out win32Error);
+        if (setOutcome != CompareOutcome.Equal)
+            return setOutcome;
+
+        if (srcStreams.AlternateStreams.Count == 0)
+            return CompareOutcome.Equal;
+
+        foreach (var (streamName, streamSize) in srcStreams.AlternateStreams)
         {
-            var err = Marshal.GetLastPInvokeError();
-            failureReason = $"Could not delete verified original file ({Marshal.GetPInvokeErrorMessage(err)}): {record.SourcePath}";
-            return VerifyDeleteOutcome.Failed;
+            if (token.IsCancellationRequested)
+                return CompareOutcome.Cancelled;
+
+            // Open with FILE_SHARE_READ | FILE_SHARE_DELETE on source (shares with our own DeleteAccess on srcHandle,
+            // while still blocking any external writer via absent FILE_SHARE_WRITE!).
+            var srcAds = CreateFileW(srcWin32 + streamName, GenericRead, FileShareRead | FileShareDelete, 0, OpenExisting, FileFlagSequentialScan, 0);
+            if (srcAds.IsInvalid)
+            {
+                win32Error = Marshal.GetLastPInvokeError();
+                srcAds.Dispose();
+                return CompareOutcome.Different;
+            }
+
+            heldHandles.Add(srcAds);
+
+            var dstAds = CreateFileW(dstWin32 + streamName, GenericRead, FileShareRead, 0, OpenExisting, FileFlagSequentialScan, 0);
+            if (dstAds.IsInvalid)
+            {
+                win32Error = Marshal.GetLastPInvokeError();
+                dstAds.Dispose();
+                return CompareOutcome.Different;
+            }
+
+            heldHandles.Add(dstAds);
+
+            if (!GetFileSizeEx(srcAds, out var actualSrcAdsSize) ||
+                !GetFileSizeEx(dstAds, out var actualDstAdsSize) ||
+                actualSrcAdsSize != streamSize ||
+                actualDstAdsSize != streamSize)
+            {
+                return CompareOutcome.Different;
+            }
+
+            if (streamSize > 0)
+            {
+                srcBuf ??= new byte[CompareBufferSize];
+                dstBuf ??= new byte[CompareBufferSize];
+
+                var status = CompareOpenHandles(srcAds, dstAds, srcBuf, dstBuf, streamName, 0, 0, _ => { }, token);
+                if (status != CompareOutcome.Equal)
+                    return status;
+            }
         }
 
-        return VerifyDeleteOutcome.Deleted;
+        // Re-enumerate streams after all known streams are locked to ensure no new ADS appeared concurrently.
+        var recheck = StreamInspector.EnumerateAlternateDataStreams(displaySource);
+        if (recheck.Status != StreamEnumerationStatus.Ok ||
+            recheck.AlternateStreams.Count != srcStreams.AlternateStreams.Count)
+        {
+            return CompareOutcome.Different;
+        }
+
+        return CompareOutcome.Equal;
     }
 
     private static CompareOutcome CompareOpenHandles(
         SafeFileHandle srcHandle,
         SafeFileHandle dstHandle,
+        byte[] srcBuf,
+        byte[] dstBuf,
         string itemName,
         long verifiedBytesBefore,
         long totalVerifyBytes,
         Action<FileOperationProgress> reportProgress,
         CancellationToken token)
     {
-        const int bufferSize = 128 * 1024;
-        var srcBuf = new byte[bufferSize];
-        var dstBuf = new byte[bufferSize];
         long compared = 0;
 
         while (true)
@@ -389,116 +603,21 @@ internal static partial class MoveEngine
                 return CompareOutcome.Different;
 
             compared += srcRead;
-            reportProgress(new FileOperationProgress(
-                FileOperationKind.Move,
-                FileOperationPhase.Verifying,
-                itemName,
-                BytesProcessed: verifiedBytesBefore + compared,
-                TotalBytes: totalVerifyBytes,
-                IsIndeterminate: false,
-                CanCancel: true));
+            if (totalVerifyBytes > 0)
+            {
+                reportProgress(new FileOperationProgress(
+                    FileOperationKind.Move,
+                    FileOperationPhase.Verifying,
+                    itemName,
+                    BytesProcessed: verifiedBytesBefore + compared,
+                    TotalBytes: totalVerifyBytes,
+                    IsIndeterminate: false,
+                    CanCancel: true));
+            }
         }
     }
 
-    private static CompareOutcome VerifyAlternateDataStreams(
-        string srcWin32,
-        string dstWin32,
-        CancellationToken token,
-        out string? reason)
-    {
-        reason = null;
-        var srcOk = TryEnumerateAlternateStreams(srcWin32, out var srcStreams, out _);
-        var dstOk = TryEnumerateAlternateStreams(dstWin32, out var dstStreams, out _);
-        if (!srcOk || !dstOk)
-        {
-            // Some filesystems (FAT32/exFAT) do not support ADS; if neither supports stream enumeration, skip ADS.
-            if (!srcOk && !dstOk)
-                return CompareOutcome.Equal;
-
-            reason = "Could not enumerate alternate data streams for verification.";
-            return CompareOutcome.Different;
-        }
-
-        if (srcStreams!.Count == 0 && dstStreams!.Count == 0)
-            return CompareOutcome.Equal;
-
-        if (srcStreams.Count != dstStreams!.Count)
-        {
-            reason = "Alternate data stream count differed between source and destination copy.";
-            return CompareOutcome.Different;
-        }
-
-        foreach (var (streamName, srcSize) in srcStreams)
-        {
-            if (token.IsCancellationRequested)
-                return CompareOutcome.Cancelled;
-
-            if (!dstStreams.TryGetValue(streamName, out var dstSize) || dstSize != srcSize)
-            {
-                reason = $"Alternate data stream '{streamName}' differed between source and destination copy.";
-                return CompareOutcome.Different;
-            }
-
-            using var srcAds = CreateFileW(srcWin32 + streamName, GenericRead, FileShareRead | FileShareDelete, 0, OpenExisting, FileFlagSequentialScan, 0);
-            using var dstAds = CreateFileW(dstWin32 + streamName, GenericRead, FileShareRead, 0, OpenExisting, FileFlagSequentialScan, 0);
-            if (srcAds.IsInvalid || dstAds.IsInvalid)
-            {
-                reason = $"Could not open alternate data stream '{streamName}' for verification.";
-                return CompareOutcome.Different;
-            }
-
-            var status = CompareOpenHandles(srcAds, dstAds, streamName, 0, 0, _ => { }, token);
-            if (status != CompareOutcome.Equal)
-                return status;
-        }
-
-        return CompareOutcome.Equal;
-    }
-
-    private static bool TryEnumerateAlternateStreams(
-        string win32Path,
-        out Dictionary<string, long>? streams,
-        out int error)
-    {
-        streams = null;
-        error = 0;
-
-        var handle = FindFirstStreamW(win32Path, FindStreamInfoStandard, out var data, 0);
-        if (handle == new nint(-1))
-        {
-            error = Marshal.GetLastPInvokeError();
-            if (error == ErrorHandleEof)
-            {
-                streams = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-                return true;
-            }
-
-            return false;
-        }
-
-        var map = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            do
-            {
-                var name = ExtractStreamName(in data);
-                if (!string.Equals(name, "::$DATA", StringComparison.OrdinalIgnoreCase) &&
-                    name.EndsWith(":$DATA", StringComparison.OrdinalIgnoreCase))
-                {
-                    map[name] = data.StreamSize;
-                }
-            } while (FindNextStreamW(handle, out data));
-        }
-        finally
-        {
-            FindClose(handle);
-        }
-
-        streams = map;
-        return true;
-    }
-
-    private static FileOperationResult? FindFirstReadOnlyOrUnsupported(
+    private static FileOperationResult? PreScanCrossVolumeSource(
         string displaySource,
         bool isDirectory,
         CancellationToken token)
@@ -511,8 +630,8 @@ internal static partial class MoveEngine
                 return FileOperationResult.Failure(
                     FileOperationKind.Move,
                     FileOperationErrorCode.ReadOnlyProtected,
-                    $"Cannot move read-only file across volumes: {displaySource}",
-                    sourcePath: displaySource);
+                    sourcePath: displaySource,
+                    failedPhase: FileOperationPhase.Scanning);
             }
 
             return null;
@@ -524,54 +643,62 @@ internal static partial class MoveEngine
         {
             token.ThrowIfCancellationRequested();
             var current = queue.Dequeue();
-            var search = Path.Combine(Win32PathHelper.ToExtendedPath(current), "*");
-            var handle = FindFirstFileExW(search, FindExInfoBasic, out var data, FindExSearchNameMatch, 0, 0);
-            if (handle == new nint(-1))
+
+            // Reject directories with Alternate Data Streams until directory ADS copying is supported.
+            var dirStreams = StreamInspector.EnumerateAlternateDataStreams(current);
+            if (dirStreams.Status == StreamEnumerationStatus.Error)
             {
-                var err = Marshal.GetLastPInvokeError();
-                if (err == ErrorFileNotFound)
-                    continue;
-                return FileSystemOperations.MapWin32Failure(FileOperationKind.Move, err, current, null);
+                return FileSystemOperations.MapWin32Failure(FileOperationKind.Move, dirStreams.Win32Error, current, null, FileOperationPhase.Scanning);
             }
 
-            try
+            if (dirStreams.Status == StreamEnumerationStatus.Ok && dirStreams.AlternateStreams.Count > 0)
             {
-                do
+                return FileOperationResult.Failure(
+                    FileOperationKind.Move,
+                    FileOperationErrorCode.UnsupportedDirectoryStreams,
+                    sourcePath: current,
+                    failedPhase: FileOperationPhase.Scanning);
+            }
+
+            FileOperationResult? entryError = null;
+            var enumErr = Win32DirectoryEnumerator.Enumerate(current, data =>
+            {
+                var name = data.GetFileName();
+                var fullChild = Path.Combine(current, name);
+
+                if ((data.dwFileAttributes & FileAttributeReparsePoint) != 0 &&
+                    !ReparsePointInspector.IsSupportedTransparentReparseTag(data.dwReserved0))
                 {
-                    token.ThrowIfCancellationRequested();
-                    var name = data.GetFileName();
-                    if (name is "." or "..")
-                        continue;
+                    entryError = FileOperationResult.Failure(
+                        FileOperationKind.Move,
+                        FileOperationErrorCode.UnsupportedReparsePoint,
+                        sourcePath: fullChild,
+                        failedPhase: FileOperationPhase.Scanning);
+                    return false;
+                }
 
-                    var fullChild = Path.Combine(current, name);
-                    if ((data.dwFileAttributes & FileAttributeReparsePoint) != 0 &&
-                        !ReparsePointInspector.IsSupportedTransparentReparseTag(data.dwReserved0))
-                    {
-                        return FileOperationResult.Failure(
-                            FileOperationKind.Move,
-                            FileOperationErrorCode.UnsupportedReparsePoint,
-                            $"Unsupported link or reparse point: {fullChild}",
-                            sourcePath: fullChild);
-                    }
+                if ((data.dwFileAttributes & FileAttributeDirectory) != 0)
+                {
+                    queue.Enqueue(fullChild);
+                }
+                else if ((data.dwFileAttributes & FileAttributeReadOnly) != 0)
+                {
+                    entryError = FileOperationResult.Failure(
+                        FileOperationKind.Move,
+                        FileOperationErrorCode.ReadOnlyProtected,
+                        sourcePath: fullChild,
+                        failedPhase: FileOperationPhase.Scanning);
+                    return false;
+                }
 
-                    if ((data.dwFileAttributes & FileAttributeDirectory) != 0)
-                    {
-                        queue.Enqueue(fullChild);
-                    }
-                    else if ((data.dwFileAttributes & FileAttributeReadOnly) != 0)
-                    {
-                        return FileOperationResult.Failure(
-                            FileOperationKind.Move,
-                            FileOperationErrorCode.ReadOnlyProtected,
-                            $"Cannot move read-only file across volumes: {fullChild}",
-                            sourcePath: fullChild);
-                    }
-                } while (FindNextFileW(handle, out data));
-            }
-            finally
-            {
-                FindClose(handle);
-            }
+                return true;
+            }, token);
+
+            if (entryError is not null)
+                return entryError;
+
+            if (enumErr != 0)
+                return FileSystemOperations.MapWin32Failure(FileOperationKind.Move, enumErr, current, null, FileOperationPhase.Scanning);
         }
 
         return null;
@@ -594,47 +721,21 @@ internal static partial class MoveEngine
         return true;
     }
 
-    private static bool SameId(FileObjectId a, FileObjectId b) =>
-        a.VolumeSerialNumber == b.VolumeSerialNumber &&
-        a.FileIndexHigh == b.FileIndexHigh &&
-        a.FileIndexLow == b.FileIndexLow;
-
     private static void CollectRemaining(
         List<string> remaining,
         IReadOnlyList<CopiedFileRecord> files,
         int fileStartIndex,
-        IReadOnlyList<string> dirs,
+        IReadOnlyList<CopiedDirectoryRecord> dirs,
         int dirStartIndex)
     {
         for (var i = fileStartIndex; i < files.Count; i++)
             remaining.Add(files[i].SourcePath);
         for (var d = dirStartIndex; d < dirs.Count; d++)
-            remaining.Add(dirs[d]);
+            remaining.Add(dirs[d].SourcePath);
     }
 
-    private static unsafe string ExtractStreamName(in Win32FindStreamData data)
-    {
-        fixed (char* ptr = data.cStreamName)
-        {
-            return new string(ptr);
-        }
-    }
-
+    internal enum CompareOutcome { Equal, Different, Cancelled }
     private enum VerifyDeleteOutcome { Deleted, Failed, Cancelled }
-    private enum CompareOutcome { Equal, Different, Cancelled }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct FileDispositionInfoStruct
-    {
-        public byte DeleteFile;
-    }
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private unsafe struct Win32FindStreamData
-    {
-        public long StreamSize;
-        public fixed char cStreamName[296];
-    }
 
     [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     private static partial SafeFileHandle CreateFileW(
@@ -658,44 +759,4 @@ internal static partial class MoveEngine
         uint nNumberOfBytesToRead,
         out uint lpNumberOfBytesRead,
         nint lpOverlapped);
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool SetFileInformationByHandle(
-        SafeFileHandle hFile,
-        int fileInformationClass,
-        ref FileDispositionInfoStruct lpFileInformation,
-        uint dwBufferSize);
-
-    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool RemoveDirectoryW(string lpPathName);
-
-    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
-    private static partial nint FindFirstStreamW(
-        string lpFileName,
-        int infoLevel,
-        out Win32FindStreamData lpFindStreamData,
-        uint dwFlags);
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool FindNextStreamW(nint hFindStream, out Win32FindStreamData lpFindStreamData);
-
-    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
-    private static partial nint FindFirstFileExW(
-        string lpFileName,
-        int fInfoLevelId,
-        out Win32FindDataW lpFindFileData,
-        int fSearchOp,
-        nint lpSearchFilter,
-        uint dwAdditionalFlags);
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool FindNextFileW(nint hFindFile, out Win32FindDataW lpFindFileData);
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool FindClose(nint hFindFile);
 }

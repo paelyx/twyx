@@ -16,6 +16,7 @@ public class KeyBindingsTests
         bindings.GetGesture(FileCommand.Rename)!.Value.Format().Should().Be("F2");
         bindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F5");
         bindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F6");
+        bindings.GetGesture(FileCommand.NewFolder)!.Value.Format().Should().Be("F7");
         bindings.GetGesture(FileCommand.Recycle)!.Value.Format().Should().Be("Del");
         bindings.GetGesture(FileCommand.DeletePermanently)!.Value.Format().Should().Be("Shift+Del");
         bindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Ctrl+N");
@@ -105,5 +106,24 @@ public class KeyBindingsTests
 
         CommandKeyBindings.TryBuild(overrides, out _, out var error).Should().BeFalse();
         error.Should().Contain("Shift+Del");
+    }
+
+    [Fact]
+    public void TryBuild_SupportsRebindingNewFolderToF8AndPreservesLegacyUserBindingOnF7()
+    {
+        var rebind = new Dictionary<string, string?> { ["newFolder"] = "F8" };
+        CommandKeyBindings.TryBuild(rebind, out var rebound, out var err, out var warn).Should().BeTrue(err);
+        warn.Should().BeNull();
+        rebound!.GetGesture(FileCommand.NewFolder)!.Value.Format().Should().Be("F8");
+        rebound.TryGetCommand(new Key(KeyCode.F8), out var cmd).Should().BeTrue();
+        cmd.Should().Be(FileCommand.NewFolder);
+        rebound.TryGetCommand(new Key(KeyCode.F7), out _).Should().BeFalse();
+
+        // Older config omits newFolder and already assigned F7 to copy -> keep copy=F7, leave NewFolder unbound, emit warning!
+        var legacy = new Dictionary<string, string?> { ["copy"] = "F7" };
+        CommandKeyBindings.TryBuild(legacy, out var migrated, out var migErr, out var migWarn).Should().BeTrue(migErr);
+        migWarn.Should().NotBeNullOrWhiteSpace();
+        migrated!.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F7");
+        migrated.GetGesture(FileCommand.NewFolder).Should().BeNull();
     }
 }

@@ -4,7 +4,7 @@ public sealed class FileOperationRunner : IDisposable
 {
     private readonly Action<Action> _post;
     private readonly Action<FileOperationProgress?> _onProgress;
-    private readonly Action<FileOperationResult> _onCompleted;
+    private readonly Action<long, FileOperationResult> _onCompleted;
     private readonly TimeSpan _initialDelay;
     private readonly TimeSpan _throttleInterval;
     private readonly Lock _sync = new();
@@ -22,7 +22,7 @@ public sealed class FileOperationRunner : IDisposable
     public FileOperationRunner(
         Action<Action> post,
         Action<FileOperationProgress?> onProgress,
-        Action<FileOperationResult> onCompleted,
+        Action<long, FileOperationResult> onCompleted,
         TimeSpan? initialDelay = null,
         TimeSpan? throttleInterval = null)
     {
@@ -63,6 +63,7 @@ public sealed class FileOperationRunner : IDisposable
     public bool TryStart(
         FileOperationKind kind,
         Func<Action<FileOperationProgress>, CancellationToken, FileOperationResult> work,
+        out long operationId,
         FileOperationProgress? initialProgress = null)
     {
         CancellationTokenSource cts;
@@ -71,13 +72,17 @@ public sealed class FileOperationRunner : IDisposable
         lock (_sync)
         {
             if (_disposed || _isRunning)
+            {
+                operationId = 0;
                 return false;
+            }
 
             _isRunning = true;
             _isCancelling = false;
             _activeKind = kind;
             _generation++;
             generation = _generation;
+            operationId = generation;
             _latestProgress = initialProgress;
             _lastPostedProgress = null;
             cts = new CancellationTokenSource();
@@ -158,7 +163,7 @@ public sealed class FileOperationRunner : IDisposable
             result = FileOperationResult.Failure(
                 kind,
                 FileOperationErrorCode.IoError,
-                detail: ex.Message);
+                win32Error: ex.HResult & 0xFFFF);
         }
         finally
         {
@@ -168,20 +173,15 @@ public sealed class FileOperationRunner : IDisposable
                 timerToDispose = _progressTimer;
                 _progressTimer = null;
                 if (_generation == generation)
-                {
                     _activeCts = null;
-                    _isRunning = false;
-                    _isCancelling = false;
-                    _activeKind = null;
-                    _latestProgress = null;
-                    _lastPostedProgress = null;
-                }
             }
 
             timerToDispose?.Dispose();
             cts.Dispose();
         }
 
+        // Keep _isRunning = true until the UI thread atomically completes this generation right before _onCompleted!
+        // This prevents a new operation or Quit from interleaving between worker completion and UI handling.
         lock (_sync)
         {
             if (_disposed || _generation != generation)
@@ -189,11 +189,20 @@ public sealed class FileOperationRunner : IDisposable
 
             _post(() =>
             {
-                if (_disposed)
-                    return;
+                lock (_sync)
+                {
+                    if (_disposed || _generation != generation)
+                        return;
+
+                    _isRunning = false;
+                    _isCancelling = false;
+                    _activeKind = null;
+                    _latestProgress = null;
+                    _lastPostedProgress = null;
+                }
 
                 _onProgress(null);
-                _onCompleted(result);
+                _onCompleted(generation, result);
             });
         }
     }
@@ -202,7 +211,7 @@ public sealed class FileOperationRunner : IDisposable
     {
         lock (_sync)
         {
-            if (_disposed || !_isRunning || _generation != generation)
+            if (_disposed || !_isRunning || _generation != generation || _activeCts is null)
                 return;
 
             if (_isCancelling)
@@ -217,7 +226,7 @@ public sealed class FileOperationRunner : IDisposable
         FileOperationProgress? toPost;
         lock (_sync)
         {
-            if (_disposed || !_isRunning || _generation != generation)
+            if (_disposed || !_isRunning || _generation != generation || _activeCts is null)
                 return;
 
             if (_latestProgress is null || Equals(_latestProgress, _lastPostedProgress))

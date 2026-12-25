@@ -7,20 +7,19 @@ namespace Paelyx.Twyx.Host.Tests;
 
 public class SettingsLoaderTests : IDisposable
 {
-    private readonly string _tempDir = Path.Combine(Path.GetTempPath(), $"twyx-settings-{Guid.NewGuid():N}");
+    private readonly DirectoryInfo _tempDir = Directory.CreateTempSubdirectory("twyx-settings-");
 
     [Fact]
     public void Load_CreatesDefaultSettingsOnFirstRunWithoutOverwritingExisting()
     {
-        var first = SettingsLoader.Load(_tempDir);
+        var first = SettingsLoader.Load(_tempDir.FullName);
         first.Warning.Should().BeNull();
         first.ShowKeyHints.Should().BeTrue();
         first.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F5");
 
-        var settingsPath = Path.Combine(_tempDir, "settings.json");
+        var settingsPath = Path.Combine(_tempDir.FullName, "settings.json");
         File.Exists(settingsPath).Should().BeTrue();
 
-        // Modify user file and reload -> user edits are preserved
         File.WriteAllText(settingsPath, """
             {
               // User comment
@@ -35,12 +34,54 @@ public class SettingsLoaderTests : IDisposable
             }
             """);
 
-        var second = SettingsLoader.Load(_tempDir);
+        var second = SettingsLoader.Load(_tempDir.FullName);
         second.Warning.Should().BeNull();
         second.ShowKeyHints.Should().BeFalse();
         second.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F9");
         second.KeyBindings.GetGesture(FileCommand.DeletePermanently).Should().BeNull();
         second.KeyBindings.GetGesture(FileCommand.Rename)!.Value.Format().Should().Be("F2");
+    }
+
+    [Fact]
+    public void Parse_MinimalConfigMatchesEmbeddedDefaultsForEveryCommandAndUiOption()
+    {
+        var minimal = SettingsLoader.Parse("""{ "schemaVersion": 1 }""", @"C:\cfg\settings.json");
+        var embedded = SettingsLoader.DefaultSettings;
+
+        minimal.Warning.Should().BeNull();
+        minimal.ShowKeyHints.Should().Be(embedded.ShowKeyHints);
+        foreach (var command in Enum.GetValues<FileCommand>())
+            minimal.KeyBindings.GetGesture(command).Should().Be(embedded.KeyBindings.GetGesture(command));
+    }
+
+    [Fact]
+    public void Parse_LegacyConfigWithF7BoundToAnotherCommandPreservesUserBindingAndWarns()
+    {
+        const string legacyJson = """
+            {
+              "schemaVersion": 1,
+              "keybindings": {
+                "copy": "F7"
+              }
+            }
+            """;
+
+        var parsed = SettingsLoader.Parse(legacyJson, @"C:\cfg\settings.json");
+
+        parsed.Warning.Should().NotBeNull();
+        parsed.Warning!.UsedDefaults.Should().BeFalse();
+        parsed.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F7");
+        parsed.KeyBindings.GetGesture(FileCommand.NewFolder).Should().BeNull();
+
+        // Explicit newFolder: null disables without warning
+        var disabled = SettingsLoader.Parse("""{ "schemaVersion": 1, "keybindings": { "newFolder": null } }""", @"C:\cfg\settings.json");
+        disabled.Warning.Should().BeNull();
+        disabled.KeyBindings.GetGesture(FileCommand.NewFolder).Should().BeNull();
+
+        // Explicit newFolder: F8 rebinds cleanly
+        var rebound = SettingsLoader.Parse("""{ "schemaVersion": 1, "keybindings": { "newFolder": "F8" } }""", @"C:\cfg\settings.json");
+        rebound.Warning.Should().BeNull();
+        rebound.KeyBindings.GetGesture(FileCommand.NewFolder)!.Value.Format().Should().Be("F8");
     }
 
     [Fact]
@@ -56,6 +97,7 @@ public class SettingsLoaderTests : IDisposable
             """{ "schemaVersion": 1, "keybindings": { "copy": "" } }""",
             """{ "schemaVersion": 1, "keybindings": { "copy": "F6" } }""",
             """{ "schemaVersion": 1, "keybindings": { "copy": "Q" } }""",
+            """{ "schemaVersion": 1, "keybindings": { "copy": "Ctrl+R" } }""",
             """{ "schemaVersion": 1, "keybindings": { "unknown": "F9" } }""",
             """{ not valid json"""
         };
@@ -73,12 +115,11 @@ public class SettingsLoaderTests : IDisposable
     [Fact]
     public void Load_LeavesCorruptFileUntouchedAndReturnsDefaultWithWarning()
     {
-        Directory.CreateDirectory(_tempDir);
-        var settingsPath = Path.Combine(_tempDir, "settings.json");
+        var settingsPath = Path.Combine(_tempDir.FullName, "settings.json");
         const string corrupt = "{ invalid";
         File.WriteAllText(settingsPath, corrupt);
 
-        var loaded = SettingsLoader.Load(_tempDir);
+        var loaded = SettingsLoader.Load(_tempDir.FullName);
 
         loaded.Warning.Should().NotBeNull();
         loaded.Warning!.Path.Should().Be(settingsPath);
@@ -97,7 +138,7 @@ public class SettingsLoaderTests : IDisposable
 
     public void Dispose()
     {
-        if (Directory.Exists(_tempDir))
-            Directory.Delete(_tempDir, recursive: true);
+        if (_tempDir.Exists)
+            _tempDir.Delete(recursive: true);
     }
 }

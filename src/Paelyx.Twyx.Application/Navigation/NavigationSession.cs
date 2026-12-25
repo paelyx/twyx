@@ -22,6 +22,8 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
 
         _onChanged = onChanged;
         _loader = new DirectoryLoader(read, post, onChanged);
+        Left.SetFollowUpEnqueuer(EnqueueFollowUp);
+        Right.SetFollowUpEnqueuer(EnqueueFollowUp);
         return _loader.LoadAsync(_navigation.InitialRead);
     }
 
@@ -54,12 +56,6 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
         }
 
         var tasks = new List<Task>();
-        void EnqueueFollowUp(DirectoryReadRequest followUp)
-        {
-            if (!_disposed)
-                _ = loader.LoadAsync(followUp);
-        }
-
         foreach (var pane in new[] { Left, Right })
         {
             var requests = pane.PrepareSilentRefresh(plan, EnqueueFollowUp);
@@ -77,6 +73,12 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
 
         var request = pane.PrepareFullRefresh();
         return request is null ? Task.CompletedTask : _loader.LoadAsync(request);
+    }
+
+    private void EnqueueFollowUp(DirectoryReadRequest followUp)
+    {
+        if (!_disposed && _loader is not null)
+            _ = _loader.LoadAsync(followUp);
     }
 
     private (DirectoryPane Pane, long ContentVersion, int? Cursor, int Top, DirectoryReadError? Error, DirectoryReadError? RefreshError) Selection =>

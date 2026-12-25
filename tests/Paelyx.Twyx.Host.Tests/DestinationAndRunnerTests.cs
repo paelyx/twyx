@@ -90,7 +90,7 @@ public class DestinationAndRunnerTests
         using var runner = new FileOperationRunner(
             post: action => action(),
             onProgress: p => progressEvents.Add(p),
-            onCompleted: r => completedTcs.TrySetResult(r),
+            onCompleted: (_, r) => completedTcs.TrySetResult(r),
             initialDelay: TimeSpan.FromMilliseconds(10),
             throttleInterval: TimeSpan.FromMilliseconds(10));
 
@@ -101,13 +101,14 @@ public class DestinationAndRunnerTests
             releaseGate.Wait(token);
             token.ThrowIfCancellationRequested();
             return FileOperationResult.Success(FileOperationKind.Copy);
-        });
+        }, out var opId);
 
         started.Should().BeTrue();
+        opId.Should().BeGreaterThan(0);
         startedGate.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
 
         // Second operation is rejected while first is running
-        runner.TryStart(FileOperationKind.Move, (_, _) => FileOperationResult.Success(FileOperationKind.Move))
+        runner.TryStart(FileOperationKind.Move, (_, _) => FileOperationResult.Success(FileOperationKind.Move), out _)
             .Should().BeFalse();
 
         runner.RequestCancel().Should().BeTrue();
@@ -116,6 +117,70 @@ public class DestinationAndRunnerTests
         result.Cancelled.Should().BeTrue();
         runner.IsRunning.Should().BeFalse();
         progressEvents.Should().Contain(p => p != null && p.Phase == FileOperationPhase.Cancelling);
+    }
+
+    [Fact]
+    public async Task FileOperationRunner_RemainsBusyUntilUiProcessesCompletionCallback()
+    {
+        var queued = new Queue<Action>();
+        var workerDone = new ManualResetEventSlim(false);
+        var completions = new List<(long Id, FileOperationKind Kind)>();
+
+        using var runner = new FileOperationRunner(
+            post: action =>
+            {
+                queued.Enqueue(action);
+                workerDone.Set();
+            },
+            onProgress: _ => { },
+            onCompleted: (id, r) => completions.Add((id, r.Kind)),
+            initialDelay: TimeSpan.FromSeconds(5));
+
+        runner.TryStart(FileOperationKind.Move, (_, _) => FileOperationResult.Success(FileOperationKind.Move), out var firstId)
+            .Should().BeTrue();
+
+        workerDone.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+        // Worker finished and queued callback, but UI has NOT run it yet -> runner MUST still report busy!
+        runner.IsRunning.Should().BeTrue();
+        runner.TryStart(FileOperationKind.Copy, (_, _) => FileOperationResult.Success(FileOperationKind.Copy), out _)
+            .Should().BeFalse();
+
+        // Drain UI callback -> now completion is delivered and runner becomes idle!
+        while (queued.Count > 0)
+            queued.Dequeue()();
+
+        runner.IsRunning.Should().BeFalse();
+        completions.Should().ContainSingle().Which.Should().Be((firstId, FileOperationKind.Move));
+
+        // Now a second operation can start cleanly!
+        runner.TryStart(FileOperationKind.Copy, (_, _) => FileOperationResult.Success(FileOperationKind.Copy), out var secondId)
+            .Should().BeTrue();
+        secondId.Should().BeGreaterThan(firstId);
+        await Task.Delay(50);
+    }
+
+    [Fact]
+    public void OperationProgressFormatter_FormatsStrictlyEnglishAndPreservesCyrillicPaths()
+    {
+        var result = FileOperationResult.Failure(
+            FileOperationKind.Move,
+            FileOperationErrorCode.AccessDenied,
+            detail: "Отказано в доступе (не должно попадать в UI)",
+            sourcePath: @"D:\Документы\отчёт.txt",
+            targetPath: @"E:\Архив\отчёт.txt",
+            win32Error: 5,
+            failedPhase: FileOperationPhase.Moving);
+
+        var (title, body) = OperationProgressFormatter.FormatErrorDialog(result);
+
+        title.Should().Be("Move Failed");
+        body.Should().Contain("Access denied");
+        body.Should().Contain("Phase: Moving");
+        body.Should().Contain("System error code: 5");
+        body.Should().Contain(@"D:\Документы\отчёт.txt");
+        body.Should().Contain(@"E:\Архив\отчёт.txt");
+        body.Should().NotContain("Отказано в доступе");
     }
 
     [Fact]
