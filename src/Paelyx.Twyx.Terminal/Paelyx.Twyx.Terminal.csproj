@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="../Paelyx.Twyx.Application/Paelyx.Twyx.Application.csproj" />
+    <InternalsVisibleTo Include="Paelyx.Twyx.Host.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Text.Json" Version="11.0.1" />
+    <PackageReference Include="Terminal.Gui" Version="2.6.0" />
+  </ItemGroup>
+
+</Project>

@@ -1,6 +1,10 @@
 <Solution>
   <Folder Name="/src/">
+    <File Path="src/Directory.Build.props" />
+    <Project Path="src/Paelyx.Twyx.Application/Paelyx.Twyx.Application.csproj" />
+    <Project Path="src/Paelyx.Twyx.FileSystem/Paelyx.Twyx.FileSystem.csproj" />
     <Project Path="src/Paelyx.Twyx.Host/Paelyx.Twyx.Host.csproj" />
+    <Project Path="src/Paelyx.Twyx.Terminal/Paelyx.Twyx.Terminal.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Paelyx.Twyx.Host.Tests/Paelyx.Twyx.Host.Tests.csproj" />

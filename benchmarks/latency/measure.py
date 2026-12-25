@@ -1,0 +1,136 @@
+"""Run from PowerShell on Windows with WezTerm and Yazi on PATH."""
+import argparse
+import ctypes as c
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import struct
+import subprocess as sp
+import sys
+import time
+import uuid
+
+ROOT = Path(__file__).resolve().parents[2]
+HOST = ROOT / "src/Paelyx.Twyx.Host/bin/Release/net10.0/Paelyx.Twyx.Host.exe"
+
+
+def series(baseline):
+    folder = ROOT / "artifacts/measurements" / uuid.uuid4().hex[:12]
+    # Keep recordings out of Yazi's parent-directory pane.
+    data = folder / "fixture" / "data"
+    data.mkdir(parents=True)
+    for i in range(1, 321):
+        (data / f"entry-{i:03}.txt").touch()
+    print(folder, flush=True)
+    apps = {}
+    if baseline:
+        apps["baseline"] = str(baseline.resolve(strict=True))
+    apps.update(twyx=str(HOST.resolve(strict=True)), yazi=shutil.which("yazi"))
+    versions = {exe: sp.check_output([exe, "--version"], text=True).strip()
+                for exe in ("wezterm", "yazi", "dotnet", "pwsh")}
+    versions["commit"] = sp.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    versions["terminal_sha256"] = {
+        app: hashlib.sha256(Path(exe).with_name("Paelyx.Twyx.Terminal.dll").read_bytes()).hexdigest()
+        for app, exe in apps.items() if app != "yazi"}
+    versions["runs"] = list(apps) * 2
+    versions["apps"] = apps
+    (folder / "versions.json").write_text(json.dumps(versions, indent=2))
+    sp.run(["wezterm", "--config", "initial_cols=293", "--config", "initial_rows=69",
+            "start", "--always-new-process", "--", sys.executable, __file__,
+            "--record", str(folder)], check=True)
+    sp.run([sys.executable, Path(__file__).with_name("report.py"), folder], check=True)
+
+
+def record(folder):
+    versions = json.loads((folder / "versions.json").read_text())
+    for i, app in enumerate(versions["runs"]):
+        prefix = folder / f"{app}-{i+1}"
+        sp.run(["wezterm", "record", "-o", str(prefix.with_suffix(".cast")),
+                "--cwd", str(folder / "fixture/data"), "--", sys.executable, __file__,
+                "--feed", str(prefix), versions["apps"][app]], check=True)
+        if not prefix.with_suffix(".json").exists():
+            raise RuntimeError(f"No data for {prefix}")
+
+
+kernel = c.WinDLL("kernel32", use_last_error=True)
+kernel.GetStdHandle.restype = c.c_void_p
+
+
+def key(vk=40, scan=80, char=0, flags=256):
+    handle = c.c_void_p(kernel.GetStdHandle(-10))
+    data = b"".join(struct.pack("<HHIHHHHI", 1, 0, down, 1, vk, scan, char, flags)
+                    for down in (1, 0))
+    n = c.c_ulong()
+    stamp = time.perf_counter()
+    if not kernel.WriteConsoleInputW(handle, data, 2, c.byref(n)) or n.value != 2:
+        raise c.WinError(c.get_last_error())
+    return stamp
+
+
+def cpu(process):
+    times = (c.c_uint64 * 4)()
+    if not kernel.GetProcessTimes(c.c_void_p(int(process._handle)),
+                                  *(c.byref(times, i * 8) for i in range(4))):
+        raise c.WinError(c.get_last_error())
+    return time.perf_counter(), (times[2] + times[3]) / 10_000_000
+
+
+def marker(name):
+    print(f"\033]2;BENCH{name}\007", end="", flush=True)
+    return time.perf_counter()
+
+
+def until(stamp):
+    time.sleep(max(0, stamp - time.perf_counter()))
+
+
+def feed(prefix, exe):
+    start = time.perf_counter()
+    p = sp.Popen([exe])
+    try:
+        until(start + 1.0)
+        if p.poll() is not None:
+            raise RuntimeError(f"{exe} exited during startup ({p.returncode})")
+        idle = [cpu(p)]
+        until(start + 2.5)
+        idle.append(cpu(p))
+        a = marker(0)
+        keys = []
+        for i in range(24):
+            until(a + .12 + i * .163)
+            keys.append(key())
+        until(a + .12 + 4.2)
+        keys.append(key())
+        until(keys[-1] + .24)
+        busy = [cpu(p)]
+        for i in range(120):
+            until(keys[24] + .25 + i / 30)
+            keys.append(key())
+        until(keys[-1] + .12)
+        busy.append(cpu(p))
+        until(keys[-1] + .4)
+        b = marker(1)
+        time.sleep(.5)
+        steady = [cpu(p)]
+        time.sleep(4)
+        steady.append(cpu(p))
+        key(81, 16, 113, 0)
+        p.wait(timeout=4)
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+    prefix.with_suffix(".json").write_text(json.dumps(dict(
+        exe=exe, keys=keys, markers=[a, b], idle=idle, steady=steady, busy=busy, exit=p.returncode), indent=2))
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--feed"]:
+        feed(Path(sys.argv[2]), sys.argv[3])
+    elif sys.argv[1:2] == ["--record"]:
+        record(Path(sys.argv[2]))
+    else:
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument("--baseline", type=Path, help="Path to a second Twyx executable")
+        series(parser.parse_args().baseline)
