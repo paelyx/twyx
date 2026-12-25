@@ -1,3 +1,5 @@
+using Paelyx.Twyx.Application.Navigation.Loading;
+
 namespace Paelyx.Twyx.Application.Navigation;
 
 internal sealed class DirectoryNavigation

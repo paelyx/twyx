@@ -1,4 +1,4 @@
-using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Application.Navigation.Refresh;
 
 namespace Paelyx.Twyx.Application.Operations;
 

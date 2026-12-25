@@ -1,14 +1,19 @@
+using Paelyx.Twyx.Application.Navigation.Loading;
+using Paelyx.Twyx.Application.Navigation.Refresh;
+using Paelyx.Twyx.Application.Navigation.Tree;
+using Paelyx.Twyx.Application.Paths;
+
 namespace Paelyx.Twyx.Application.Navigation;
 
 public sealed class DirectoryPane
 {
     private readonly List<DeferredBranchCompletion> _deferredBranchCompletions = [];
     private readonly List<RefreshScope> _deferredRefreshes = [];
+    private readonly PaneViewport _viewport = new();
     private Action<DirectoryReadRequest>? _enqueueFollowUp;
     private DirectoryReadRequest? _pendingRead;
     private DirectoryReadRequest? _pendingFallbackRead;
     private DirectoryTree? _tree;
-    private int _rows;
 
     internal DirectoryPane(DirectoryReadRequest initialRead)
     {
@@ -29,8 +34,8 @@ public sealed class DirectoryPane
     private DirectoryTree? VisibleTree => _pendingRead is null ? _tree : null;
 
     public DirectoryReadError? ReadError => VisibleListing?.Error;
-    public int? Cursor { get => _pendingRead is null ? field : null; private set; }
-    public int Top { get => _pendingRead is null ? field : 0; private set; }
+    public int? Cursor => _pendingRead is null ? _viewport.Cursor : null;
+    public int Top => _pendingRead is null ? _viewport.Top : 0;
     public int EntryCount => VisibleTree?.Count ?? 0;
     public PaneEntry? SelectedEntry => Cursor is int index ? EntryAt(index) : null;
 
@@ -69,23 +74,16 @@ public sealed class DirectoryPane
         {
             OpenError = listing.Error;
             ApplyDeferredBranchCompletions();
-            EnsureCursorInView(_rows);
+            _viewport.EnsureCursorInView(_viewport.Rows);
             ContentVersion++;
             FlushDeferredRefreshes();
             return true;
         }
 
-        _tree?.CancelAllPendingReads();
-        _deferredBranchCompletions.Clear();
-
-        RefreshError = null;
-        Path = request.Path;
-        _tree = new DirectoryTree(request.Path, listing);
-        Cursor = listing.Entries.IsEmpty ? null : 0;
-        Top = 0;
+        ReplaceTree(request.Path, listing);
 
         if (child is not null)
-            SelectChild(child, _rows);
+            SelectChild(child, _viewport.Rows);
 
         ContentVersion++;
         FlushDeferredRefreshes();
@@ -112,7 +110,7 @@ public sealed class DirectoryPane
 
         if (changed)
         {
-            UpdateSelectionAfterRefresh(_tree, new OperationRefreshPlan([], RenamedPath: rename), selection, oldCursor, oldTop);
+            ApplyResolvedSelection(_tree, new OperationRefreshPlan([], RenamedPath: rename), selection, oldCursor, oldTop);
             ContentVersion++;
         }
 
@@ -125,8 +123,8 @@ public sealed class DirectoryPane
     {
         _enqueueFollowUp = enqueueFollowUp;
 
-        // If a directory transition read is currently in flight, defer this refresh until Complete() finishes
-        // so neither the newly loaded listing nor a restored listing on error becomes stale!
+        // Defer refreshes while a directory transition read is in flight so neither the new listing
+        // nor a restored listing on error becomes stale.
         if (_pendingRead is not null)
         {
             _deferredRefreshes.Add(scope);
@@ -140,10 +138,7 @@ public sealed class DirectoryPane
         {
             var ancestor = PathComparison.GetParentPath(deletedAncestor);
             if (!string.IsNullOrEmpty(ancestor))
-            {
-                var fallbackRequest = StartFallbackAncestorRead(_tree, ancestor, enqueueFollowUp);
-                return [fallbackRequest];
-            }
+                return [StartFallbackAncestorRead(_tree, ancestor, enqueueFollowUp)];
         }
 
         return PrepareRefreshRequests(_tree, scope.Plan, scope);
@@ -158,6 +153,74 @@ public sealed class DirectoryPane
         return PrepareRefreshRequests(_tree, new OperationRefreshPlan([Path]), null);
     }
 
+    internal DirectoryReadRequest? Navigate(NavigationCommand command, int rows)
+    {
+        if (rows > 0)
+            _viewport.Rows = rows;
+
+        if (LoadingPath is not null)
+            return null;
+
+        OpenError = null;
+        // Keep RefreshError visible across local cursor/scroll moves until an explicit refresh succeeds or directory changes.
+
+        var prevCursor = Cursor;
+        var prevTop = Top;
+        var prevContent = ContentVersion;
+
+        DirectoryReadRequest? request = null;
+        switch (command)
+        {
+            case NavigationCommand.Parent:
+                request = OpenParent();
+                break;
+            case NavigationCommand.Open:
+                request = OpenSelected();
+                break;
+            case NavigationCommand.Expand:
+                request = ExpandSelected(rows);
+                break;
+            case NavigationCommand.Collapse:
+                CollapseSelected(rows);
+                break;
+            case NavigationCommand.BranchUp:
+                JumpBranch(up: true, rows);
+                break;
+            case NavigationCommand.BranchDown:
+                JumpBranch(up: false, rows);
+                break;
+            default:
+                if (_tree is not null)
+                    _viewport.Move(command, EntryCount, rows);
+                break;
+        }
+
+        if (request is not null || Cursor != prevCursor || Top != prevTop || ContentVersion != prevContent)
+            UserNavigationVersion++;
+
+        return request;
+    }
+
+    internal void EnsureVisible(int rows)
+    {
+        _viewport.Rows = rows;
+        if (VisibleTree is { } tree)
+            _viewport.EnsureVisible(tree.Count, rows);
+    }
+
+    private void ReplaceTree(string path, DirectoryListing listing, bool clearOpenError = false)
+    {
+        _tree?.CancelAllPendingReads();
+        _deferredBranchCompletions.Clear();
+        RefreshError = null;
+        if (clearOpenError)
+            OpenError = null;
+
+        Path = path;
+        _tree = new DirectoryTree(path, listing);
+        _viewport.Reset(!listing.Entries.IsEmpty);
+    }
+
     private List<DirectoryReadRequest> PrepareRefreshRequests(DirectoryTree tree, OperationRefreshPlan plan, RefreshScope? scope)
     {
         var requests = new List<DirectoryReadRequest>();
@@ -167,21 +230,27 @@ public sealed class DirectoryPane
             {
                 node.PendingRead?.Cancel();
                 node.NeedsRefreshAfterLoad = false;
-                node.PendingRead = new DirectoryReadRequest(node.Path,
+                node.PendingRead = new DirectoryReadRequest(
+                    node.Path,
                     (req, listing) => CompleteBranch(tree, node, req, listing));
                 requests.Add(node.PendingRead);
                 continue;
             }
 
             node.CancelRefresh();
-            var request = new DirectoryReadRequest(
-                node.Path,
-                (req, listing) => CompleteSilentRefresh(tree, node, req, listing, plan));
-            node.PendingRefresh = request;
-            requests.Add(request);
+            requests.Add(CreateBranchRefreshRequest(tree, node, plan));
         }
 
         return requests;
+    }
+
+    private DirectoryReadRequest CreateBranchRefreshRequest(DirectoryTree tree, BranchNode node, OperationRefreshPlan plan)
+    {
+        var request = new DirectoryReadRequest(
+            node.Path,
+            (req, listing) => CompleteSilentRefresh(tree, node, req, listing, plan));
+        node.PendingRefresh = request;
+        return request;
     }
 
     private void FlushDeferredRefreshes()
@@ -200,8 +269,7 @@ public sealed class DirectoryPane
             if (scope.Plan.RenamedPath is { } rename)
                 ApplyPathRewrite(rename);
 
-            var requests = PrepareSilentRefresh(scope, _enqueueFollowUp);
-            foreach (var request in requests)
+            foreach (var request in PrepareSilentRefresh(scope, _enqueueFollowUp))
                 _enqueueFollowUp(request);
         }
     }
@@ -235,8 +303,7 @@ public sealed class DirectoryPane
             var parent = PathComparison.GetParentPath(request.Path);
             if (!string.IsNullOrEmpty(parent))
             {
-                var next = StartFallbackAncestorRead(expectedTree, parent, enqueueFollowUp);
-                enqueueFollowUp(next);
+                enqueueFollowUp(StartFallbackAncestorRead(expectedTree, parent, enqueueFollowUp));
                 return false;
             }
 
@@ -245,14 +312,7 @@ public sealed class DirectoryPane
             return true;
         }
 
-        _tree?.CancelAllPendingReads();
-        _deferredBranchCompletions.Clear();
-        RefreshError = null;
-        OpenError = null;
-        Path = request.Path;
-        _tree = new DirectoryTree(request.Path, listing);
-        Cursor = listing.Entries.IsEmpty ? null : 0;
-        Top = 0;
+        ReplaceTree(request.Path, listing, clearOpenError: true);
         ContentVersion++;
         return true;
     }
@@ -286,80 +346,22 @@ public sealed class DirectoryPane
         if (node == tree.Root)
             RefreshError = null;
 
-        UpdateSelectionAfterRefresh(tree, plan, currentEntry, oldCursor, oldTop);
+        ApplyResolvedSelection(tree, plan, currentEntry, oldCursor, oldTop);
         ContentVersion++;
         return true;
     }
 
-    private void UpdateSelectionAfterRefresh(
+    private void ApplyResolvedSelection(
         DirectoryTree tree,
         OperationRefreshPlan plan,
         PaneEntry? previousEntry,
         int? oldCursor,
         int oldTop)
     {
-        if (tree.Count == 0)
-        {
-            Cursor = null;
-            Top = 0;
-            return;
-        }
-
-        var isUnchangedOrigin =
-            plan.OriginAnchor is { } anchor &&
-            ReferenceEquals(anchor.Pane, this) &&
-            UserNavigationVersion == anchor.UserNavigationVersion;
-
-        if (isUnchangedOrigin)
-        {
-            if (plan.SelectionKind == RefreshSelectionKind.SelectName &&
-                plan.TargetParentPath is not null &&
-                plan.TargetEntryName is not null &&
-                tree.FindRow(plan.TargetParentPath, plan.TargetEntryName) is int targetRow)
-            {
-                Cursor = targetRow;
-                EnsureVisible(_rows);
-                return;
-            }
-
-            if (plan.SelectionKind == RefreshSelectionKind.KeepPositionAfterRemoval)
-            {
-                var desiredIndex = plan.OriginAnchor!.CursorIndex ?? oldCursor ?? 0;
-                Cursor = Math.Clamp(desiredIndex, 0, tree.Count - 1);
-                EnsureVisible(_rows);
-                return;
-            }
-        }
-
-        if (previousEntry is { } current)
-        {
-            var lookupParent = current.ParentPath;
-            var lookupName = current.Entry.Name;
-
-            if (plan.RenamedPath is { } rename &&
-                PathComparison.AreEqual(current.FullPath, rename.OldPath))
-            {
-                lookupParent = PathComparison.GetParentPath(rename.NewPath) ?? lookupParent;
-                lookupName = System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(rename.NewPath));
-            }
-            else if (plan.RenamedPath is { } prefixRename &&
-                     PathComparison.TryRewritePrefix(lookupParent, prefixRename.OldPath, prefixRename.NewPath, out var newParent))
-            {
-                lookupParent = newParent;
-            }
-
-            if (tree.FindRow(lookupParent, lookupName) is int preservedRow)
-            {
-                Cursor = preservedRow;
-                if (oldCursor is int prevIndex)
-                    Top = Math.Max(0, oldTop + (preservedRow - prevIndex));
-                EnsureVisible(_rows);
-                return;
-            }
-        }
-
-        Cursor = Math.Clamp(oldCursor ?? 0, 0, tree.Count - 1);
-        EnsureVisible(_rows);
+        var (cursor, top) = RefreshSelectionResolver.Resolve(this, tree, plan, previousEntry, oldCursor, oldTop);
+        _viewport.SetSelection(cursor, top);
+        if (cursor is not null)
+            _viewport.EnsureVisible(tree.Count, _viewport.Rows);
     }
 
     private void CancelPendingFallbackRead()
@@ -367,53 +369,6 @@ public sealed class DirectoryPane
         var pending = _pendingFallbackRead;
         _pendingFallbackRead = null;
         pending?.Cancel();
-    }
-
-    internal DirectoryReadRequest? Navigate(NavigationCommand command, int rows)
-    {
-        if (rows > 0)
-            _rows = rows;
-
-        if (LoadingPath is not null)
-            return null;
-
-        OpenError = null;
-        // Keep RefreshError visible across local cursor/scroll moves until an explicit refresh succeeds or directory changes!
-
-        var prevCursor = Cursor;
-        var prevTop = Top;
-        var prevContent = ContentVersion;
-
-        DirectoryReadRequest? request = null;
-        switch (command)
-        {
-            case NavigationCommand.Parent:
-                request = OpenParent();
-                break;
-            case NavigationCommand.Open:
-                request = OpenSelected();
-                break;
-            case NavigationCommand.Expand:
-                request = ExpandSelected(rows);
-                break;
-            case NavigationCommand.Collapse:
-                CollapseSelected(rows);
-                break;
-            case NavigationCommand.BranchUp:
-                JumpBranch(up: true, rows);
-                break;
-            case NavigationCommand.BranchDown:
-                JumpBranch(up: false, rows);
-                break;
-            default:
-                MoveCursor(command, rows);
-                break;
-        }
-
-        if (request is not null || Cursor != prevCursor || Top != prevTop || ContentVersion != prevContent)
-            UserNavigationVersion++;
-
-        return request;
     }
 
     private DirectoryReadRequest? OpenSelected()
@@ -436,7 +391,7 @@ public sealed class DirectoryPane
 
         CancelPendingFallbackRead();
         _tree?.Root.CancelAllRefreshes();
-        var child = System.IO.Path.GetFileName(current);
+        var child = PathComparison.GetEntryName(current);
         _pendingRead = new DirectoryReadRequest(parent, (request, listing) => Complete(request, listing, child));
         return _pendingRead;
     }
@@ -453,10 +408,7 @@ public sealed class DirectoryPane
         if (outcome.MoveToFirstChild)
         {
             if (rows > 0)
-            {
-                Cursor = index + 1;
-                EnsureCursorInView(rows);
-            }
+                _viewport.MoveTo(index + 1, rows);
             return null;
         }
 
@@ -474,8 +426,7 @@ public sealed class DirectoryPane
         if (!_tree.TryCollapse(index, out var targetRow))
             return;
 
-        Cursor = targetRow;
-        EnsureVisible(rows);
+        _viewport.MoveToAndEnsureVisible(targetRow, EntryCount, rows);
         ContentVersion++;
     }
 
@@ -487,15 +438,14 @@ public sealed class DirectoryPane
         var target = up ? _tree.FindBranchUp(index) : _tree.FindBranchDown(index);
         if (target is null)
         {
-            MoveCursor(up ? NavigationCommand.Up : NavigationCommand.Down, rows);
+            _viewport.Move(up ? NavigationCommand.Up : NavigationCommand.Down, EntryCount, rows);
             return;
         }
 
         if (target.Value == index)
             return;
 
-        Cursor = target.Value;
-        EnsureCursorInView(rows);
+        _viewport.MoveTo(target.Value, rows);
     }
 
     private bool CompleteBranch(
@@ -535,74 +485,18 @@ public sealed class DirectoryPane
         if (_tree is null || !_tree.TryCompleteBranch(node, request, listing, out var branchRow, out var insertedRows))
             return false;
 
-        if (insertedRows > 0 && Cursor is int cursor)
-        {
-            if (branchRow < cursor)
-            {
-                Cursor = cursor + insertedRows;
-                Top += insertedRows;
-                EnsureCursorInView(_rows);
-            }
-            else if (branchRow == cursor)
-            {
-                if (_rows >= 2 && cursor + 1 >= Top + _rows)
-                    Top = cursor + 2 - _rows;
-                EnsureCursorInView(_rows);
-            }
-        }
+        _viewport.AdjustForBranchInsertion(branchRow, insertedRows);
 
-        // If an operation modified this branch while its initial load was still in flight, refresh it now!
+        // If an operation modified this branch while its initial load was still in flight, refresh it now.
         if (node.NeedsRefreshAfterLoad && node.IsAttached && _enqueueFollowUp is not null)
         {
             node.NeedsRefreshAfterLoad = false;
-            var tree = _tree;
-            var plan = new OperationRefreshPlan([node.Path]);
-            var refreshReq = new DirectoryReadRequest(
-                node.Path,
-                (req, updated) => CompleteSilentRefresh(tree, node, req, updated, plan));
-            node.PendingRefresh = refreshReq;
+            var refreshReq = CreateBranchRefreshRequest(_tree, node, new OperationRefreshPlan([node.Path]));
             _enqueueFollowUp(refreshReq);
         }
 
         ContentVersion++;
         return true;
-    }
-
-    private void MoveCursor(NavigationCommand command, int rows)
-    {
-        if (rows <= 0 || Cursor is not int index)
-            return;
-
-        var last = EntryCount - 1;
-        var delta = command switch
-        {
-            NavigationCommand.Up => -1,
-            NavigationCommand.Down => 1,
-            NavigationCommand.Home => -index,
-            NavigationCommand.End => last - index,
-            NavigationCommand.PageUp => -rows,
-            NavigationCommand.PageDown => rows,
-            _ => 0
-        };
-
-        Cursor = Math.Clamp(index + delta, 0, last);
-
-        if (command is NavigationCommand.PageUp or NavigationCommand.PageDown)
-            Top += delta;
-
-        if (command is NavigationCommand.Up or NavigationCommand.Down)
-            EnsureCursorInView(rows);
-        else
-            EnsureVisible(rows);
-    }
-
-    private void EnsureCursorInView(int rows)
-    {
-        if (rows <= 0 || Cursor is not int index || _tree is null)
-            return;
-
-        var first = Math.Max(0, index - rows + 1);
-        Top = Math.Clamp(Top, first, index);
     }
 
     private void SelectChild(string child, int rows)
@@ -616,23 +510,10 @@ public sealed class DirectoryPane
             var entry = entries[i];
             if (entry.IsDirectory && string.Equals(entry.Name, child, StringComparison.OrdinalIgnoreCase))
             {
-                Cursor = i;
-                EnsureVisible(rows);
+                _viewport.MoveToAndEnsureVisible(i, EntryCount, rows);
                 break;
             }
         }
-    }
-
-    internal void EnsureVisible(int rows)
-    {
-        _rows = rows;
-        if (rows <= 0 || Cursor is not int index || _tree is null)
-            return;
-
-        var first = Math.Max(0, index - rows + 1);
-        var last = Math.Min(index, Math.Max(0, EntryCount - rows));
-
-        Top = Math.Clamp(Top, first, last);
     }
 
     private readonly record struct DeferredBranchCompletion(

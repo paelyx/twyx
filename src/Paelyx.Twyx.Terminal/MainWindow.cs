@@ -1,6 +1,9 @@
 using System.Drawing;
 using System.Text;
 using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Terminal.Input;
+using Paelyx.Twyx.Terminal.Rendering;
+using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.Drawing;
 using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;

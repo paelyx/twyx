@@ -1,5 +1,11 @@
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Operations;
+using Paelyx.Twyx.Terminal.Dialogs;
+using Paelyx.Twyx.Terminal.Input;
+using Paelyx.Twyx.Terminal.Operations;
+using Paelyx.Twyx.Terminal.Rendering;
+using Paelyx.Twyx.Terminal.Runtime;
+using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.ViewBase;
 using GuiApplication = Terminal.Gui.App.Application;
@@ -26,16 +32,8 @@ public static class TerminalApp
         IRecycleBin? recycleBin = null)
     {
         var effectiveSettings = settings ?? TerminalSettings.Default;
-        var availableCommands = new HashSet<FileCommand>();
-        if (operations is not null)
-        {
-            foreach (var cmd in ImplementedCommands)
-            {
-                if (cmd == FileCommand.Recycle && recycleBin is null)
-                    continue;
-                availableCommands.Add(cmd);
-            }
-        }
+        var availableCommands = ResolveAvailableCommands(operations, recycleBin);
+
         using var wakeup = new UiWakeup();
         var useConsole = OperatingSystem.IsWindows() && !Console.IsInputRedirected;
         using var app = useConsole
@@ -55,7 +53,7 @@ public static class TerminalApp
         // ReSharper disable AccessToDisposedClosure
 
         app.Keyboard.KeyBindings.Clear();
-        app.Keyboard.KeyDown += (o, key) =>
+        app.Keyboard.KeyDown += (_, key) =>
         {
             if (!ReferenceEquals(app.TopRunnableView, window))
                 return;
@@ -125,5 +123,21 @@ public static class TerminalApp
             }
         }
         // ReSharper restore AccessToDisposedClosure
+    }
+
+    private static HashSet<FileCommand> ResolveAvailableCommands(IFileOperations? operations, IRecycleBin? recycleBin)
+    {
+        var available = new HashSet<FileCommand>();
+        if (operations is null)
+            return available;
+
+        foreach (var cmd in ImplementedCommands)
+        {
+            if (cmd == FileCommand.Recycle && recycleBin is null)
+                continue;
+            available.Add(cmd);
+        }
+
+        return available;
     }
 }

@@ -99,7 +99,7 @@ public sealed class FileOperationRunner : IDisposable
     public bool RequestCancel()
     {
         CancellationTokenSource? cts;
-        FileOperationKind? kind;
+        FileOperationProgress? cancellingProgress = null;
         long generation;
 
         lock (_sync)
@@ -109,33 +109,23 @@ public sealed class FileOperationRunner : IDisposable
 
             _isCancelling = true;
             cts = _activeCts;
-            kind = _activeKind;
             generation = _generation;
-            if (kind is { } activeKind)
+            if (_activeKind is { } activeKind)
             {
-                _latestProgress = new FileOperationProgress(
+                cancellingProgress = new FileOperationProgress(
                     activeKind,
                     FileOperationPhase.Cancelling,
                     IsIndeterminate: true,
                     CanCancel: false);
+                _latestProgress = cancellingProgress;
+                _lastPostedProgress = cancellingProgress;
             }
         }
 
-        if (kind is { } k)
-        {
-            var cancelling = new FileOperationProgress(k, FileOperationPhase.Cancelling, IsIndeterminate: true, CanCancel: false);
-            PostIfCurrent(generation, () => _onProgress(cancelling));
-        }
+        if (cancellingProgress is not null)
+            PostIfCurrent(generation, () => _onProgress(cancellingProgress));
 
-        try
-        {
-            cts?.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-            // Operation finished concurrently.
-        }
-
+        CancelSafely(cts);
         return true;
     }
 
@@ -180,7 +170,7 @@ public sealed class FileOperationRunner : IDisposable
             cts.Dispose();
         }
 
-        // Keep _isRunning = true until the UI thread atomically completes this generation right before _onCompleted!
+        // Keep _isRunning = true until the UI thread atomically completes this generation right before _onCompleted.
         // This prevents a new operation or Quit from interleaving between worker completion and UI handling.
         lock (_sync)
         {
@@ -194,14 +184,11 @@ public sealed class FileOperationRunner : IDisposable
                     if (_disposed || _generation != generation)
                         return;
 
+                    // If cancel was requested before a prepared-deletion confirmation reached the UI, turn it into Cancelled.
                     if (_isCancelling && result.PreparedDeletion is not null)
                         result = FileOperationResult.Failure(kind, FileOperationErrorCode.Cancelled, cancelled: true);
 
-                    _isRunning = false;
-                    _isCancelling = false;
-                    _activeKind = null;
-                    _latestProgress = null;
-                    _lastPostedProgress = null;
+                    ResetActiveStateLocked();
                 }
 
                 _onProgress(null);
@@ -214,10 +201,7 @@ public sealed class FileOperationRunner : IDisposable
     {
         lock (_sync)
         {
-            if (_disposed || !_isRunning || _generation != generation || _activeCts is null)
-                return;
-
-            if (_isCancelling)
+            if (!IsActiveGenerationLocked(generation, requireCts: true) || _isCancelling)
                 return;
 
             _latestProgress = progress;
@@ -229,7 +213,7 @@ public sealed class FileOperationRunner : IDisposable
         FileOperationProgress? toPost;
         lock (_sync)
         {
-            if (_disposed || !_isRunning || _generation != generation || _activeCts is null)
+            if (!IsActiveGenerationLocked(generation, requireCts: true))
                 return;
 
             if (_latestProgress is null || Equals(_latestProgress, _lastPostedProgress))
@@ -246,19 +230,46 @@ public sealed class FileOperationRunner : IDisposable
     {
         lock (_sync)
         {
-            if (_disposed || !_isRunning || _generation != generation)
+            if (!IsActiveGenerationLocked(generation))
                 return;
 
             _post(() =>
             {
                 lock (_sync)
                 {
-                    if (_disposed || !_isRunning || _generation != generation)
+                    if (!IsActiveGenerationLocked(generation))
                         return;
                 }
 
                 callback();
             });
+        }
+    }
+
+    private bool IsActiveGenerationLocked(long generation, bool requireCts = false) =>
+        !_disposed && _isRunning && _generation == generation && (!requireCts || _activeCts is not null);
+
+    private void ResetActiveStateLocked()
+    {
+        _isRunning = false;
+        _isCancelling = false;
+        _activeKind = null;
+        _latestProgress = null;
+        _lastPostedProgress = null;
+    }
+
+    private static void CancelSafely(CancellationTokenSource? cts)
+    {
+        if (cts is null)
+            return;
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Operation finished concurrently and disposed the token source.
         }
     }
 
@@ -281,16 +292,6 @@ public sealed class FileOperationRunner : IDisposable
         }
 
         timer?.Dispose();
-        if (cts is not null)
-        {
-            try
-            {
-                cts.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-                // Already disposed by worker.
-            }
-        }
+        CancelSafely(cts);
     }
 }

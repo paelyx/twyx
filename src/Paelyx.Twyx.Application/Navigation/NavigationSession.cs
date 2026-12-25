@@ -1,3 +1,6 @@
+using Paelyx.Twyx.Application.Navigation.Loading;
+using Paelyx.Twyx.Application.Navigation.Refresh;
+
 namespace Paelyx.Twyx.Application.Navigation;
 
 public sealed class NavigationSession(string path, ReadDirectory read) : IDisposable
@@ -49,10 +52,9 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
             return Task.CompletedTask;
 
         var loader = _loader;
-        var rewrote = false;
         if (plan.RenamedPath is { } rename)
         {
-            rewrote |= Left.ApplyPathRewrite(rename);
+            var rewrote = Left.ApplyPathRewrite(rename);
             rewrote |= Right.ApplyPathRewrite(rename);
             if (rewrote)
                 _onChanged?.Invoke();
@@ -60,12 +62,8 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
 
         var scope = new RefreshScope(plan);
         var tasks = new List<Task>();
-        foreach (var pane in new[] { Left, Right })
-        {
-            var requests = pane.PrepareSilentRefresh(scope, EnqueueFollowUp);
-            foreach (var request in requests)
-                tasks.Add(loader.LoadAsync(request));
-        }
+        EnqueuePaneRefresh(Left, scope, loader, tasks);
+        EnqueuePaneRefresh(Right, scope, loader, tasks);
 
         return tasks.Count == 0 ? Task.CompletedTask : Task.WhenAll(tasks);
     }
@@ -76,6 +74,12 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
             return Task.CompletedTask;
 
         return Task.WhenAll(pane.PrepareFullRefresh().Select(_loader.LoadAsync));
+    }
+
+    private void EnqueuePaneRefresh(DirectoryPane pane, RefreshScope scope, DirectoryLoader loader, List<Task> tasks)
+    {
+        foreach (var request in pane.PrepareSilentRefresh(scope, EnqueueFollowUp))
+            tasks.Add(loader.LoadAsync(request));
     }
 
     private void EnqueueFollowUp(DirectoryReadRequest followUp)

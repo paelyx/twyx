@@ -1,0 +1,483 @@
+using FluentAssertions;
+using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Application.Navigation.Loading;
+using Paelyx.Twyx.Application.Navigation.Refresh;
+using Paelyx.Twyx.Application.Paths;
+using Paelyx.Twyx.Host.Tests.Infrastructure;
+using Xunit;
+using static Paelyx.Twyx.Application.Navigation.NavigationCommand;
+
+namespace Paelyx.Twyx.Host.Tests.Application.Navigation;
+
+public class SilentRefreshTests
+{
+    [Fact]
+    public void PathComparison_RespectsSegmentBoundaries()
+    {
+        PathComparison.IsSameOrDescendant(@"D:\Work", @"D:\Work").Should().BeTrue();
+        PathComparison.IsSameOrDescendant(@"D:\Work\Sub", @"D:\Work").Should().BeTrue();
+        PathComparison.IsSameOrDescendant(@"D:\Work2", @"D:\Work").Should().BeFalse();
+
+        PathComparison.TryRewritePrefix(@"D:\Work\Sub\Deep", @"D:\Work", @"D:\Projects", out var rewritten)
+            .Should().BeTrue();
+        rewritten.Should().Be(@"D:\Projects\Sub\Deep");
+
+        PathComparison.TryRewritePrefix(@"D:\Work2\Sub", @"D:\Work", @"D:\Projects", out var untouched)
+            .Should().BeFalse();
+        untouched.Should().Be(@"D:\Work2\Sub");
+    }
+
+    [Fact]
+    public async Task Refresh_InsertionAndDeletionBeforeExpandedBranchPreservesExpansionAndKeepsOldFrameUntilDataArrives()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"D:\Work"] = new([new("b.txt", false), new("Folder", true), new("z.txt", false)]),
+            [@"D:\Work\Folder"] = new([new("child1.txt", false), new("child2.txt", false)])
+        };
+        var posted = new Queue<Action>();
+        var changes = 0;
+        using var session = new NavigationSession(@"D:\Work", (p, _) => fs[p]);
+        session.Resize(20);
+        await session.StartAsync(posted.Enqueue, () => changes++);
+        Drain(posted);
+
+        // Expand Folder in Left pane
+        await session.ExecuteAsync(Down); // Folder
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        session.Left.EntryCount.Should().Be(5); // b.txt, ▾ Folder, child1, child2, z.txt
+
+        // Insert a.txt before Folder on disk and start silent refresh
+        fs[@"D:\Work"] = new([new("a.txt", false), new("b.txt", false), new("Folder", true), new("z.txt", false)]);
+        var anchor = session.Left.CaptureAnchor();
+        var changesBefore = changes;
+
+        var refreshTask = session.RefreshAfterOperationAsync(new OperationRefreshPlan(
+            [@"D:\Work"],
+            OriginAnchor: anchor,
+            SelectionKind: RefreshSelectionKind.SelectName,
+            TargetParentPath: @"D:\Work",
+            TargetEntryName: "a.txt"));
+        await refreshTask;
+
+        // Before UI drains posted callback, old frame is completely untouched!
+        session.Left.LoadingPath.Should().BeNull();
+        session.Left.VisibleListing.Should().NotBeNull();
+        session.Left.EntryCount.Should().Be(5);
+        changes.Should().Be(changesBefore);
+
+        // Drain UI callbacks -> both panes updated, Folder still expanded at new index, Left selects a.txt!
+        Drain(posted);
+        session.Left.EntryCount.Should().Be(6);
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("a.txt");
+        session.Left.EntryAt(2).Entry.Name.Should().Be("Folder");
+        session.Left.EntryAt(2).IsExpanded.Should().BeTrue();
+        session.Left.EntryAt(3).Entry.Name.Should().Be("child1.txt");
+        session.Right.EntryCount.Should().Be(4);
+        session.Active.Should().BeSameAs(session.Left);
+
+        // Delete a.txt and b.txt before Folder -> Folder shifts back to index 0, still expanded!
+        fs[@"D:\Work"] = new([new("Folder", true), new("z.txt", false)]);
+        var removeAnchor = session.Left.CaptureAnchor();
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan(
+            [@"D:\Work"],
+            OriginAnchor: removeAnchor,
+            SelectionKind: RefreshSelectionKind.KeepPositionAfterRemoval));
+        Drain(posted);
+
+        session.Left.EntryCount.Should().Be(4); // ▾ Folder, child1, child2, z.txt
+        session.Left.EntryAt(0).Entry.Name.Should().Be("Folder");
+        session.Left.EntryAt(0).IsExpanded.Should().BeTrue();
+        session.Left.EntryAt(1).Entry.Name.Should().Be("child1.txt");
+    }
+
+    [Fact]
+    public async Task Refresh_RenamingAncestorRewritesChildPanePathWithoutAffectingSiblingPrefix()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"D:\"] = new([new("Work", true), new("Work2", true)]),
+            [@"D:\Work"] = new([new("Sub", true)]),
+            [@"D:\Work\Sub"] = new([new("doc.txt", false)]),
+            [@"D:\Work2"] = new([new("other.txt", false)])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\", (p, _) => fs[p]);
+        session.Resize(20);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        // Left pane -> D:\Work\Sub; Right pane -> D:\Work2
+        await session.ExecuteAsync(Open); // D:\Work
+        Drain(posted);
+        await session.ExecuteAsync(Open); // D:\Work\Sub
+        Drain(posted);
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(Down); // Work2
+        await session.ExecuteAsync(Open); // D:\Work2
+        Drain(posted);
+
+        fs[@"D:\Projects\Sub"] = fs[@"D:\Work\Sub"];
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan(
+            [@"D:\"],
+            RenamedPath: new PathRename(@"D:\Work", @"D:\Projects")));
+        Drain(posted);
+
+        session.Left.Path.Should().Be(@"D:\Projects\Sub");
+        session.Left.EntryAt(0).ParentPath.Should().Be(@"D:\Projects\Sub");
+        session.Right.Path.Should().Be(@"D:\Work2");
+    }
+
+    [Fact]
+    public async Task Refresh_DeletingAncestorNavigatesAffectedPaneToNearestSurvivingParent()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"D:\"] = new([new("Work", true), new("Keep", true)]),
+            [@"D:\Work"] = new([new("Sub", true)]),
+            [@"D:\Work\Sub"] = new([new("file.txt", false)])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\", (p, _) => fs.TryGetValue(p, out var l) ? l : DirectoryListing.Failure(DirectoryReadError.ReadFailed));
+        session.Resize(20);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        // Right pane enters D:\Work\Sub
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(Open);
+        Drain(posted);
+        await session.ExecuteAsync(Open);
+        Drain(posted);
+        await session.ExecuteAsync(SwitchPane);
+
+        // Delete D:\Work
+        fs.Remove(@"D:\Work\Sub");
+        fs.Remove(@"D:\Work");
+        fs[@"D:\"] = new([new("Keep", true)]);
+
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan(
+            [@"D:\"],
+            DeletedPath: @"D:\Work"));
+        Drain(posted);
+
+        session.Right.Path.Should().Be(@"D:\");
+        session.Right.EntryCount.Should().Be(1);
+        session.Right.EntryAt(0).Entry.Name.Should().Be("Keep");
+        session.Active.Should().BeSameAs(session.Left);
+    }
+
+    [Fact]
+    public async Task Refresh_IgnoresStaleResponsesWhenBranchCollapsedOrPaneNavigatedAway()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"D:\Root"] = new([new("A", true), new("B", true)]),
+            [@"D:\Root\A"] = new([new("a1.txt", false)]),
+            [@"D:\Root\B"] = new([new("b1.txt", false)])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\Root", (p, _) => fs[p]);
+        session.Resize(20);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        // Expand A in Left pane
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+
+        // Start refresh of D:\Root\A, but before its callback runs on UI, collapse A!
+        fs[@"D:\Root\A"] = new([new("a1.txt", false), new("a2.txt", false)]);
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan([@"D:\Root\A"]));
+        await session.ExecuteAsync(Collapse);
+        Drain(posted);
+
+        session.Left.EntryCount.Should().Be(2); // Stale refresh did NOT re-expand A!
+
+        // Start refresh of D:\Root, but before callback runs, navigate into B!
+        fs[@"D:\Root"] = new([new("A", true), new("B", true), new("C", false)]);
+        var staleRefresh = session.RefreshAfterOperationAsync(new OperationRefreshPlan([@"D:\Root"]));
+        await staleRefresh;
+
+        await session.ExecuteAsync(Down); // B
+        await session.ExecuteAsync(Open); // navigates into D:\Root\B
+        Drain(posted);
+
+        session.Left.Path.Should().Be(@"D:\Root\B");
+        session.Left.EntryCount.Should().Be(1);
+        session.Left.EntryAt(0).Entry.Name.Should().Be("b1.txt");
+    }
+
+    [Fact]
+    public async Task Refresh_PreservesUsersNewSelectionWhenUserMovedDuringOperation()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"D:\Root"] = new([new("a.txt", false), new("b.txt", false), new("c.txt", false)])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\Root", (p, _) => fs[p]);
+        session.Resize(20);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        // Anchor captured on a.txt
+        var anchor = session.Left.CaptureAnchor();
+
+        // User moves cursor to c.txt while operation is running
+        await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(Down);
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("c.txt");
+
+        // Operation adds new.txt and completes with SelectName("new.txt")
+        fs[@"D:\Root"] = new([new("a.txt", false), new("b.txt", false), new("c.txt", false), new("new.txt", false)]);
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan(
+            [@"D:\Root"],
+            OriginAnchor: anchor,
+            SelectionKind: RefreshSelectionKind.SelectName,
+            TargetParentPath: @"D:\Root",
+            TargetEntryName: "new.txt"));
+        Drain(posted);
+
+        // Because user moved, their new selection c.txt is preserved!
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("c.txt");
+    }
+
+    [Fact]
+    public async Task Refresh_ErrorKeepsExistingListVisibleAndAllowsRetry()
+    {
+        var fail = false;
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"D:\Root"] = new([new("a.txt", false), new("b.txt", false)])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\Root", (p, _) =>
+            fail ? DirectoryListing.Failure(DirectoryReadError.AccessDenied) : fs[p]);
+        session.Resize(20);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        fail = true;
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan([@"D:\Root"]));
+        Drain(posted);
+
+        session.Left.RefreshError.Should().Be(DirectoryReadError.AccessDenied);
+        session.Left.EntryCount.Should().Be(2); // List remained visible!
+
+        // Local cursor movement does NOT hide RefreshError!
+        await session.ExecuteAsync(Down);
+        session.Left.RefreshError.Should().Be(DirectoryReadError.AccessDenied);
+
+        fail = false;
+        fs[@"D:\Root"] = new([new("a.txt", false), new("b.txt", false), new("c.txt", false)]);
+        await session.ExecuteAsync(Refresh);
+        Drain(posted);
+
+        session.Left.RefreshError.Should().BeNull();
+        session.Left.EntryCount.Should().Be(3);
+    }
+
+    [Fact]
+    public async Task Refresh_MovingExpandedBranchToAnotherParentDoesNotCorruptSiblingWithSameName()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"D:\A"] = new([new("old", true), new("other", true)]),
+            [@"D:\A\old"] = new([new("from-old.txt", false)]),
+            [@"D:\A\other"] = new([new("from-other.txt", false)]),
+            [@"D:\B"] = new([])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\A", (p, _) => fs[p]);
+        session.Resize(20);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        // Expand BOTH 'old' and 'other' in Left pane
+        await session.ExecuteAsync(Expand); // expand old
+        Drain(posted);
+        await session.ExecuteAsync(Down); // from-old.txt
+        await session.ExecuteAsync(Down); // other
+        await session.ExecuteAsync(Expand); // expand other
+        Drain(posted);
+
+        // Move D:\A\old -> D:\B\other (cross-parent move whose new name collides with sibling 'other'!)
+        fs[@"D:\A"] = new([new("other", true)]);
+        fs[@"D:\B"] = new([new("other", true)]);
+        fs[@"D:\B\other"] = fs[@"D:\A\old"];
+
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan(
+            [@"D:\A", @"D:\B"],
+            RenamedPath: new PathRename(@"D:\A\old", @"D:\B\other")));
+        Drain(posted);
+
+        // D:\A\other MUST retain 'from-other.txt' and NEVER show 'from-old.txt'!
+        session.Left.EntryCount.Should().Be(2);
+        session.Left.EntryAt(0).Entry.Name.Should().Be("other");
+        session.Left.EntryAt(1).Entry.Name.Should().Be("from-other.txt");
+        session.Left.EntryAt(1).FullPath.Should().Be(@"D:\A\other\from-other.txt");
+    }
+
+    [Fact]
+    public async Task Refresh_DefersAndReplaysWhenOperationCompletesDuringPendingReadOrBranchLoad()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"D:\Root"] = new([new("Sub", true)]),
+            [@"D:\Root\Sub"] = new([new("stale.txt", false)])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\Root", (p, _) => fs[p]);
+        session.Resize(20);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        // Start navigating into D:\Root\Sub (read already produced stale.txt, queued in posted!)
+        await session.ExecuteAsync(Open);
+
+        // Before Open completes on UI, an operation deletes stale.txt and adds fresh.txt!
+        fs[@"D:\Root\Sub"] = new([new("fresh.txt", false)]);
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan([@"D:\Root\Sub"]));
+
+        // Drain UI queue: Open completes with stale.txt AND immediately schedules deferred refresh -> fresh.txt!
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            Drain(posted);
+            if (session.Left.EntryCount == 1 && session.Left.EntryAt(0).Entry.Name == "fresh.txt")
+                break;
+            await Task.Delay(10);
+        }
+
+        session.Left.Path.Should().Be(@"D:\Root\Sub");
+        session.Left.EntryAt(0).Entry.Name.Should().Be("fresh.txt");
+    }
+
+    [Fact]
+    public async Task Refresh_PartialDeletionOfNestedSubtreeMovesOpenPaneToSurvivingParent()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"D:\"] = new([new("A", true)]),
+            [@"D:\A"] = new([new("B", true), new("keep.txt", false)]),
+            [@"D:\A\B"] = new([new("gone.txt", false)])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\", (p, _) => fs.TryGetValue(p, out var l) ? l : DirectoryListing.Failure(DirectoryReadError.ReadFailed));
+        session.Resize(20);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        // Right pane enters D:\A\B
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(Open);
+        Drain(posted);
+        await session.ExecuteAsync(Open);
+        Drain(posted);
+        await session.ExecuteAsync(SwitchPane);
+
+        // Partial delete of D:\A deleted D:\A\B before stopping!
+        fs.Remove(@"D:\A\B");
+        fs[@"D:\A"] = new([new("keep.txt", false)]);
+
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan(
+            [@"D:\", @"D:\A"],
+            DeletedPaths: [@"D:\A\B"]));
+        Drain(posted);
+
+        session.Right.Path.Should().Be(@"D:\A");
+        session.Right.EntryCount.Should().Be(1);
+        session.Right.EntryAt(0).Entry.Name.Should().Be("keep.txt");
+    }
+
+    [Fact]
+    public async Task Refresh_MoveAboveCursorPreservesNewSelectionAndScreenRowInBothPanes()
+    {
+        var root = new DirectoryListing([new("first", false), new("old", true), new("keep.txt", false),
+            new("second", false), new("third", false), new("last", false)]);
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\A", (path, _) => path == @"D:\A" ? root
+            : new DirectoryListing([new("a", false), new("b", false), new("c", false)]));
+        session.Resize(2);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+        await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        var anchor = session.Left.CaptureAnchor();
+
+        for (var i = 0; i < 2; i++)
+        {
+            if (i == 1)
+            {
+                await session.ExecuteAsync(Down);
+                await session.ExecuteAsync(Expand);
+                Drain(posted);
+            }
+            for (var j = 0; j < 4; j++)
+                await session.ExecuteAsync(Down);
+            await session.ExecuteAsync(SwitchPane);
+        }
+
+        root = new DirectoryListing(root.Entries.RemoveAt(1));
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan([@"D:\A", @"D:\B"], anchor,
+            RefreshSelectionKind.KeepPositionAfterRemoval, RenamedPath: new PathRename(@"D:\A\old", @"D:\B\old")));
+        Drain(posted);
+
+        foreach (var pane in new[] { session.Left, session.Right })
+        {
+            pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\A\keep.txt");
+            (pane.Cursor - pane.Top).Should().Be(1);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Refresh_RereadsExpandedChildAndIgnoresSupersededResponses(bool stillLoading)
+    {
+        var name = "before.txt";
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\Root", (path, _) => path == @"D:\Root"
+            ? new DirectoryListing([new("sub", true)]) : new DirectoryListing([new(name, false)]));
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+        await session.ExecuteAsync(Expand);
+        if (!stillLoading)
+        {
+            Drain(posted);
+            await session.ExecuteAsync(Refresh);
+        }
+        var stale = posted.ToArray();
+        posted.Clear();
+        name = "after.txt";
+        await session.ExecuteAsync(Refresh);
+        Drain(posted);
+        foreach (var action in stale) action();
+
+        session.Left.EntryAt(1).FullPath.Should().Be(@"D:\Root\sub\after.txt");
+        session.Right.EntryCount.Should().Be(1);
+    }
+
+    [Fact]
+    public void RefreshScope_IndexesSurvivingParentsAndFindsHighestDeletedAncestor()
+    {
+        var deleted = Enumerable.Range(0, 5000).Select(i => $@"D:\work\gone\child{i}").Append(@"D:\work\gone").ToArray();
+        var scope = new RefreshScope(new OperationRefreshPlan([.. deleted, @"E:\other\"], DeletedPaths: deleted));
+
+        scope.Affects(@"d:\WORK").Should().BeTrue();
+        scope.Affects(@"D:\work\gone").Should().BeFalse();
+        scope.Affects(@"E:\other").Should().BeTrue();
+        scope.FindDeletedAncestor(@"D:\work\gone\child77\nested").Should().Be(@"D:\work\gone");
+        scope.FindDeletedAncestor(@"D:\work\gone2").Should().BeNull();
+    }
+
+    private static void Drain(Queue<Action> posted)
+    {
+        while (posted.Count > 0)
+            posted.Dequeue()();
+    }
+}
