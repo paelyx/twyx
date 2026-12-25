@@ -250,23 +250,26 @@ public class DirectoryTreeNavigationTests
         // Viewport of 2 rows: move to Папка3 (row 2, Top = 1 -> bottom edge)
         navigation.Execute(Down, 2);
         navigation.Execute(Down, 2);
-        Position(pane).Should().Be((2, 1));
+        pane.Position().Should().Be((2, 1));
 
         navigation.Execute(Expand, 2)!.Complete(new DirectoryListing([new("child1", false), new("child2", false)]));
-        Position(pane).Should().Be((2, 2)); // scrolled by 1 to show child1 at row 3
+        pane.Position().Should().Be((2, 2)); // scrolled by 1 to show child1 at row 3
 
         // With 1-row viewport, do not scroll off the folder
         navigation.Execute(Collapse, 1);
         navigation.Resize(1);
-        Position(pane).Should().Be((2, 2));
+        pane.Position().Should().Be((2, 2));
         navigation.Execute(Expand, 1)!.Complete(new DirectoryListing([new("child1", false)]));
-        Position(pane).Should().Be((2, 2));
+        pane.Position().Should().Be((2, 2));
     }
 
     [Fact]
     public void Expand_InsertionAboveCursorPreservesSelectedEntryAndScreenRow()
     {
-        var navigation = Prepare(new Builder().WithDirectories("dir0", "dir1", "dir2", "dir3", "dir4", "dir5"));
+        var data = new Builder()
+            .WithDirectories("dir0", "dir1", "dir2", "dir3", "dir4", "dir5")
+            .WithExpectedPosition(7, 4);
+        var navigation = Prepare(data);
         var pane = navigation.Left;
 
         // Expand dir0 at row 0, then move cursor down to dir4 (row 4, Top = 1, screenRow = 3)
@@ -275,7 +278,7 @@ public class DirectoryTreeNavigationTests
         navigation.Execute(Down, 4);
         navigation.Execute(Down, 4);
         navigation.Execute(Down, 4);
-        Position(pane).Should().Be((4, 1));
+        pane.Position().Should().Be((4, 1));
         pane.SelectedEntry!.Value.Entry.Name.Should().Be("dir4");
 
         // Now dir0 finishes loading with 3 children above cursor
@@ -287,7 +290,7 @@ public class DirectoryTreeNavigationTests
 
         // Cursor shifted from 4 to 7, Top shifted from 1 to 4 -> same entry at same screen row (7 - 4 == 3)
         pane.SelectedEntry!.Value.Entry.Name.Should().Be("dir4");
-        Position(pane).Should().Be((7, 4));
+        pane.Position().Should().Be(data.Expected);
     }
 
     [Fact]
@@ -353,18 +356,14 @@ public class DirectoryTreeNavigationTests
     [Fact]
     public async Task Open_FailedTransitionRestoresTreeAndAppliesDeferredBranchCompletion()
     {
+        var data = new Builder()
+            .WithDirectories("a", "b", "c")
+            .WithListing(Path.Combine("root", "a"), new([new("a1", false), new("a2", false)]))
+            .WithReadError(Path.Combine("root", "b"), DirectoryReadError.AccessDenied)
+            .WithViewport(10);
         var pending = new Queue<Action>();
-        var reads = new Dictionary<string, DirectoryListing>
-        {
-            ["root"] = new([new("a", true), new("b", true), new("c", true)]),
-            [Path.Combine("root", "a")] = new([new("a1", false), new("a2", false)]),
-            [Path.Combine("root", "b")] = DirectoryListing.Failure(DirectoryReadError.AccessDenied)
-        };
         var redraws = 0;
-        using var session = new NavigationSession("root", (path, _) => reads[path]);
-        session.Resize(10);
-        await session.StartAsync(pending.Enqueue, () => redraws++);
-        pending.Dequeue()(); // initial read
+        using var session = await PrepareSession(data, pending, () => redraws++);
         redraws = 0;
 
         // Start expanding 'a', move down to 'b', press Enter on 'b'
@@ -394,12 +393,11 @@ public class DirectoryTreeNavigationTests
         var branchStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var releaseBranch = new ManualResetEventSlim();
         var pending = new Queue<Action>();
-
-        using var session = new NavigationSession("root", (path, token) =>
+        var data = new Builder()
+            .WithDirectories("slow", "fast")
+            .WithViewport(10);
+        using var session = await PrepareSession(data, pending, () => { }, (path, token) =>
         {
-            if (path == "root")
-                return new DirectoryListing([new("slow", true), new("fast", true)]);
-
             if (path == Path.Combine("root", "slow"))
             {
                 branchStarted.TrySetResult(token);
@@ -410,10 +408,6 @@ public class DirectoryTreeNavigationTests
 
             return new DirectoryListing([new("inside-fast", false)]);
         });
-
-        session.Resize(10);
-        await session.StartAsync(pending.Enqueue, () => { });
-        pending.Dequeue()();
 
         var slowTask = session.ExecuteAsync(Expand); // starts 'slow' branch read
         var slowToken = await branchStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -438,12 +432,11 @@ public class DirectoryTreeNavigationTests
         var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim();
         var pending = new Queue<Action>();
-
-        using var session = new NavigationSession("root", (path, token) =>
+        var data = new Builder()
+            .WithDirectories("parent")
+            .WithViewport(10);
+        using var session = await PrepareSession(data, pending, () => { }, (path, token) =>
         {
-            if (path == "root")
-                return new DirectoryListing([new("parent", true)]);
-
             if (path == Path.Combine("root", "parent"))
                 return new DirectoryListing([new("child", true)]);
 
@@ -452,10 +445,6 @@ public class DirectoryTreeNavigationTests
             token.ThrowIfCancellationRequested();
             return new DirectoryListing([new("grandchild", false)]);
         });
-
-        session.Resize(10);
-        await session.StartAsync(pending.Enqueue, () => { });
-        pending.Dequeue()();
 
         await session.ExecuteAsync(Expand); // parent
         pending.Dequeue()();
@@ -480,21 +469,16 @@ public class DirectoryTreeNavigationTests
         using var release = new ManualResetEventSlim();
         var pending = new Queue<Action>();
         var redraws = 0;
-
-        using var session = new NavigationSession("root", (path, token) =>
+        var data = new Builder()
+            .WithDirectories("leftDir", "other")
+            .WithViewport(10);
+        using var session = await PrepareSession(data, pending, () => redraws++, (_, token) =>
         {
-            if (path == "root")
-                return new DirectoryListing([new("leftDir", true), new("other", true)]);
-
             started.TrySetResult(token);
             release.Wait(TimeSpan.FromSeconds(5));
             token.ThrowIfCancellationRequested();
             return new DirectoryListing([new("item", false)]);
         });
-
-        session.Resize(10);
-        await session.StartAsync(pending.Enqueue, () => redraws++);
-        pending.Dequeue()();
 
         var expandTask = session.ExecuteAsync(Expand);
         var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -515,29 +499,27 @@ public class DirectoryTreeNavigationTests
     [Fact]
     public async Task Expand_InShortListPreservesScreenRowThroughSessionCompletion()
     {
-        var pending = new Queue<Action>();
         var hundred = new DirectoryListing([.. Enumerable.Range(0, 100).Select(i => new DirectoryEntry($"f{i}", false))]);
-        using var session = new NavigationSession("root", (path, _) => path == "root"
-            ? new DirectoryListing([new("A", true), new("B", true), new("C", true)])
-            : hundred);
-
-        session.Resize(10);
-        await session.StartAsync(pending.Enqueue, () => { });
-        pending.Dequeue()();
+        var data = new Builder()
+            .WithDirectories("A", "B", "C")
+            .WithListing(Path.Combine("root", "A"), hundred)
+            .WithViewport(10);
+        var pending = new Queue<Action>();
+        using var session = await PrepareSession(data, pending, () => { });
 
         await session.ExecuteAsync(Expand); // A
         await session.ExecuteAsync(Down);   // B at screen row 1 (Cursor=1, Top=0)
-        Position(session.Left).Should().Be((1, 0));
+        session.Left.Position().Should().Be((1, 0));
 
         // Publish 100 children above cursor through the full session pipeline
         pending.Dequeue()();
         session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("B");
-        Position(session.Left).Should().Be((101, 100));
+        session.Left.Position().Should().Be((101, 100));
 
         // Moving down to C keeps screen steady without snapping Top down
         await session.ExecuteAsync(Down);
         session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("C");
-        Position(session.Left).Should().Be((102, 100));
+        session.Left.Position().Should().Be((102, 100));
     }
 
     [Theory]
@@ -545,7 +527,10 @@ public class DirectoryTreeNavigationTests
     [InlineData(false)]
     public void Expand_SecondCompletionBelowCursorAndBoundaryBranchJumpPreserveScreenRow(bool completeAFirst)
     {
-        var navigation = Prepare(new Builder().WithDirectories("A", "B", "C"));
+        var data = new Builder()
+            .WithDirectories("A", "B", "C")
+            .WithExpectedPosition(101, 100);
+        var navigation = Prepare(data);
         var pane = navigation.Left;
         var hundred = new DirectoryListing([.. Enumerable.Range(0, 100).Select(i => new DirectoryEntry($"a{i}", false))]);
         var one = new DirectoryListing([new("c0", false)]);
@@ -555,36 +540,36 @@ public class DirectoryTreeNavigationTests
         navigation.Execute(End, 10);
         var reqC = navigation.Execute(Expand, 10)!;
         navigation.Execute(Up, 10);
-        Position(pane).Should().Be((1, 0));
+        pane.Position().Should().Be((1, 0));
 
         if (completeAFirst)
         {
             reqA.Complete(hundred);
-            Position(pane).Should().Be((101, 100));
+            pane.Position().Should().Be(data.Expected);
             reqC.Complete(one);
         }
         else
         {
             reqC.Complete(one);
-            Position(pane).Should().Be((1, 0));
+            pane.Position().Should().Be((1, 0));
             reqA.Complete(hundred);
         }
 
         // B remains on screen row 1 (Cursor=101, Top=100) regardless of completion order
         pane.SelectedEntry!.Value.Entry.Name.Should().Be("B");
-        Position(pane).Should().Be((101, 100));
+        pane.Position().Should().Be(data.Expected);
 
         // Move to last expanded folder C (row 102) and press Ctrl+↓ with no target below: Top stays 100
         navigation.Execute(Down, 10);
         pane.SelectedEntry!.Value.Entry.Name.Should().Be("C");
-        Position(pane).Should().Be((102, 100));
+        pane.Position().Should().Be((102, 100));
         navigation.Execute(BranchDown, 10);
-        Position(pane).Should().Be((102, 100));
+        pane.Position().Should().Be((102, 100));
 
         // Second → on C enters c0 without snapping Top down
         navigation.Execute(Expand, 10);
         pane.SelectedEntry!.Value.Entry.Name.Should().Be("c0");
-        Position(pane).Should().Be((103, 100));
+        pane.Position().Should().Be((103, 100));
     }
 
     [Fact]
@@ -683,8 +668,6 @@ public class DirectoryTreeNavigationTests
         pane.EntryAt(2).BranchState.Should().Be(BranchState.Collapsed);
     }
 
-    private static (int? Cursor, int Top) Position(DirectoryPane pane) => (pane.Cursor, pane.Top);
-
     private static DirectoryNavigation Prepare(Builder data)
     {
         var navigation = new DirectoryNavigation("root");
@@ -692,9 +675,33 @@ public class DirectoryTreeNavigationTests
         return navigation;
     }
 
+    private static async Task<NavigationSession> PrepareSession(
+        Builder data,
+        Queue<Action> pending,
+        Action onRedraw,
+        Func<string, CancellationToken, DirectoryListing>? childReader = null)
+    {
+        var session = new NavigationSession("root", (path, token) =>
+        {
+            if (path == "root")
+                return new DirectoryListing([.. data.Entries]);
+
+            return data.Listings.TryGetValue(path, out var listing)
+                ? listing
+                : childReader!(path, token);
+        });
+        session.Resize(data.ViewportRows);
+        await session.StartAsync(pending.Enqueue, onRedraw);
+        pending.Dequeue()();
+        return session;
+    }
+
     private sealed class Builder
     {
         public List<DirectoryEntry> Entries { get; } = [];
+        public Dictionary<string, DirectoryListing> Listings { get; } = [];
+        public int ViewportRows { get; private set; } = 10;
+        public (int? Cursor, int Top) Expected { get; private set; }
 
         public Builder WithSampleRoot() => WithDirectories("Папка1", "Папка2", "Папка3", "Папка4");
 
@@ -702,6 +709,30 @@ public class DirectoryTreeNavigationTests
         {
             foreach (var name in names)
                 Entries.Add(new DirectoryEntry(name, true));
+            return this;
+        }
+
+        public Builder WithListing(string path, DirectoryListing listing)
+        {
+            Listings[path] = listing;
+            return this;
+        }
+
+        public Builder WithReadError(string path, DirectoryReadError error)
+        {
+            Listings[path] = DirectoryListing.Failure(error);
+            return this;
+        }
+
+        public Builder WithViewport(int rows)
+        {
+            ViewportRows = rows;
+            return this;
+        }
+
+        public Builder WithExpectedPosition(int? cursor, int top)
+        {
+            Expected = (cursor, top);
             return this;
         }
     }

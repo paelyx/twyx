@@ -15,125 +15,201 @@ public sealed class DirectoryNavigationTests : IDisposable
     [Fact]
     public async Task Open_NavigatesNestedDirectoryAndIgnoresFileWithoutChangingWorkingDirectory()
     {
-        var original = Directory.GetCurrentDirectory();
-        var folder = _root.CreateSubdirectory("папка 文字" + new string('a', 80));
-        var empty = folder.CreateSubdirectory("empty");
-        File.WriteAllText(Path.Combine(folder.FullName, "file.txt"), "");
-        using var navigation = new NavigationSession(_root.FullName, DirectoryReader.Read);
-        navigation.Resize(10);
-        await navigation.StartAsync(action => action(), () => { });
+        var originalCwd = Directory.GetCurrentDirectory();
+        var folderName = "папка 文字" + new string('a', 80);
+        var testData = new Builder()
+            .WithDirectory(folderName)
+            .WithDirectory(Path.Combine(folderName, "empty"))
+            .WithFile(Path.Combine(folderName, "file.txt"))
+            .WithViewport(10);
+        using var navigation = await Prepare(testData);
+        var folderPath = Path.Combine(_root.FullName, folderName);
+        var emptyPath = Path.Combine(folderPath, "empty");
+        var filePath = Path.Combine(folderPath, "file.txt");
 
         await navigation.ExecuteAsync(Open);
         var pane = navigation.Left;
-        pane.Path.Should().Be(folder.FullName);
-        navigation.Right.Path.Should().Be(_root.FullName);
-        navigation.Right.EntryCount.Should().Be(1);
-        pane.EntryCount.Should().Be(2);
+
+        var actualLeftPath = pane.Path;
+        actualLeftPath.Should().Be(folderPath);
+
+        var actualRightPath = navigation.Right.Path;
+        actualRightPath.Should().Be(_root.FullName);
+
+        var actualRightEntryCount = navigation.Right.EntryCount;
+        actualRightEntryCount.Should().Be(1);
+
+        var actualLeftEntryCount = pane.EntryCount;
+        actualLeftEntryCount.Should().Be(2);
 
         var directoryFirst = pane.EntryAt(0).Entry.IsDirectory;
         await navigation.ExecuteAsync(directoryFirst ? End : Home);
         var selectedFile = pane.SelectedEntry!.Value;
-        selectedFile.FullPath.Should().Be(Path.Combine(folder.FullName, "file.txt"));
+
+        var actualFilePath = selectedFile.FullPath;
+        actualFilePath.Should().Be(filePath);
+
         await navigation.ExecuteAsync(Open);
-        pane.SelectedEntry.Should().Be(selectedFile);
-        pane.LoadingPath.Should().BeNull();
+
+        var actualSelectionAfterOpenFile = pane.SelectedEntry;
+        actualSelectionAfterOpenFile.Should().Be(selectedFile);
+
+        var actualLoadingAfterOpenFile = pane.LoadingPath;
+        actualLoadingAfterOpenFile.Should().BeNull();
 
         await navigation.ExecuteAsync(directoryFirst ? Home : End);
-        pane.SelectedEntry!.Value.FullPath.Should().Be(empty.FullName);
+
+        var actualEmptySelection = pane.SelectedEntry!.Value.FullPath;
+        actualEmptySelection.Should().Be(emptyPath);
+
         await navigation.ExecuteAsync(Open);
-        pane.Path.Should().Be(empty.FullName);
-        pane.EntryCount.Should().Be(0);
-        pane.ReadError.Should().BeNull();
-        pane.Cursor.Should().BeNull();
-        Directory.GetCurrentDirectory().Should().Be(original);
+
+        var actualEmptyPath = pane.Path;
+        actualEmptyPath.Should().Be(emptyPath);
+
+        var actualEmptyEntryCount = pane.EntryCount;
+        actualEmptyEntryCount.Should().Be(0);
+
+        var actualReadError = pane.ReadError;
+        actualReadError.Should().BeNull();
+
+        var actualCursor = pane.Cursor;
+        actualCursor.Should().BeNull();
+
+        var actualCwd = Directory.GetCurrentDirectory();
+        actualCwd.Should().Be(originalCwd);
     }
 
     [Fact]
     public async Task Parent_FromEmptyStartupDirectoryClimbsOneLevelAtATime()
     {
-        var parent = _root.CreateSubdirectory("папка 文字");
-        var child = parent.CreateSubdirectory("empty");
-        parent.CreateSubdirectory("sibling");
-        using var navigation = new NavigationSession(child.FullName, DirectoryReader.Read);
-        navigation.Resize(1);
-        await navigation.StartAsync(action => action(), () => { });
+        var testData = new Builder()
+            .WithDirectory("папка 文字")
+            .WithDirectory(Path.Combine("папка 文字", "empty"))
+            .WithDirectory(Path.Combine("папка 文字", "sibling"))
+            .WithStartupSubPath(Path.Combine("папка 文字", "empty"))
+            .WithViewport(1);
+        using var navigation = await Prepare(testData);
+        var parentPath = Path.Combine(_root.FullName, "папка 文字");
+        var childPath = Path.Combine(parentPath, "empty");
 
         await navigation.ExecuteAsync(Parent);
         var pane = navigation.Left;
-        pane.Path.Should().Be(parent.FullName);
-        pane.SelectedEntry!.Value.FullPath.Should().Be(child.FullName);
-        pane.Top.Should().Be(pane.Cursor);
+
+        var actualParentPath = pane.Path;
+        actualParentPath.Should().Be(parentPath);
+
+        var actualSelectedChild = pane.SelectedEntry!.Value.FullPath;
+        actualSelectedChild.Should().Be(childPath);
+
+        var actualTop = pane.Top;
+        actualTop.Should().Be(pane.Cursor);
 
         await navigation.ExecuteAsync(Parent);
-        pane.Path.Should().Be(_root.FullName);
-        pane.EntryCount.Should().Be(1);
-        pane.SelectedEntry!.Value.FullPath.Should().Be(parent.FullName);
-        navigation.Right.Path.Should().Be(child.FullName);
+
+        var actualRootPath = pane.Path;
+        actualRootPath.Should().Be(_root.FullName);
+
+        var actualRootEntryCount = pane.EntryCount;
+        actualRootEntryCount.Should().Be(1);
+
+        var actualSelectedParent = pane.SelectedEntry!.Value.FullPath;
+        actualSelectedParent.Should().Be(parentPath);
+
+        var actualRightPath = navigation.Right.Path;
+        actualRightPath.Should().Be(childPath);
     }
 
     [Fact]
     public async Task Open_RemovedDirectoryKeepsListingUntilAnotherDirectoryIsOpened()
     {
-        _root.CreateSubdirectory("first");
-        _root.CreateSubdirectory("second");
-        using var navigation = new NavigationSession(_root.FullName, DirectoryReader.Read);
-        navigation.Resize(1);
-        await navigation.StartAsync(action => action(), () => { });
+        var testData = new Builder()
+            .WithDirectory("first")
+            .WithDirectory("second")
+            .WithViewport(1);
+        using var navigation = await Prepare(testData);
         var pane = navigation.Left;
         var removed = pane.EntryAt(0);
         var remaining = pane.EntryAt(1);
         Directory.Delete(removed.FullPath);
 
         await navigation.ExecuteAsync(Open);
-        pane.OpenError.Should().Be(DirectoryReadError.ReadFailed);
-        pane.Path.Should().Be(_root.FullName);
-        pane.SelectedEntry.Should().Be(removed);
-        pane.EntryAt(1).Should().Be(remaining);
-        pane.Cursor.Should().Be(0);
+
+        var actualOpenError = pane.OpenError;
+        actualOpenError.Should().Be(DirectoryReadError.ReadFailed);
+
+        var actualPathAfterFailure = pane.Path;
+        actualPathAfterFailure.Should().Be(_root.FullName);
+
+        var actualSelectedAfterFailure = pane.SelectedEntry;
+        actualSelectedAfterFailure.Should().Be(removed);
+
+        var actualSecondEntry = pane.EntryAt(1);
+        actualSecondEntry.Should().Be(remaining);
+
+        var actualCursorAfterFailure = pane.Cursor;
+        actualCursorAfterFailure.Should().Be(0);
 
         await navigation.ExecuteAsync(Down);
-        pane.OpenError.Should().BeNull();
+
+        var actualOpenErrorAfterMove = pane.OpenError;
+        actualOpenErrorAfterMove.Should().BeNull();
+
         await navigation.ExecuteAsync(Open);
-        pane.Path.Should().Be(remaining.FullPath);
-        pane.EntryCount.Should().Be(0);
-        pane.ReadError.Should().BeNull();
+
+        var actualOpenedPath = pane.Path;
+        actualOpenedPath.Should().Be(remaining.FullPath);
+
+        var actualEntryCount = pane.EntryCount;
+        actualEntryCount.Should().Be(0);
+
+        var actualReadError = pane.ReadError;
+        actualReadError.Should().BeNull();
     }
 
     [Fact]
     public async Task Dispose_PreventsQueuedResultAndRedrawAfterExit()
     {
-        var navigation = new NavigationSession(_root.FullName, DirectoryReader.Read);
         var pending = new Queue<Action>();
         var redraws = 0;
+        var testData = new Builder();
+        var navigation = CreateSession(testData);
         using (navigation)
             await navigation.StartAsync(pending.Enqueue, () => redraws++);
 
         pending.Should().ContainSingle().Which.Invoke();
 
-        navigation.Left.LoadingPath.Should().Be(_root.FullName);
-        navigation.Right.LoadingPath.Should().Be(_root.FullName);
-        redraws.Should().Be(0);
+        var actualLeftLoadingPath = navigation.Left.LoadingPath;
+        actualLeftLoadingPath.Should().Be(_root.FullName);
+
+        var actualRightLoadingPath = navigation.Right.LoadingPath;
+        actualRightLoadingPath.Should().Be(_root.FullName);
+
+        var actualRedraws = redraws;
+        actualRedraws.Should().Be(0);
     }
 
     [Fact]
     public async Task Tree_ExpandsNestedSameNamedEmptyAndRemovedFoldersWithRealPaths()
     {
         var originalCwd = Directory.GetCurrentDirectory();
-        var branchA = _root.CreateSubdirectory("a");
-        var sharedA = branchA.CreateSubdirectory("shared");
-        File.WriteAllText(Path.Combine(sharedA.FullName, "from-a.txt"), "");
-        var branchB = _root.CreateSubdirectory("b");
-        var sharedB = branchB.CreateSubdirectory("shared");
-        File.WriteAllText(Path.Combine(sharedB.FullName, "from-b.txt"), "");
-        _root.CreateSubdirectory("empty");
-        var doomedDir = _root.CreateSubdirectory("doomed");
-
-        using var navigation = new NavigationSession(_root.FullName, DirectoryReader.Read);
-        navigation.Resize(20);
-        await navigation.StartAsync(action => action(), () => { });
+        var testData = new Builder()
+            .WithDirectory("a")
+            .WithDirectory(Path.Combine("a", "shared"))
+            .WithFile(Path.Combine("a", "shared", "from-a.txt"))
+            .WithDirectory("b")
+            .WithDirectory(Path.Combine("b", "shared"))
+            .WithFile(Path.Combine("b", "shared", "from-b.txt"))
+            .WithDirectory("empty")
+            .WithDirectory("doomed")
+            .WithViewport(20);
+        using var navigation = await Prepare(testData);
+        var branchB = Path.Combine(_root.FullName, "b");
+        var sharedA = Path.Combine(_root.FullName, "a", "shared");
+        var sharedB = Path.Combine(branchB, "shared");
+        var doomedDir = Path.Combine(_root.FullName, "doomed");
         var pane = navigation.Left;
 
-        // Expand 'a' and 'b' and 'empty'
         int IndexOf(string name) =>
             Enumerable.Range(0, pane.EntryCount).First(i => pane.EntryAt(i).Entry.Name == name);
 
@@ -147,45 +223,111 @@ public sealed class DirectoryNavigationTests : IDisposable
 
         await MoveTo("a");
         await navigation.ExecuteAsync(Expand);
-        pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Expanded);
+        var actualBranchAState = pane.SelectedEntry!.Value.BranchState;
+        actualBranchAState.Should().Be(BranchState.Expanded);
 
         await MoveTo("b");
         await navigation.ExecuteAsync(Expand);
-        pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Expanded);
+        var actualBranchBState = pane.SelectedEntry!.Value.BranchState;
+        actualBranchBState.Should().Be(BranchState.Expanded);
 
-        // Verify distinct full paths for both 'shared' folders
-        var sharedEntries = Enumerable.Range(0, pane.EntryCount)
+        var actualSharedEntries = Enumerable.Range(0, pane.EntryCount)
             .Select(pane.EntryAt)
             .Where(e => e.Entry.Name == "shared")
+            .Select(e => (e.FullPath, e.Depth))
             .ToArray();
-        sharedEntries.Should().HaveCount(2);
-        sharedEntries.Should().Contain(e => e.FullPath == sharedA.FullName && e.Depth == 1);
-        sharedEntries.Should().Contain(e => e.FullPath == sharedB.FullName && e.Depth == 1);
+        actualSharedEntries.Should().BeEquivalentTo([(sharedA, 1), (sharedB, 1)]);
 
-        // Empty folder expands as Empty
         await MoveTo("empty");
         await navigation.ExecuteAsync(Expand);
-        pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Empty);
-        pane.SelectedEntry!.Value.IsExpanded.Should().BeTrue();
+        var actualEmptyEntry = pane.SelectedEntry!.Value;
+        (actualEmptyEntry.BranchState, actualEmptyEntry.IsExpanded).Should().Be((BranchState.Empty, true));
 
-        // Removed folder fails expand without remaining expanded
-        Directory.Delete(doomedDir.FullName);
+        Directory.Delete(doomedDir);
         await MoveTo("doomed");
         await navigation.ExecuteAsync(Expand);
-        pane.SelectedEntry!.Value.IsExpanded.Should().BeFalse();
-        pane.SelectedEntry!.Value.BranchError.Should().Be(DirectoryReadError.ReadFailed);
+        var actualDoomedEntry = pane.SelectedEntry!.Value;
+        (actualDoomedEntry.IsExpanded, actualDoomedEntry.BranchError).Should().Be((false, DirectoryReadError.ReadFailed));
 
-        // Enter on b\shared opens b\shared as pane root, then Backspace goes to b
         await MoveTo("b");
         await navigation.ExecuteAsync(Expand); // moves cursor to b\shared
-        pane.SelectedEntry!.Value.FullPath.Should().Be(sharedB.FullName);
+        var actualSelectedSharedB = pane.SelectedEntry!.Value.FullPath;
+        actualSelectedSharedB.Should().Be(sharedB);
+
         await navigation.ExecuteAsync(Open);
-        pane.Path.Should().Be(sharedB.FullName);
-        pane.EntryAt(0).Entry.Name.Should().Be("from-b.txt");
+        var actualOpenedSharedB = pane.Path;
+        actualOpenedSharedB.Should().Be(sharedB);
+        var actualChildFile = pane.EntryAt(0).Entry.Name;
+        actualChildFile.Should().Be("from-b.txt");
 
         await navigation.ExecuteAsync(Parent);
-        pane.Path.Should().Be(branchB.FullName);
-        pane.SelectedEntry!.Value.FullPath.Should().Be(sharedB.FullName);
-        Directory.GetCurrentDirectory().Should().Be(originalCwd);
+        var actualReturnedPath = pane.Path;
+        actualReturnedPath.Should().Be(branchB);
+        var actualSelectedAfterParent = pane.SelectedEntry!.Value.FullPath;
+        actualSelectedAfterParent.Should().Be(sharedB);
+        var actualCwd = Directory.GetCurrentDirectory();
+        actualCwd.Should().Be(originalCwd);
+    }
+
+    private NavigationSession CreateSession(Builder testData)
+    {
+        foreach (var dir in testData.Directories)
+            _root.CreateSubdirectory(dir);
+
+        foreach (var file in testData.Files)
+        {
+            var filePath = Path.Combine(_root.FullName, file);
+            var parent = Path.GetDirectoryName(filePath);
+            if (parent is not null)
+                Directory.CreateDirectory(parent);
+            File.WriteAllText(filePath, "");
+        }
+
+        var startupPath = testData.StartupSubPath is null
+            ? _root.FullName
+            : Path.Combine(_root.FullName, testData.StartupSubPath);
+        var navigation = new NavigationSession(startupPath, DirectoryReader.Read);
+        if (testData.ViewportRows is int rows)
+            navigation.Resize(rows);
+        return navigation;
+    }
+
+    private async Task<NavigationSession> Prepare(Builder testData)
+    {
+        var navigation = CreateSession(testData);
+        await navigation.StartAsync(action => action(), () => { });
+        return navigation;
+    }
+
+    private sealed class Builder
+    {
+        public List<string> Directories { get; } = [];
+        public List<string> Files { get; } = [];
+        public string? StartupSubPath { get; private set; }
+        public int? ViewportRows { get; private set; }
+
+        public Builder WithDirectory(string relativePath)
+        {
+            Directories.Add(relativePath);
+            return this;
+        }
+
+        public Builder WithFile(string relativePath)
+        {
+            Files.Add(relativePath);
+            return this;
+        }
+
+        public Builder WithStartupSubPath(string relativePath)
+        {
+            StartupSubPath = relativePath;
+            return this;
+        }
+
+        public Builder WithViewport(int rows)
+        {
+            ViewportRows = rows;
+            return this;
+        }
     }
 }

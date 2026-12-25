@@ -10,12 +10,13 @@ public class DirectoryNavigationTests
     [Fact]
     public void InitialRead_SharesListingAndKeepsPaneSelectedWhileLoading()
     {
-        var navigation = new DirectoryNavigation("root");
+        var data = new Builder().WithPendingInitialRead();
+        var navigation = Prepare(data);
         var request = navigation.InitialRead;
         var listing = new DirectoryListing([new("folder", true)]);
 
         navigation.Active.Should().BeSameAs(navigation.Left);
-        request.Path.Should().Be("root");
+        request.Path.Should().Be(data.Root);
         navigation.Execute(Open, 5).Should().BeNull();
         navigation.Execute(SwitchPane, 5);
         request.Complete(listing);
@@ -23,8 +24,8 @@ public class DirectoryNavigationTests
         navigation.Active.Should().BeSameAs(navigation.Right);
         navigation.Left.Listing.Should().BeSameAs(listing);
         navigation.Right.Listing.Should().BeSameAs(listing);
-        Position(navigation.Left).Should().Be((0, 0));
-        Position(navigation.Right).Should().Be((0, 0));
+        navigation.Left.Position().Should().Be((0, 0));
+        navigation.Right.Position().Should().Be((0, 0));
     }
 
     [Theory]
@@ -32,8 +33,10 @@ public class DirectoryNavigationTests
     [InlineData(DirectoryReadError.AccessDenied)]
     public void InitialRead_WithoutEntriesHasNoCursor(DirectoryReadError? error)
     {
-        var navigation = new DirectoryNavigation("root");
-        navigation.InitialRead.Complete(error is { } failure ? DirectoryListing.Failure(failure) : new DirectoryListing(default));
+        var data = new Builder();
+        if (error is { } failure)
+            data.WithInitialError(failure);
+        var navigation = Prepare(data);
 
         navigation.Execute(End, 1);
         navigation.Execute(PageDown, 1);
@@ -91,7 +94,8 @@ public class DirectoryNavigationTests
     [Fact]
     public async Task LoadAsync_DisposeCancelsInFlightReadAndIgnoresLaterLoads()
     {
-        var navigation = new DirectoryNavigation("root");
+        var data = new Builder().WithPendingInitialRead();
+        var navigation = Prepare(data);
         var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var resume = new ManualResetEventSlim();
         var pending = new Queue<Action>();
@@ -191,7 +195,7 @@ public class DirectoryNavigationTests
         session.Resize(1);
         pending.Dequeue()();
 
-        Position(session.Active).Should().Be(data.Expected);
+        session.Active.Position().Should().Be(data.Expected);
     }
 
     [Fact]
@@ -242,7 +246,7 @@ public class DirectoryNavigationTests
         for (var i = 0; i < pages; i++)
             navigation.Execute(PageDown, rows);
 
-        Position(navigation.Active).Should().Be(data.Expected);
+        navigation.Active.Position().Should().Be(data.Expected);
     }
 
     [Fact]
@@ -253,15 +257,15 @@ public class DirectoryNavigationTests
         navigation.Execute(Down, 5);
 
         navigation.Execute(PageDown, 5);
-        Position(navigation.Active).Should().Be((7, 5));
+        navigation.Active.Position().Should().Be((7, 5));
         navigation.Execute(PageDown, 5);
-        Position(navigation.Active).Should().Be((11, 7));
+        navigation.Active.Position().Should().Be((11, 7));
         navigation.Execute(PageUp, 5);
-        Position(navigation.Active).Should().Be((6, 2));
+        navigation.Active.Position().Should().Be((6, 2));
         navigation.Execute(PageUp, 5);
-        Position(navigation.Active).Should().Be((1, 0));
+        navigation.Active.Position().Should().Be((1, 0));
         navigation.Execute(PageUp, 5);
-        Position(navigation.Active).Should().Be((0, 0));
+        navigation.Active.Position().Should().Be((0, 0));
     }
 
     [Fact]
@@ -270,16 +274,16 @@ public class DirectoryNavigationTests
         var navigation = Prepare(new Builder().WithDirectories(4));
         navigation.Execute(End, 2);
         navigation.Execute(Down, 2);
-        Position(navigation.Active).Should().Be((3, 2));
+        navigation.Active.Position().Should().Be((3, 2));
         navigation.Execute(Up, 2);
-        Position(navigation.Active).Should().Be((2, 2));
+        navigation.Active.Position().Should().Be((2, 2));
         navigation.Execute(Up, 2);
-        Position(navigation.Active).Should().Be((1, 1));
+        navigation.Active.Position().Should().Be((1, 1));
         navigation.Execute(Home, 2);
         navigation.Execute(Up, 2);
-        Position(navigation.Active).Should().Be((0, 0));
+        navigation.Active.Position().Should().Be((0, 0));
         navigation.Execute(Down, 1);
-        Position(navigation.Active).Should().Be((1, 1));
+        navigation.Active.Position().Should().Be((1, 1));
     }
 
     [Fact]
@@ -290,16 +294,16 @@ public class DirectoryNavigationTests
         navigation.Execute(SwitchPane, 5);
         navigation.Execute(Down, 5);
         navigation.Execute(SwitchPane, 5);
-        Position(navigation.Active).Should().Be((11, 7));
+        navigation.Active.Position().Should().Be((11, 7));
 
         navigation.Resize(0);
-        Position(navigation.Left).Should().Be((11, 7));
+        navigation.Left.Position().Should().Be((11, 7));
         navigation.Resize(1);
-        Position(navigation.Left).Should().Be((11, 11));
-        Position(navigation.Right).Should().Be((1, 1));
+        navigation.Left.Position().Should().Be((11, 11));
+        navigation.Right.Position().Should().Be((1, 1));
         navigation.Resize(8);
-        Position(navigation.Left).Should().Be((11, 4));
-        Position(navigation.Right).Should().Be((1, 1));
+        navigation.Left.Position().Should().Be((11, 4));
+        navigation.Right.Position().Should().Be((1, 1));
     }
 
     [Fact]
@@ -324,7 +328,7 @@ public class DirectoryNavigationTests
         navigation.Left.Path.Should().Be("root");
         navigation.Right.Path.Should().Be(right.Path);
         navigation.Right.Listing.Should().BeSameAs(rightListing);
-        Position(navigation.Right).Should().Be((0, 0));
+        navigation.Right.Position().Should().Be((0, 0));
 
         navigation.Execute(SwitchPane, 1);
         left.Complete(new DirectoryListing([]));
@@ -360,7 +364,7 @@ public class DirectoryNavigationTests
             : DirectoryListing.Failure(DirectoryReadError.AccessDenied));
 
         pane.EntryCount.Should().Be(success ? 1 : 3);
-        Position(pane).Should().Be(success ? (0, 0) : (2, 2));
+        pane.Position().Should().Be(success ? (0, 0) : (2, 2));
         pane.SelectedEntry.Should().Be(success ? new PaneEntry(request.Path, new("file", false)) : selected);
     }
 
@@ -381,7 +385,7 @@ public class DirectoryNavigationTests
         pane.OpenError.Should().Be(error);
         pane.Path.Should().Be("root");
         pane.Listing.Should().BeSameAs(listing);
-        Position(pane).Should().Be((2, 2));
+        pane.Position().Should().Be((2, 2));
 
         navigation.Execute(SwitchPane, 1);
         var retry = navigation.Execute(Open, 1)!;
@@ -389,7 +393,7 @@ public class DirectoryNavigationTests
         retry.Path.Should().Be(request.Path);
         retry.Complete(new DirectoryListing([new("file", false)]));
         pane.Path.Should().Be(request.Path);
-        Position(pane).Should().Be((0, 0));
+        pane.Position().Should().Be((0, 0));
     }
 
     [Theory]
@@ -397,19 +401,25 @@ public class DirectoryNavigationTests
     [InlineData(@"\\server\share\")]
     public void Parent_AtRootDoesNotStartRead(string root)
     {
-        var navigation = new DirectoryNavigation(root);
-        navigation.InitialRead.Complete(new DirectoryListing([new("folder", true)]));
+        var data = new Builder()
+            .WithRoot(root)
+            .WithEntries(new DirectoryEntry("folder", true))
+            .WithExpectedPosition(0, 0);
+        var navigation = Prepare(data);
 
         navigation.Execute(Parent, 1).Should().BeNull();
         navigation.Active.LoadingPath.Should().BeNull();
         navigation.Active.Path.Should().Be(root);
-        Position(navigation.Active).Should().Be((0, 0));
+        navigation.Active.Position().Should().Be(data.Expected);
     }
 
     [Fact]
     public void Parent_SelectsChildInOriginalPaneEvenAfterSwitch()
     {
-        var navigation = new DirectoryNavigation(@"C:\Work\Child\");
+        var data = new Builder()
+            .WithRoot(@"C:\Work\Child\")
+            .WithPendingInitialRead();
+        var navigation = Prepare(data);
         navigation.Execute(Parent, 1).Should().BeNull();
         navigation.InitialRead.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
 
@@ -422,42 +432,58 @@ public class DirectoryNavigationTests
         navigation.Active.Should().BeSameAs(navigation.Right);
         navigation.Right.Path.Should().Be(@"C:\Work\Child\");
         navigation.Left.Path.Should().Be(request.Path);
-        Position(navigation.Left).Should().Be((1, 1));
+        navigation.Left.Position().Should().Be((1, 1));
     }
 
     [Fact]
     public void Parent_FailedReadPreservesPositionAndRetryHandlesMissingChild()
     {
-        var navigation = new DirectoryNavigation(@"C:\Child");
-        var listing = new DirectoryListing([new("first", false), new("second", false)]);
-        navigation.InitialRead.Complete(listing);
+        var data = new Builder()
+            .WithRoot(@"C:\Child")
+            .WithEntries(new DirectoryEntry("first", false), new DirectoryEntry("second", false));
+        var navigation = Prepare(data);
+        var listing = navigation.Active.Listing;
         navigation.Execute(End, 1);
 
         navigation.Execute(Parent, 1)!.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
         navigation.Active.OpenError.Should().Be(DirectoryReadError.AccessDenied);
         navigation.Active.Path.Should().Be(@"C:\Child");
         navigation.Active.Listing.Should().BeSameAs(listing);
-        Position(navigation.Active).Should().Be((1, 1));
+        navigation.Active.Position().Should().Be((1, 1));
 
         navigation.Execute(Parent, 1)!.Complete(new DirectoryListing([new("other", true), new("Child", false)]));
         navigation.Active.OpenError.Should().BeNull();
         navigation.Active.Path.Should().Be(@"C:\");
-        Position(navigation.Active).Should().Be((0, 0));
+        navigation.Active.Position().Should().Be((0, 0));
     }
-
-    private static (int? Cursor, int Top) Position(DirectoryPane pane) => (pane.Cursor, pane.Top);
 
     private static DirectoryNavigation Prepare(Builder data)
     {
-        var navigation = new DirectoryNavigation("root");
-        navigation.InitialRead.Complete(new DirectoryListing([.. data.Entries]));
+        var navigation = new DirectoryNavigation(data.Root);
+        if (!data.LeaveInitialReadPending)
+        {
+            var listing = data.InitialError is { } error
+                ? DirectoryListing.Failure(error)
+                : new DirectoryListing([.. data.Entries]);
+            navigation.InitialRead.Complete(listing);
+        }
+
         return navigation;
     }
 
     private sealed class Builder
     {
+        public string Root { get; private set; } = "root";
         public List<DirectoryEntry> Entries { get; } = [];
+        public DirectoryReadError? InitialError { get; private set; }
+        public bool LeaveInitialReadPending { get; private set; }
         public (int? Cursor, int Top) Expected { get; private set; }
+
+        public Builder WithRoot(string root)
+        {
+            Root = root;
+            return this;
+        }
 
         public Builder WithDirectories(int count)
         {
@@ -466,7 +492,25 @@ public class DirectoryNavigationTests
             return this;
         }
 
-        public Builder WithExpectedPosition(int cursor, int top)
+        public Builder WithEntries(params DirectoryEntry[] entries)
+        {
+            Entries.AddRange(entries);
+            return this;
+        }
+
+        public Builder WithInitialError(DirectoryReadError error)
+        {
+            InitialError = error;
+            return this;
+        }
+
+        public Builder WithPendingInitialRead()
+        {
+            LeaveInitialReadPending = true;
+            return this;
+        }
+
+        public Builder WithExpectedPosition(int? cursor, int top)
         {
             Expected = (cursor, top);
             return this;
