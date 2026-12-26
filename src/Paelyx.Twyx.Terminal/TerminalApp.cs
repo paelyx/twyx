@@ -79,7 +79,8 @@ public static class TerminalApp
                 session.MoveDriveSelection,
                 () => _ = session.ConfirmDriveSelectionAsync(),
                 letter => _ = session.ConfirmDriveLetterAsync(letter),
-                session.CancelDriveSelection);
+                session.CancelDriveSelection,
+                window.IsDriveBarVisible);
         };
 
         window.DrawComplete += OnFirstDraw;
@@ -136,7 +137,8 @@ public static class TerminalApp
         Action<int>? onMoveDriveSelection = null,
         Action? onConfirmDriveSelection = null,
         Action<char>? onConfirmDriveLetter = null,
-        Action? onCancelDriveSelection = null)
+        Action? onCancelDriveSelection = null,
+        bool canSelectDrive = true)
     {
         if (KeyboardInput.IsQuit(key))
         {
@@ -148,11 +150,12 @@ public static class TerminalApp
         if (KeyboardInput.GetDriveSelectorSide(key) is { } side)
         {
             key.Handled = true;
-            onBeginDriveSelection?.Invoke(side);
+            if (canSelectDrive)
+                onBeginDriveSelection?.Invoke(side);
             return;
         }
 
-        if (isSelectingDrive)
+        if (isSelectingDrive && canSelectDrive)
         {
             key.Handled = true;
             if (!key.IsCtrl && !key.IsAlt && !key.IsShift)

@@ -197,6 +197,38 @@ public class TerminalAppTests
         quitCount.Should().Be(1);
     }
 
+    [Fact]
+    public void HandleMainWindowKeyDown_HiddenDriveBarIgnoresDriveSelectorAndKeepsListInputActive()
+    {
+        var navs = new List<NavigationCommand>();
+        var beginSides = new List<PaneSide>();
+        var confirms = 0;
+
+        void Send(Key key, bool selecting = false) => TerminalApp.HandleMainWindowKeyDown(
+            key,
+            CommandKeyBindings.Default,
+            AllCommands,
+            hasCoordinator: true,
+            () => { },
+            navs.Add,
+            _ => { },
+            isSelectingDrive: selecting,
+            onBeginDriveSelection: beginSides.Add,
+            onConfirmDriveSelection: () => confirms++,
+            canSelectDrive: false);
+
+        var alt2 = new Key(KeyCode.D2 | KeyCode.AltMask);
+        Send(alt2);
+        alt2.Handled.Should().BeTrue();
+        beginSides.Should().BeEmpty();
+
+        Send(new Key(KeyCode.Tab), selecting: true);
+        Send(new Key(KeyCode.CursorDown), selecting: true);
+        Send(new Key(KeyCode.Enter), selecting: true);
+        confirms.Should().Be(0);
+        navs.Should().Equal(NavigationCommand.SwitchPane, NavigationCommand.Down, NavigationCommand.Open);
+    }
+
     private static (int QuitCount, List<NavigationCommand> Navs, List<FileCommand> Files) Dispatch(
         Key key,
         CommandKeyBindings bindings)

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Navigation.Refresh;
@@ -19,7 +20,7 @@ public sealed class DriveSelectionTests
     public async Task BeginMoveConfirmAndCancel_RespectsTargetPaneBoundariesAndFocus()
     {
         var readCalls = new List<string>();
-        var posted = new Queue<Action>();
+        using var posted = new BlockingCollection<Action>();
         var redraws = 0;
         using var session = new NavigationSession(
             @"C:\Work",
@@ -31,8 +32,7 @@ public sealed class DriveSelectionTests
             _ => ThreeDrives);
         session.Resize(10);
 
-        await session.StartAsync(posted.Enqueue, () => redraws++);
-        Drain(posted);
+        await StartAndWaitForDrivesAsync(session, posted, () => redraws++);
         readCalls.Clear();
 
         // Enter selection for Right pane while Left is active
@@ -81,7 +81,7 @@ public sealed class DriveSelectionTests
     public async Task ConfirmDriveLetter_OpensImmediatelyIgnoresUnknownAndReselectsCurrentDriveRoot()
     {
         var readCalls = new List<string>();
-        var posted = new Queue<Action>();
+        using var posted = new BlockingCollection<Action>();
         using var session = new NavigationSession(
             @"c:\Work",
             (path, _) =>
@@ -92,8 +92,7 @@ public sealed class DriveSelectionTests
             _ => new DriveListing([new('e', @"E:\"), new('c', @"C:\"), new('D', @"D:\")]));
         session.Resize(10);
 
-        await session.StartAsync(posted.Enqueue, () => { });
-        Drain(posted);
+        await StartAndWaitForDrivesAsync(session, posted, () => { });
         readCalls.Clear();
 
         // Drives are sorted A-Z and case-normalized
@@ -128,15 +127,14 @@ public sealed class DriveSelectionTests
     [Fact]
     public async Task UncPathAndMissingDrive_SelectFirstAvailableDrive()
     {
-        var posted = new Queue<Action>();
+        using var posted = new BlockingCollection<Action>();
         using var session = new NavigationSession(
             @"\\server\share\dir",
             (_, _) => new DirectoryListing([new("a.txt", false)]),
             _ => new DriveListing([new('D', @"D:\"), new('F', @"F:\")]));
         session.Resize(10);
 
-        await session.StartAsync(posted.Enqueue, () => { });
-        Drain(posted);
+        await StartAndWaitForDrivesAsync(session, posted, () => { });
 
         DriveBarState.GetDriveLetter(session.Left.Path).Should().BeNull();
 
@@ -151,7 +149,7 @@ public sealed class DriveSelectionTests
         var callCount = 0;
         var current = ThreeDrives;
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var posted = new Queue<Action>();
+        using var posted = new BlockingCollection<Action>();
         using var session = new NavigationSession(
             @"C:\Work",
             (_, _) => new DirectoryListing([new("file", false)]),
@@ -164,7 +162,8 @@ public sealed class DriveSelectionTests
         session.Resize(10);
 
         // StartAsync fires independent drive read while initial dir read completes immediately
-        await session.StartAsync(posted.Enqueue, () => { });
+        await session.StartAsync(posted.Add, () => { });
+        Drain(posted);
         session.DriveBar.HasLoaded.Should().BeFalse();
 
         // Concurrent begin merges with in-flight drive load
@@ -172,7 +171,7 @@ public sealed class DriveSelectionTests
         var begin2 = session.BeginDriveSelectionAsync(PaneSide.Right);
         gate.SetResult();
         await Task.WhenAll(begin1, begin2);
-        Drain(posted);
+        DrainUntil(posted, () => session.DriveBar.HasLoaded);
         callCount.Should().Be(1);
         session.DriveBar.HasLoaded.Should().BeTrue();
         session.DriveBar.ActiveSide.Should().Be(PaneSide.Right);
@@ -209,7 +208,7 @@ public sealed class DriveSelectionTests
     [Fact]
     public async Task EmptyAndFailedDriveReads_ExposeStateAndAllowEsc()
     {
-        var posted = new Queue<Action>();
+        using var posted = new BlockingCollection<Action>();
         var listing = DriveListing.Empty;
         using var session = new NavigationSession(
             @"C:\Work",
@@ -217,8 +216,7 @@ public sealed class DriveSelectionTests
             _ => listing);
         session.Resize(10);
 
-        await session.StartAsync(posted.Enqueue, () => { });
-        Drain(posted);
+        await StartAndWaitForDrivesAsync(session, posted, () => { });
 
         session.DriveBar.HasLoaded.Should().BeTrue();
         session.DriveBar.Drives.Failed.Should().BeFalse();
@@ -242,7 +240,7 @@ public sealed class DriveSelectionTests
     [Fact]
     public async Task DriveOpenFailure_RestoresPreviousTreeAndPositionWithOpenError()
     {
-        var posted = new Queue<Action>();
+        using var posted = new BlockingCollection<Action>();
         using var session = new NavigationSession(
             @"C:\Work",
             (path, _) => path == @"E:\"
@@ -251,8 +249,7 @@ public sealed class DriveSelectionTests
             _ => ThreeDrives);
         session.Resize(10);
 
-        await session.StartAsync(posted.Enqueue, () => { });
-        Drain(posted);
+        await StartAndWaitForDrivesAsync(session, posted, () => { });
         await session.ExecuteAsync(SortBySize);
         Drain(posted);
         await session.ExecuteAsync(Home); // select [..]
@@ -274,8 +271,8 @@ public sealed class DriveSelectionTests
     public async Task DriveOpenDuringInitialRead_DetachesOnlyTargetPaneAndKeepsOtherPaneResult()
     {
         var initialStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var releaseInitial = new ManualResetEventSlim();
-        var posted = new Queue<Action>();
+        using var releaseInitial = new ManualResetEventSlim();
+        using var posted = new BlockingCollection<Action>();
         using var session = new NavigationSession(
             @"C:\Work",
             (path, _) =>
@@ -292,12 +289,12 @@ public sealed class DriveSelectionTests
             _ => ThreeDrives);
         session.Resize(10);
 
-        var startTask = session.StartAsync(posted.Enqueue, () => { });
+        var startTask = session.StartAsync(posted.Add, () => { });
         await initialStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         // Open E:\ on Left before C:\Work initial read completes (drive list loads independently)
         await session.BeginDriveSelectionAsync(PaneSide.Left);
-        Drain(posted);
+        DrainUntil(posted, () => session.DriveBar.HasLoaded);
         await session.ConfirmDriveLetterAsync('E');
         releaseInitial.Set();
         await startTask;
@@ -313,8 +310,8 @@ public sealed class DriveSelectionTests
     public async Task SlowDriveRead_AllowsTabWithoutStealingFocusOnCompletion()
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new ManualResetEventSlim();
-        var posted = new Queue<Action>();
+        using var release = new ManualResetEventSlim();
+        using var posted = new BlockingCollection<Action>();
         using var session = new NavigationSession(
             @"C:\Work",
             (path, _) =>
@@ -331,8 +328,7 @@ public sealed class DriveSelectionTests
             _ => ThreeDrives);
         session.Resize(10);
 
-        await session.StartAsync(posted.Enqueue, () => { });
-        Drain(posted);
+        await StartAndWaitForDrivesAsync(session, posted, () => { });
 
         await session.BeginDriveSelectionAsync(PaneSide.Left);
         Drain(posted);
@@ -357,7 +353,7 @@ public sealed class DriveSelectionTests
     {
         var failE = true;
         var rootListing = new DirectoryListing([new("old.txt", false)]);
-        var posted = new Queue<Action>();
+        using var posted = new BlockingCollection<Action>();
         using var session = new NavigationSession(
             @"C:\Work",
             (path, _) => path switch
@@ -369,8 +365,7 @@ public sealed class DriveSelectionTests
             _ => ThreeDrives);
         session.Resize(10);
 
-        await session.StartAsync(posted.Enqueue, () => { });
-        Drain(posted);
+        await StartAndWaitForDrivesAsync(session, posted, () => { });
 
         // Failed transition restores tree and flushes deferred refresh (rename)
         await session.BeginDriveSelectionAsync(PaneSide.Left);
@@ -401,7 +396,7 @@ public sealed class DriveSelectionTests
     {
         var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var release = new ManualResetEventSlim();
-        var posted = new Queue<Action>();
+        using var posted = new BlockingCollection<Action>();
         var redraws = 0;
         var session = new NavigationSession(
             @"C:\Work",
@@ -413,7 +408,7 @@ public sealed class DriveSelectionTests
                 return ThreeDrives;
             });
 
-        await session.StartAsync(posted.Enqueue, () => redraws++);
+        await session.StartAsync(posted.Add, () => redraws++);
         var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         session.Dispose();
         token.IsCancellationRequested.Should().BeTrue();
@@ -427,7 +422,7 @@ public sealed class DriveSelectionTests
     public async Task BackgroundDriveRefresh_NotifiesOnlyWhenListingOrSelectionChanges()
     {
         var listing = ThreeDrives;
-        var posted = new Queue<Action>();
+        using var posted = new BlockingCollection<Action>();
         var redraws = 0;
         using var session = new NavigationSession(
             @"C:\Work",
@@ -435,8 +430,7 @@ public sealed class DriveSelectionTests
             _ => listing);
         session.Resize(10);
 
-        await session.StartAsync(posted.Enqueue, () => redraws++);
-        Drain(posted);
+        await StartAndWaitForDrivesAsync(session, posted, () => redraws++);
 
         // Unchanged drive listing during selection refresh does not emit an extra redraw notification
         var refreshUnchanged = session.BeginDriveSelectionAsync(PaneSide.Left);
@@ -454,9 +448,162 @@ public sealed class DriveSelectionTests
         redraws.Should().Be(redrawsBeforeChange + 1);
     }
 
-    private static void Drain(Queue<Action> posted)
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FallbackAncestorReadInFlight_AppliesAfterFailedDriveOpenRegardlessOfCompletionOrder(
+        bool fallbackCompletesFirst)
     {
-        while (posted.Count > 0)
-            posted.Dequeue()();
+        var fallbackStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var driveStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseFallback = new ManualResetEventSlim();
+        using var releaseDrive = new ManualResetEventSlim();
+        using var posted = new BlockingCollection<Action>();
+
+        using var session = new NavigationSession(
+            @"C:\Work\Gone",
+            (path, token) => path switch
+            {
+                @"C:\Work\Gone" => new DirectoryListing([new("stale.txt", false)]),
+                @"C:\Work" => WaitAndReturn(fallbackStarted, releaseFallback, token, new DirectoryListing([new("work.txt", false)])),
+                @"E:\" => WaitAndReturn(driveStarted, releaseDrive, token, DirectoryListing.Failure(DirectoryReadError.AccessDenied)),
+                _ => DirectoryListing.Failure(DirectoryReadError.ReadFailed)
+            },
+            _ => ThreeDrives);
+        session.Resize(10);
+
+        await StartAndWaitForDrivesAsync(session, posted, () => { });
+
+        // Start fallback read to surviving ancestor C:\Work while deleting C:\Work\Gone
+        var fallbackTask = session.RefreshAfterOperationAsync(new OperationRefreshPlan(
+            [@"C:\Work"],
+            DeletedPath: @"C:\Work\Gone"));
+        await fallbackStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // While fallback is in flight, try opening inaccessible drive E:\ on Left
+        await session.BeginDriveSelectionAsync(PaneSide.Left);
+        Drain(posted);
+        var driveTask = session.ConfirmDriveLetterAsync('E');
+        await driveStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        if (fallbackCompletesFirst)
+        {
+            releaseFallback.Set();
+            await fallbackTask;
+            Drain(posted);
+            // Still loading E:\; fallback completion was deferred rather than cancelled
+            session.Left.LoadingPath.Should().Be(@"E:\");
+
+            releaseDrive.Set();
+            await driveTask;
+            Drain(posted);
+        }
+        else
+        {
+            releaseDrive.Set();
+            await driveTask;
+            Drain(posted);
+
+            releaseFallback.Set();
+            await fallbackTask;
+            Drain(posted);
+        }
+
+        session.Left.Path.Should().Be(@"C:\Work");
+        session.Left.OpenError.Should().BeNull();
+        session.Left.EntryAt(0).Entry.Name.Should().Be("work.txt");
+    }
+
+    [Fact]
+    public async Task FallbackAncestorReadInFlight_CancelledWhenDriveOpenSucceeds()
+    {
+        var fallbackStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseFallback = new ManualResetEventSlim();
+        using var posted = new BlockingCollection<Action>();
+
+        using var session = new NavigationSession(
+            @"C:\Work\Gone",
+            (path, token) => path switch
+            {
+                @"C:\Work\Gone" => new DirectoryListing([new("stale.txt", false)]),
+                @"C:\Work" => WaitWithToken(fallbackStarted, releaseFallback, token, new DirectoryListing([new("work.txt", false)])),
+                @"E:\" => new DirectoryListing([new("drive-e.txt", false)]),
+                _ => DirectoryListing.Failure(DirectoryReadError.ReadFailed)
+            },
+            _ => ThreeDrives);
+        session.Resize(10);
+
+        await StartAndWaitForDrivesAsync(session, posted, () => { });
+
+        var fallbackTask = session.RefreshAfterOperationAsync(new OperationRefreshPlan(
+            [@"C:\Work"],
+            DeletedPath: @"C:\Work\Gone"));
+        var fallbackToken = await fallbackStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await session.BeginDriveSelectionAsync(PaneSide.Left);
+        Drain(posted);
+        await session.ConfirmDriveLetterAsync('E');
+        Drain(posted);
+
+        fallbackToken.IsCancellationRequested.Should().BeTrue();
+        releaseFallback.Set();
+        await fallbackTask;
+        Drain(posted);
+
+        session.Left.Path.Should().Be(@"E:\");
+        session.Left.EntryAt(0).Entry.Name.Should().Be("drive-e.txt");
+    }
+
+    private static DirectoryListing WaitAndReturn(
+        TaskCompletionSource started,
+        ManualResetEventSlim release,
+        CancellationToken token,
+        DirectoryListing result)
+    {
+        started.TrySetResult();
+        release.Wait(TimeSpan.FromSeconds(5));
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
+
+    private static DirectoryListing WaitWithToken(
+        TaskCompletionSource<CancellationToken> started,
+        ManualResetEventSlim release,
+        CancellationToken token,
+        DirectoryListing result)
+    {
+        started.TrySetResult(token);
+        release.Wait(TimeSpan.FromSeconds(5));
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
+
+    private static async Task StartAndWaitForDrivesAsync(
+        NavigationSession session,
+        BlockingCollection<Action> posted,
+        Action onChanged)
+    {
+        await session.StartAsync(posted.Add, onChanged);
+        DrainUntil(posted, () => session.DriveBar.HasLoaded && session.Left.LoadingPath is null);
+    }
+
+    private static void Drain(BlockingCollection<Action> posted)
+    {
+        while (posted.TryTake(out var action))
+            action();
+    }
+
+    private static void DrainUntil(BlockingCollection<Action> posted, Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!condition())
+        {
+            var remaining = deadline - DateTime.UtcNow;
+            remaining.Should().BeGreaterThan(TimeSpan.Zero, "expected background load callback to complete in time");
+            if (posted.TryTake(out var action, remaining))
+                action();
+        }
+
+        Drain(posted);
     }
 }

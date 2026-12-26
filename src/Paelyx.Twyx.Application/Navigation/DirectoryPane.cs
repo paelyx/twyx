@@ -22,15 +22,16 @@ public sealed class DirectoryPane
     private TreeSortRequest? _pendingSort;
     private DirectoryTree? _tree;
     private PaneSort? _appliedSort = PaneSort.Default;
+    private string? _parentPath;
 
     internal DirectoryPane(DirectoryReadRequest initialRead)
     {
         _initialRead = initialRead;
         _pendingRead = initialRead;
-        Path = initialRead.Path;
+        SetPath(initialRead.Path);
     }
 
-    public string Path { get; private set; }
+    public string Path { get; private set; } = "";
     public string? LoadingPath => _pendingRead?.Path;
     public DirectoryReadError? OpenError { get; private set; }
     public DirectoryReadError? RefreshError { get; private set; }
@@ -44,7 +45,7 @@ public sealed class DirectoryPane
     private DirectoryTree? VisibleTree => _pendingRead is null ? _tree : null;
 
     public DirectoryReadError? ReadError => VisibleListing?.Error;
-    public bool HasParent => _pendingRead is null && _tree is not null && !string.IsNullOrEmpty(PathComparison.GetParentPath(Path));
+    public bool HasParent => _pendingRead is null && _tree is not null && !string.IsNullOrEmpty(_parentPath);
     public bool IsParentSelected => _pendingRead is null && _viewport.ParentSelected;
     public int? Cursor => _pendingRead is null ? _viewport.Cursor : null;
     public int Top => _pendingRead is null ? _viewport.Top : 0;
@@ -181,7 +182,6 @@ public sealed class DirectoryPane
     {
         CancelPendingSort();
         CancelPendingReadSort();
-        CancelPendingFallbackRead();
         OpenError = null;
         _pendingChild = null;
         if (_pendingRead is not null && _pendingRead != _initialRead)
@@ -214,7 +214,7 @@ public sealed class DirectoryPane
         var changed = false;
         if (PathComparison.TryRewritePrefix(Path, rename.OldPath, rename.NewPath, out var updatedRoot))
         {
-            Path = updatedRoot;
+            SetPath(updatedRoot);
             changed = true;
         }
 
@@ -382,11 +382,17 @@ public sealed class DirectoryPane
         if (clearOpenError)
             OpenError = null;
 
-        Path = path;
+        SetPath(path);
         _tree = new DirectoryTree(path, listing, RestartRead);
         _appliedSort = appliedSort;
-        var hasParent = !string.IsNullOrEmpty(PathComparison.GetParentPath(path));
+        var hasParent = !string.IsNullOrEmpty(_parentPath);
         _viewport.Reset(!listing.Entries.IsEmpty, hasParent);
+    }
+
+    private void SetPath(string path)
+    {
+        Path = path;
+        _parentPath = PathComparison.GetParentPath(path);
     }
 
     private List<DirectoryReadRequest> PrepareRefreshRequests(DirectoryTree tree, OperationRefreshPlan plan, RefreshScope? scope)
@@ -573,7 +579,7 @@ public sealed class DirectoryPane
         int oldTop,
         string? refreshedPath = null)
     {
-        var hasParent = !string.IsNullOrEmpty(PathComparison.GetParentPath(Path));
+        var hasParent = !string.IsNullOrEmpty(_parentPath);
         if (wasParentSelected && hasParent)
         {
             var isUnchangedOrigin =
@@ -754,13 +760,12 @@ public sealed class DirectoryPane
 
     private DirectoryReadRequest? OpenParent()
     {
-        var parent = PathComparison.GetParentPath(Path);
-        if (string.IsNullOrEmpty(parent))
+        if (string.IsNullOrEmpty(_parentPath))
             return null;
 
         CancelPendingSort();
         _pendingChild = PathComparison.GetEntryName(PathComparison.Normalize(Path));
-        _pendingRead = new DirectoryReadRequest(parent, Sort, Complete);
+        _pendingRead = new DirectoryReadRequest(_parentPath, Sort, Complete);
         return _pendingRead;
     }
 

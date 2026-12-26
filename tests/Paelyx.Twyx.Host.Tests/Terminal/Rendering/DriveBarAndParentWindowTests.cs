@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Drawing;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
@@ -20,7 +21,7 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Rendering;
 public sealed class DriveBarAndParentWindowTests : IDisposable
 {
     private readonly IApplication _app;
-    private readonly Queue<Action> _posted = new();
+    private readonly BlockingCollection<Action> _posted = new();
     private DriveListing _drives = new([new('C', @"C:\"), new('D', @"D:\"), new('E', @"E:\")]);
     private readonly Dictionary<string, DirectoryListing> _fs = new(StringComparer.OrdinalIgnoreCase);
     private readonly NavigationSession _session;
@@ -46,8 +47,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
     public async Task DriveBar_HighlightsCurrentAndSelectedDrivesWithCursorAttributeAndPreservesSpaces()
     {
         Resize(80, 12);
-        await _session.StartAsync(_posted.Enqueue, _window.NavigationChanged);
-        Drain();
+        await StartAndWaitForDrivesAsync();
         DrawAndCompare();
 
         var theme = TerminalTheme.Default;
@@ -119,8 +119,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         _fs[@"C:\Work"] = new([.. entries]);
 
         Resize(80, 12); // 8 content rows: y=2 is [..], y=3..9 are 7 entries
-        await _session.StartAsync(_posted.Enqueue, _window.NavigationChanged);
-        Drain();
+        await StartAndWaitForDrivesAsync();
         DrawAndCompare();
 
         // Scroll down past the bottom of the viewport
@@ -144,8 +143,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
     {
         Resize(30, 10);
         _drives = DriveListing.Empty;
-        await _session.StartAsync(_posted.Enqueue, _window.NavigationChanged);
-        Drain();
+        await StartAndWaitForDrivesAsync();
         DrawAndCompare();
         var layout = PaneLayout.Create(new Rectangle(0, 0, 30, 10), showKeyHints: true);
         ReadRowText(Buffer.Contents!, 0, layout.Left.X + 1, 9).Should().Be("No drives");
@@ -171,8 +169,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
     public async Task SingleContentRow_SwitchesBetweenParentRowAndEntryAndMatchesFullRedraw()
     {
         Resize(80, 5); // drive bar(0), border(1), 1 content row(2), border(3), hints(4)
-        await _session.StartAsync(_posted.Enqueue, _window.NavigationChanged);
-        Drain();
+        await StartAndWaitForDrivesAsync();
         DrawAndCompare();
         var layout = PaneLayout.Create(new Rectangle(0, 0, 80, 5), showKeyHints: true);
         ReadRowText(Buffer.Contents!, 2, layout.Left.X + 1, 4).Should().Be("src\\");
@@ -190,8 +187,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
     public async Task DriveBar_SwitchSelectionSideOnTheFly_DirtiesBothBarsAndKeepsPanesClean()
     {
         Resize(80, 12);
-        await _session.StartAsync(_posted.Enqueue, _window.NavigationChanged);
-        Drain();
+        await StartAndWaitForDrivesAsync();
         DrawAndCompare();
 
         var theme = TerminalTheme.Default;
@@ -217,8 +213,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
     public async Task DriveBar_CancelRestoresHighlightOnParentRow()
     {
         Resize(80, 12);
-        await _session.StartAsync(_posted.Enqueue, _window.NavigationChanged);
-        Drain();
+        await StartAndWaitForDrivesAsync();
         await _session.ExecuteAsync(Home);
         DrawAndCompare();
 
@@ -278,8 +273,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         }
 
         ResizePair(80, 5);
-        await _session.StartAsync(_posted.Enqueue, window.NavigationChanged);
-        Drain();
+        await StartAndWaitForDrivesAsync(window);
         DrawPairAndCompare();
         ReadRowText(Buffer.Contents!, 0, 2, 4).Should().Be("[C:]");
         Buffer.Contents![1, 0].Grapheme.Should().Be("┌");
@@ -323,8 +317,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
             w.Layout();
         }
 
-        await _session.StartAsync(_posted.Enqueue, window.NavigationChanged);
-        Drain();
+        await StartAndWaitForDrivesAsync(window);
 
         var buffer = Buffer;
         var actual = buffer.Contents!;
@@ -362,8 +355,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         string expectedSelectedE)
     {
         Resize(viewportWidth, 10);
-        await _session.StartAsync(_posted.Enqueue, _window.NavigationChanged);
-        Drain();
+        await StartAndWaitForDrivesAsync();
         DrawAndCompare();
 
         var layout = PaneLayout.Create(new Rectangle(0, 0, viewportWidth, 10), showKeyHints: true);
@@ -380,6 +372,30 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         ReadRowText(Buffer.Contents!, 0, layout.Left.X, layout.Left.Width).Should().Be(expectedSelectedE);
     }
 
+    [Fact]
+    public async Task ResizeBelowDriveBarThreshold_CancelsActiveDriveSelectionAndRestoresPaneCursor()
+    {
+        Resize(80, 4);
+        await StartAndWaitForDrivesAsync();
+        DrawAndCompare();
+
+        _window.IsDriveBarVisible.Should().BeTrue();
+        await _session.BeginDriveSelectionAsync(PaneSide.Right);
+        Drain();
+        _session.DriveBar.IsSelecting.Should().BeTrue();
+        DrawAndCompare();
+
+        // Shrinking to height 3 hides the drive bar, cancels active selection, and restores the Left cursor
+        Resize(80, 3);
+        _window.IsDriveBarVisible.Should().BeFalse();
+        _session.DriveBar.IsSelecting.Should().BeFalse();
+        _session.Active.Should().BeSameAs(_session.Left);
+        DrawAndCompare();
+
+        var layout = PaneLayout.Create(new Rectangle(0, 0, 80, 3), showKeyHints: true);
+        Buffer.Contents![1, layout.Left.X].Attribute.Should().Be(TerminalTheme.Default.Cursor);
+    }
+
     private void Resize(int width, int height)
     {
         var driver = _app.Driver!;
@@ -391,10 +407,30 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         }
     }
 
+    private async Task StartAndWaitForDrivesAsync(MainWindow? window = null)
+    {
+        await _session.StartAsync(_posted.Add, (window ?? _window).NavigationChanged);
+        DrainUntil(() => _session.DriveBar.HasLoaded && _session.Left.LoadingPath is null);
+    }
+
     private void Drain()
     {
-        while (_posted.Count > 0)
-            _posted.Dequeue()();
+        while (_posted.TryTake(out var action))
+            action();
+    }
+
+    private void DrainUntil(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!condition())
+        {
+            var remaining = deadline - DateTime.UtcNow;
+            remaining.Should().BeGreaterThan(TimeSpan.Zero, "expected background load callback to complete in time");
+            if (_posted.TryTake(out var action, remaining))
+                action();
+        }
+
+        Drain();
     }
 
     private void DrawAndCompare(params Rectangle[] dirty)
@@ -449,6 +485,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
     public void Dispose()
     {
         _session.Dispose();
+        _posted.Dispose();
         _reference.Dispose();
         _window.Dispose();
         _app.Dispose();

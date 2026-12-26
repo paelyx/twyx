@@ -26,6 +26,7 @@ internal sealed class MainWindow : Runnable
     private bool _footerDirty;
 
     internal string? FooterText { get; private set; }
+    internal bool IsDriveBarVisible => PaneLayout.Create(Viewport, _settings.ShowKeyHints).ShowDriveBar;
 
     public MainWindow(
         NavigationSession navigation,
@@ -40,7 +41,13 @@ internal sealed class MainWindow : Runnable
         _driveBar = new DriveBarRenderer(this, theme);
         _left = new DirectoryPaneRenderer(this, navigation.Left, theme);
         _right = new DirectoryPaneRenderer(this, navigation.Right, theme);
-        ViewportChanged += (_, _) => _navigation.Resize(PaneLayout.Create(Viewport, _settings.ShowKeyHints).ContentRows);
+        ViewportChanged += (_, _) =>
+        {
+            var layout = PaneLayout.Create(Viewport, _settings.ShowKeyHints);
+            if (!layout.ShowDriveBar)
+                _navigation.CancelDriveSelection();
+            _navigation.Resize(layout.ContentRows);
+        };
         Title = "Twyx";
         CanFocus = false;
         Arrangement = ViewArrangement.Fixed;
@@ -115,7 +122,7 @@ internal sealed class MainWindow : Runnable
             if (layout.ShowDriveBar)
                 _driveBar.Draw(layout, _navigation.DriveBar, _navigation.Left.Path, _navigation.Right.Path, full);
 
-            var selectingDrive = _navigation.DriveBar.IsSelecting;
+            var selectingDrive = layout.ShowDriveBar && _navigation.DriveBar.IsSelecting;
             _left.Draw(layout.Left, !selectingDrive && _navigation.Active == _navigation.Left, full);
             _right.Draw(layout.Right, !selectingDrive && _navigation.Active == _navigation.Right, full);
         }
