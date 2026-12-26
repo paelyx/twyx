@@ -34,6 +34,8 @@ public static class TerminalApp
     {
         var effectiveSettings = settings ?? TerminalSettings.Default;
         var availableCommands = ResolveAvailableCommands(operations, recycleBin);
+        if (session.CanGoToPath)
+            availableCommands.Add(FileCommand.GoToPath);
 
         using var wakeup = new UiWakeup();
         var useConsole = OperatingSystem.IsWindows() && !Console.IsInputRedirected;
@@ -73,7 +75,13 @@ public static class TerminalApp
                         app.RequestStop();
                 },
                 command => _ = session.ExecuteAsync(command),
-                fileCommand => coordinator?.HandleCommand(fileCommand),
+                fileCommand =>
+                {
+                    if (fileCommand == FileCommand.GoToPath)
+                        RunModal(() => GoToPathDialog.Show(app, session));
+                    else
+                        coordinator?.HandleCommand(fileCommand);
+                },
                 session.DriveBar.IsSelecting,
                 side => _ = session.BeginDriveSelectionAsync(side),
                 session.MoveDriveSelection,
@@ -94,6 +102,17 @@ public static class TerminalApp
 
         return;
 
+        void RunModal(Action show)
+        {
+            if (coordinator is not null)
+                coordinator.RunModal(show);
+            else
+            {
+                show();
+                window.RequestFullRedraw();
+            }
+        }
+
         void OnFirstDraw(object? sender, DrawEventArgs args)
         {
             window.DrawComplete -= OnFirstDraw;
@@ -111,13 +130,7 @@ public static class TerminalApp
                         "Settings Warning",
                         $"Settings warning for:\n{warning.Path}\n\nReason: {warning.Reason}{suffix}");
 
-                    if (coordinator is not null)
-                        coordinator.RunModal(ShowWarning);
-                    else
-                    {
-                        ShowWarning();
-                        window.RequestFullRedraw();
-                    }
+                    RunModal(ShowWarning);
                 });
             }
         }
@@ -190,8 +203,8 @@ public static class TerminalApp
             return;
         }
 
-        if (hasCoordinator &&
-            KeyboardInput.GetFileCommand(key, bindings) is { } fileCommand &&
+        if (KeyboardInput.GetFileCommand(key, bindings) is { } fileCommand &&
+            (fileCommand == FileCommand.GoToPath || hasCoordinator) &&
             (fileCommand == FileCommand.CancelOperation || availableCommands.Contains(fileCommand)))
         {
             key.Handled = true;

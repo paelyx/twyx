@@ -4,8 +4,6 @@ namespace Paelyx.Twyx.Application.Operations.Validation;
 
 public static class DestinationPathResolver
 {
-    private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
-
     public static DestinationResolution Resolve(
         string sourcePath,
         string baseDirectory,
@@ -26,7 +24,7 @@ public static class DestinationPathResolver
         if (Path.IsPathRooted(input) && !Path.IsPathFullyQualified(input))
             return Invalid(FileOperationErrorCode.InvalidPath);
 
-        var candidate = ResolveSegments(Path.Combine(baseDirectory, input));
+        var candidate = PathComparison.ResolveSegments(Path.Combine(baseDirectory, input));
         var sourceName = PathComparison.GetEntryName(sourcePath);
         if (candidate is null || string.IsNullOrEmpty(sourceName))
             return Invalid(FileOperationErrorCode.InvalidPath);
@@ -65,39 +63,6 @@ public static class DestinationPathResolver
             return new(false, resolved, FileOperationErrorCode.NameAlreadyExists, TargetAlreadyExists: true);
 
         return new(true, resolved, AppendedSourceName: appendName);
-    }
-
-    // GetFullPath trims significant dots and spaces in existing Windows directory names.
-    private static string? ResolveSegments(string path)
-    {
-        if (!Path.IsPathFullyQualified(path) || path.Contains('\0') ||
-            path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal))
-            return null;
-
-        var root = Path.GetPathRoot(path)!;
-        if (root.StartsWith(@"\\", StringComparison.Ordinal) && root[2..].Split('\\') is not [{ Length: > 0 }, { Length: > 0 }])
-            return null;
-
-        var segments = new List<string>();
-        foreach (var segment in path[root.Length..].Split('\\'))
-        {
-            if (segment is "" or ".")
-                continue;
-
-            if (segment == "..")
-            {
-                if (segments.Count > 0)
-                    segments.RemoveAt(segments.Count - 1);
-                continue;
-            }
-
-            if (segment.IndexOfAny(InvalidNameChars) >= 0)
-                return null;
-
-            segments.Add(segment);
-        }
-
-        return Path.Join(root, string.Join('\\', segments));
     }
 
     private static DestinationResolution Invalid(FileOperationErrorCode code) => new(false, null, code);

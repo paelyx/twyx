@@ -8,6 +8,34 @@ namespace Paelyx.Twyx.FileSystem.Navigation;
 
 public static class DirectoryReader
 {
+    public static PathTarget Probe(string path, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            var extended = Win32PathHelper.ToExtendedPath(path);
+            // Windows can reject attribute queries on a share root. Enumeration verifies access.
+            if (extended.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) &&
+                Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(extended)) is null)
+                return PathTarget.Directory;
+
+            var attributes = File.GetAttributes(extended);
+            return (attributes & FileAttributes.Directory) != 0 ? PathTarget.Directory : PathTarget.File;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or DriveNotFoundException)
+        {
+            return PathTarget.NotFound;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or SecurityException)
+        {
+            return PathTarget.AccessDenied;
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException)
+        {
+            return PathTarget.ReadFailed;
+        }
+    }
+
     public static DirectoryListing Read(string path, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

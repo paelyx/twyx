@@ -8,6 +8,8 @@ public sealed class NavigationSession : IDisposable
 {
     private readonly ReadDirectory _read;
     private readonly ReadDrives? _readDrives;
+    private readonly ProbePath? _probe;
+    private Action<Action>? _post;
     private readonly DirectoryNavigation _navigation;
     private DirectoryLoader? _loader;
     private DriveLoader? _driveLoader;
@@ -18,15 +20,18 @@ public sealed class NavigationSession : IDisposable
     public NavigationSession(
         string path,
         ReadDirectory read,
-        ReadDrives? readDrives = null)
+        ReadDrives? readDrives = null,
+        ProbePath? probe = null)
     {
         _read = read;
+        _probe = probe;
         _readDrives = readDrives;
         _navigation = new DirectoryNavigation(path);
         if (readDrives is null)
             _navigation.ApplyDriveListing(DriveListing.Empty);
     }
 
+    public bool CanGoToPath => _probe is not null;
     public DirectoryPane Left => _navigation.Left;
     public DirectoryPane Right => _navigation.Right;
     public DirectoryPane Active => _navigation.Active;
@@ -41,6 +46,7 @@ public sealed class NavigationSession : IDisposable
             throw new InvalidOperationException("Navigation has already started.");
 
         _onChanged = onChanged;
+        _post = post;
         _loader = new DirectoryLoader(_read, post, onChanged);
         Left.SetBackgroundEnqueuers(EnqueueFollowUp, EnqueueTreeSort, EnqueueListingSort);
         Right.SetBackgroundEnqueuers(EnqueueFollowUp, EnqueueTreeSort, EnqueueListingSort);
@@ -53,6 +59,19 @@ public sealed class NavigationSession : IDisposable
         }
 
         return initialRead;
+    }
+
+    public PathNavigation BeginGoToPath()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_post is null || _probe is null)
+            throw new InvalidOperationException("Path navigation requires a running session and a path probe.");
+
+        var pane = Active;
+        var version = pane.UserNavigationVersion;
+        return new PathNavigation(pane, _read, _probe, _post,
+            () => !_disposed && Active == pane && pane.UserNavigationVersion == version,
+            () => _onChanged?.Invoke());
     }
 
     public Task ExecuteAsync(NavigationCommand command)

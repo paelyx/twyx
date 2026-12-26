@@ -1,0 +1,219 @@
+using System.Collections.Concurrent;
+using FluentAssertions;
+using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Host.Tests.Infrastructure;
+using Paelyx.Twyx.Terminal.Dialogs;
+using Terminal.Gui.App;
+using Terminal.Gui.Drivers;
+using Terminal.Gui.Input;
+using Terminal.Gui.Views;
+using Xunit;
+using GuiApplication = Terminal.Gui.App.Application;
+
+namespace Paelyx.Twyx.Host.Tests.Terminal.Dialogs;
+
+[Collection(nameof(HeadlessTerminal))]
+public class GoToPathDialogTests
+{
+    [Fact]
+    public async Task PasteFileAndImmediatelyPressEnter_SelectsFileOutsideInitialViewport()
+    {
+        const int rows = 4;
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"D:\Work👩‍💻", (path, _) =>
+            path == @"C:\Projects"
+                ? new DirectoryListing([new("README.md", false), .. Enumerable.Range(1, 20).Select(i => new DirectoryEntry($"doc{i}.txt", false))])
+                : new DirectoryListing([new("other", true)]),
+            probe: (path, _) => path == @"C:\Projects\README.md" ? PathTarget.File : PathTarget.NotFound);
+        session.Resize(rows);
+        await session.StartAsync(posted.Add, () => { });
+        Next(posted)();
+        var other = Snapshot(session.Right);
+        using var app = CreateApp();
+        using var navigation = session.BeginGoToPath();
+        using var dialog = new GoToPathDialog(navigation);
+        app.Invoke(() =>
+        {
+            dialog.InputField.SelectedText.Should().Be(@"D:\Work👩‍💻");
+            var clipboard = new FakeClipboard(false, false);
+            clipboard.SetClipboardData(@"C:\Projects\README.md");
+            app.RaisePasteEvent(clipboard.GetClipboardData()).Should().BeTrue();
+            Press(app, KeyCode.Enter);
+            Next(posted)();
+            dialog.Message.Should().NotBe("Path not found.");
+        });
+
+        app.Run(dialog);
+
+        dialog.IsRunning.Should().BeFalse();
+        session.Active.Path.Should().Be(@"C:\Projects");
+        session.Active.SelectedEntry!.Value.Entry.Name.Should().Be("README.md");
+        session.Active.Top.Should().BePositive();
+        var entryRows = DirectoryPane.EffectiveEntryRows(rows, session.Active.HasParent);
+        session.Active.Cursor.Should().BeInRange(session.Active.Top, session.Active.Top + entryRows - 1);
+        Snapshot(session.Right).Should().Be(other);
+    }
+
+    [Theory]
+    [InlineData(@"c:\pro", false)]
+    [InlineData(@"C:\Pro", true)]
+    public async Task EarlyTab_CompletesOnceAndAllowsAnotherSegment(string prefix, bool paste)
+    {
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"D:\Start", (path, _) => path.ToLowerInvariant() switch
+        {
+            @"c:\" => new DirectoryListing([new("Program.txt", false), new("Projects", true)]),
+            @"c:\projects" => new DirectoryListing([new("Source", true)]),
+            _ => new DirectoryListing([])
+        }, probe: (_, _) => PathTarget.Directory);
+        await session.StartAsync(posted.Add, () => { });
+        Next(posted)();
+        using var app = CreateApp();
+        using var navigation = session.BeginGoToPath();
+        using var dialog = new GoToPathDialog(navigation);
+        app.Invoke(() =>
+        {
+            if (paste)
+                app.RaisePasteEvent(prefix);
+            else
+                foreach (var c in prefix)
+                    Press(app, (KeyCode)c);
+            Press(app, KeyCode.Tab);
+            Press(app, KeyCode.Tab);
+            Next(posted)();
+            dialog.InputField.Text.Should().Be(prefix[0] + @":\Projects\");
+            Press(app, (KeyCode)'s');
+            Next(posted)();
+            Press(app, KeyCode.Tab);
+            dialog.InputField.Text.Should().Be(prefix[0] + @":\Projects\Source\");
+            dialog.InputField.HasFocus.Should().BeTrue();
+            Press(app, KeyCode.Esc);
+        });
+
+        app.Run(dialog);
+        session.Active.Should().BeSameAs(session.Left);
+        session.Active.Path.Should().Be(@"D:\Start");
+    }
+
+    [Fact]
+    public async Task ArrowsScrollMatchesAndTabPreservesPrefix_EmptyResultsKeepFocus()
+    {
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"D:\Start", (_, _) =>
+            new DirectoryListing([new("Down", true), new("Do.txt", false), new("Docs", true), new("Downloads", true)]),
+            probe: (_, _) => PathTarget.Directory);
+        await session.StartAsync(posted.Add, () => { });
+        Next(posted)();
+        using var app = CreateApp();
+        using var navigation = session.BeginGoToPath();
+        using var dialog = new GoToPathDialog(navigation, rows: 2);
+        app.Invoke(() =>
+        {
+            app.RaisePasteEvent("../dO");
+            Next(posted)();
+            Press(app, KeyCode.CursorDown);
+            Press(app, KeyCode.CursorDown);
+            dialog.SubViews.OfType<Label>().Select(label => label.Text).Should().ContainInOrder("Down", "Downloads");
+            Press(app, KeyCode.CursorUp);
+            Press(app, KeyCode.Tab);
+            dialog.InputField.Text.Should().Be(@"../Down\");
+            Press(app, (KeyCode)'z');
+            Next(posted)();
+            Press(app, KeyCode.Tab);
+            dialog.InputField.Text.Should().Be(@"../Down\z");
+            dialog.InputField.HasFocus.Should().BeTrue();
+            dialog.Message.Should().BeEmpty();
+            Press(app, KeyCode.Esc);
+        });
+
+        app.Run(dialog);
+    }
+
+    [Fact]
+    public async Task EnterUsesTypedTextAndAllowsCorrectionAfterAnError()
+    {
+        using var posted = new BlockingCollection<Action>();
+        var probes = new List<string>();
+        using var session = new NavigationSession(@"D:\Start", (_, _) => new DirectoryListing([new("Docs", true)]),
+            probe: (path, _) =>
+            {
+                probes.Add(path);
+                return path == @"D:\Start\Docs" ? PathTarget.Directory : PathTarget.AccessDenied;
+            });
+        await session.StartAsync(posted.Add, () => { });
+        Next(posted)();
+        using var app = CreateApp();
+        using var navigation = session.BeginGoToPath();
+        using var dialog = new GoToPathDialog(navigation);
+        app.Invoke(() =>
+        {
+            app.RaisePasteEvent("Do");
+            Next(posted)();
+            Press(app, KeyCode.Enter);
+            Press(app, KeyCode.Enter);
+            Next(posted)();
+            dialog.Message.Should().Be("Access denied.");
+            dialog.InputField.Text.Should().Be("Do");
+            dialog.InputField.HasFocus.Should().BeTrue();
+            app.RaisePasteEvent("cs");
+            dialog.Message.Should().BeEmpty();
+            Press(app, KeyCode.Enter);
+            Next(posted)();
+            dialog.Message.Should().NotBe("Access denied.");
+        });
+
+        app.Run(dialog);
+        probes.Should().Equal(@"D:\Start\Do", @"D:\Start\Docs");
+        session.Active.Path.Should().Be(@"D:\Start\Docs");
+    }
+
+    [Fact]
+    public async Task EditingAndClosingIgnoreQueuedCompletionAndNavigation()
+    {
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"D:\Start", (_, _) => new DirectoryListing([new("Docs", true)]),
+            probe: (_, _) => PathTarget.Directory);
+        await session.StartAsync(posted.Add, () => { });
+        Next(posted)();
+        using var app = CreateApp();
+        using var navigation = session.BeginGoToPath();
+        using var dialog = new GoToPathDialog(navigation);
+        Action? late = null;
+        app.Invoke(() =>
+        {
+            app.RaisePasteEvent("D");
+            Press(app, KeyCode.Tab);
+            var staleMatch = Next(posted);
+            Press(app, (KeyCode)'a');
+            staleMatch();
+            dialog.InputField.Text.Should().Be("Da");
+            Press(app, KeyCode.Enter);
+            var staleSubmit = Next(posted);
+            Press(app, (KeyCode)'y');
+            staleSubmit();
+            session.Active.Path.Should().Be(@"D:\Start");
+            Press(app, KeyCode.Enter);
+            late = Next(posted);
+            Press(app, KeyCode.Esc);
+        });
+
+        app.Run(dialog);
+        late!();
+        session.Active.Path.Should().Be(@"D:\Start");
+    }
+
+    private static object Snapshot(DirectoryPane pane) =>
+        new { pane.Path, pane.VisibleListing, pane.SelectedEntry, pane.Cursor, pane.Top, pane.ContentVersion, pane.UserNavigationVersion };
+
+    private static Action Next(BlockingCollection<Action> posted) =>
+        posted.TryTake(out var action, TimeSpan.FromSeconds(5)) ? action : throw new TimeoutException();
+
+    private static void Press(IApplication app, KeyCode key) => app.Keyboard.RaiseKeyDownEvent(new Key(key));
+
+    private static IApplication CreateApp()
+    {
+        var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        return app;
+    }
+}

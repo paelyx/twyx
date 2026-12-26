@@ -1,6 +1,8 @@
 using FluentAssertions;
 using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Rendering;
+using Terminal.Gui.Drivers;
+using Terminal.Gui.Input;
 using Xunit;
 
 namespace Paelyx.Twyx.Host.Tests.Terminal.Input;
@@ -15,18 +17,33 @@ public class KeyHintsFormatterTests
         FileCommand.NewFolder,
         FileCommand.Recycle,
         FileCommand.DeletePermanently,
-        FileCommand.NewFile
+        FileCommand.NewFile,
+        FileCommand.GoToPath
     ];
 
     [Fact]
-    public void Format_ShowsFullLabelsOnWideWindowAndCompactFolderFileOn80Columns()
+    public void Format_ShowsFullLabelsOnWideWindowAndShortLabelsOn80Columns()
     {
         var wide = KeyHintsFormatter.Format(CommandKeyBindings.Default, AllBarCommands, 120);
-        wide.Should().Be(" F2 Rename   F5 Copy   F6 Move   F7 New folder   Del Recycle   Shift+Del Delete   Alt+N New file");
+        wide.Should().Be(" F2 Rename   F5 Copy   F6 Move   F7 New folder   Del Recycle   Shift+Del Delete   Alt+N New file   Ctrl+L Go to path");
 
         var compact80 = KeyHintsFormatter.Format(CommandKeyBindings.Default, AllBarCommands, 80);
-        compact80.Should().Be(" F2 Rename F5 Copy F6 Move F7 Folder Del Recycle Shift+Del Delete Alt+N File");
+        compact80.Should().Be(" F2 Ren F5 Cp F6 Mv F7 Folder Del Rec Shift+Del Del Alt+N File Ctrl+L Path");
         TerminalText.MeasureColumns(compact80).Should().BeLessThanOrEqualTo(80);
+    }
+
+    [Theory]
+    [InlineData("F9", " F9 Go to path")]
+    [InlineData(null, "")]
+    public void GoToPath_BindingControlsBothKeyHandlingAndHint(string? binding, string expected)
+    {
+        CommandKeyBindings.TryBuild(new Dictionary<string, string?> { ["goToPath"] = binding },
+            out var bindings, out var error).Should().BeTrue(error);
+        var available = new HashSet<FileCommand> { FileCommand.GoToPath };
+
+        KeyHintsFormatter.Format(bindings!, available, 120).Should().Be(expected);
+        KeyboardInput.GetFileCommand(new Key(KeyCode.L | KeyCode.CtrlMask), bindings!).Should().BeNull();
+        KeyboardInput.GetFileCommand(new Key(KeyCode.F9), bindings!).Should().Be(binding is null ? null : FileCommand.GoToPath);
     }
 
     [Fact]
