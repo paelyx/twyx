@@ -38,10 +38,14 @@ public sealed class DirectoryReaderTests : IDisposable
     [Fact]
     public void Read_IncludesHiddenAndSystemEntriesWithMetadataInFileSystemOrder()
     {
-        var hiddenCreatedUtc = new DateTimeOffset(2026, 11, 1, 9, 30, 0, TimeSpan.Zero);
+        var hiddenDirCreatedUtc = new DateTimeOffset(2026, 11, 1, 9, 30, 0, TimeSpan.Zero);
+        var hiddenFileCreatedUtc = new DateTimeOffset(2026, 11, 1, 12, 0, 0, TimeSpan.Zero);
+        var regularFileCreatedUtc = new DateTimeOffset(2026, 11, 2, 10, 0, 0, TimeSpan.Zero);
         var systemCreatedUtc = new DateTimeOffset(2026, 11, 2, 18, 45, 0, TimeSpan.Zero);
         var testData = new Builder()
-            .WithDirectory("hidden", FileAttributes.Hidden, createdUtc: hiddenCreatedUtc)
+            .WithDirectory("hidden", FileAttributes.Hidden, createdUtc: hiddenDirCreatedUtc)
+            .WithFile("secret.txt", FileAttributes.Hidden, content: new byte[64], createdUtc: hiddenFileCreatedUtc)
+            .WithFile("regular.txt", content: new byte[32], createdUtc: regularFileCreatedUtc)
             .WithFile("system.txt", FileAttributes.System, content: new byte[128], createdUtc: systemCreatedUtc);
         var path = Prepare(testData);
         var expectedEntries = _directory.EnumerateFileSystemInfos()
@@ -49,7 +53,8 @@ public sealed class DirectoryReaderTests : IDisposable
                 item.Name,
                 item is DirectoryInfo,
                 new DateTimeOffset(item.CreationTimeUtc, TimeSpan.Zero),
-                item is FileInfo file ? file.Length : null))
+                item is FileInfo file ? file.Length : null,
+                (item.Attributes & FileAttributes.Hidden) != 0))
             .ToArray();
 
         var listing = DirectoryReader.Read(path, CancellationToken.None);
@@ -57,9 +62,10 @@ public sealed class DirectoryReaderTests : IDisposable
         var actualError = listing.Error;
         actualError.Should().Be(testData.ExpectedError);
 
-        expectedEntries.Should().HaveCount(2);
+        expectedEntries.Should().HaveCount(4);
         var actualEntries = listing.Entries;
         actualEntries.Should().Equal(expectedEntries);
+        actualEntries.Should().BeEquivalentTo(testData.ExpectedEntries);
     }
 
     [Fact]
@@ -218,7 +224,7 @@ public sealed class DirectoryReaderTests : IDisposable
             DateTimeOffset? createdUtc = null)
         {
             Directories.Add((name, attributes, nestedFile, nestedContent, createdUtc));
-            ExpectedEntries.Add(new DirectoryEntry(name, true, createdUtc ?? default, null));
+            ExpectedEntries.Add(new DirectoryEntry(name, true, createdUtc ?? default, null, (attributes & FileAttributes.Hidden) != 0));
             return this;
         }
 
@@ -230,7 +236,7 @@ public sealed class DirectoryReaderTests : IDisposable
         {
             var bytes = content ?? [];
             Files.Add((name, attributes, bytes, createdUtc));
-            ExpectedEntries.Add(new DirectoryEntry(name, false, createdUtc ?? default, bytes.Length));
+            ExpectedEntries.Add(new DirectoryEntry(name, false, createdUtc ?? default, bytes.Length, (attributes & FileAttributes.Hidden) != 0));
             return this;
         }
 

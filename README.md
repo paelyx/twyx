@@ -41,6 +41,34 @@ Copy and cross-volume move stop before writing if a folder has alternate data st
 
 User settings are stored in UTF-8 JSON at `%APPDATA%\Paelyx\Twyx\settings.json` and created automatically on first launch from [settings.json](src/Paelyx.Twyx.Host/settings.json). Set `TWYX_CONFIG_DIR` to an absolute directory path to isolate configuration for testing or benchmarks. Set any entry under `keybindings` (including `newFolder` and `newFile`) to `null` to disable it and hide its hint, or set `ui.showKeyHints` to `false` to reclaim the bottom row for the file lists. Both `F7` (`newFolder`) and `Alt+N` (`newFile`) create inside `SelectedEntry.ParentPath ?? Active.Path`. Existing configs with legacy `"newFile": "Ctrl+N"` are automatically mapped to `Alt+N` in memory with a warning without modifying the file on disk.
 
+### Colors
+
+Both panes colorize entry names by category and use muted colors for metadata columns. All ten keys live under `colors` in `settings.json` as `#RRGGBB` hex strings (case-insensitive):
+
+| Key | Default | Applied to |
+| --- | --- | --- |
+| `directory` | `#D6C990` | Any folder (including dot-prefixed names like `.github` and folders with extensions like `build.zip`) |
+| `source` | `#A6BFA1` | `.cs`, `.csproj`, `.sln`, `.slnx` |
+| `configuration` | `#A3BBD8` | `.json`, `.yaml`, `.yml`, and exact file names `.editorconfig` and `.gitignore` |
+| `executable` | `#E9BF83` | `.exe`, `.ps1`, `.cmd`, `.bat` |
+| `archive` | `#D59B98` | `.zip`, `.7z`, `.rar` |
+| `media` | `#BDA6D6` | `.png`, `.jpg`, `.mp3`, `.mp4` |
+| `default` | `#E0E0E8` | All other files (including documents, text, and extensionless files) |
+| `type` | `#9296A6` | `Type` column values |
+| `date` | `#A8ACBC` | `Date` column values |
+| `size` | `#BEC2D0` | `Size` column values |
+
+Name and extension matching is case-insensitive and uses the original entry name even when clipped or when `Type` is hidden. Tree markers and inline branch labels (such as `Loading…`) keep the standard UI text color. Entries whose name starts with `.` or that have the Windows `Hidden` attribute have their effective name color dimmed once to 85% per RGB channel (rounded to the nearest integer); `type`, `date`, and `size` are not dimmed. The selected row in the active pane always keeps the uniform cursor highlight (`#10131A` text on `#F4E3A1`) across its full width.
+
+Both the `colors` section and individual keys are optional and merge over the defaults. Invalid RGB values, `null`, or unknown keys show an English warning and fall back to all built-in defaults without modifying the file. Minimal example overriding only folder names:
+
+```json
+{
+  "schemaVersion": 1,
+  "colors": { "directory": "#80C8FF" }
+}
+```
+
 ## Architecture
 
 Run Twyx with `./run.ps1` from PowerShell 7. The executable remains in [Host](src/Paelyx.Twyx.Host/Program.cs), which connects the following projects.

@@ -4,4 +4,5 @@ public readonly record struct DirectoryEntry(
     string Name,
     bool IsDirectory,
     DateTimeOffset CreatedUtc = default,
-    long? SizeBytes = null);
+    long? SizeBytes = null,
+    bool IsHidden = false);

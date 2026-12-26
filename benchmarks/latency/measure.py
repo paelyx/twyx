@@ -36,7 +36,26 @@ def resolve_quit_key(mode, exe):
     return uses_ctrl_quit(exe)
 
 
-def series(baseline, quit_key="auto", baseline_quit_key="auto"):
+def mixed_fixture(data):
+    extensions = "cs json ps1 zip png txt csproj yml exe 7z mp4 sln yaml bat rar jpg slnx cmd mp3".split() + [""]
+    directories, files = [], []
+    for i in range(1, 31):
+        name = ("." if i % 5 == 0 else "") + f"dir-{i:03}" + (".zip" if i % 5 == 1 else "")
+        (data / name).mkdir()
+        directories.append(name + "\\")
+    for i in range(1, 291):
+        ext = extensions[(i - 1) % len(extensions)]
+        name = ("." if i % 11 == 0 else "") + f"item-{i:03}" + (f".{ext}" if ext else "")
+        path = data / name
+        path.write_bytes(bytes(i * 37))
+        if i % 7 == 0:
+            if not kernel.SetFileAttributesW(str(path), 2):  # FILE_ATTRIBUTE_HIDDEN
+                raise c.WinError(c.get_last_error())
+        files.append(name)
+    return sorted(directories) + sorted(files)
+
+
+def series(baseline, quit_key="auto", baseline_quit_key="auto", mixed=False):
     folder = ROOT / "artifacts/measurements" / uuid.uuid4().hex[:12]
     folder.mkdir(parents=True)
     # Keep test fixtures out of the repository and Yazi's parent-directory pane.
@@ -44,15 +63,22 @@ def series(baseline, quit_key="auto", baseline_quit_key="auto"):
         tmp_root = Path(tmp)
         data = tmp_root / "fixture" / "data"
         data.mkdir(parents=True)
-        for i in range(1, 321):
-            (data / f"entry-{i:03}.txt").touch()
+        if mixed:
+            names = mixed_fixture(data)
+        else:
+            for i in range(1, 321):
+                (data / f"entry-{i:03}.txt").touch()
         print(folder, flush=True)
         apps = {}
         if baseline:
             apps["baseline"] = str(baseline.resolve(strict=True))
-        apps.update(twyx=str(HOST.resolve(strict=True)), yazi=shutil.which("yazi"))
+        apps["twyx"] = str(HOST.resolve(strict=True))
+        if not mixed:
+            apps["yazi"] = shutil.which("yazi")
         versions = {exe: sp.check_output([exe, "--version"], text=True).strip()
-                    for exe in ("wezterm", "yazi", "dotnet", "pwsh")}
+                    for exe in ("wezterm", "yazi", "dotnet", "pwsh") if exe != "yazi" or not mixed}
+        if mixed:
+            versions["mixed_names"] = names
         versions["commit"] = sp.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         versions["terminal_sha256"] = {
             app: hashlib.sha256(Path(exe).with_name("Paelyx.Twyx.Terminal.dll").read_bytes()).hexdigest()
@@ -95,7 +121,7 @@ def record(folder):
             config_dir = config_root / f"{app}-{i+1}"
             config_dir.mkdir(parents=True, exist_ok=True)
             if versions.get("supports_settings", {}).get(app):
-                if ctrl_quit and DEFAULT_SETTINGS.exists():
+                if app == "twyx" and ctrl_quit and DEFAULT_SETTINGS.exists():
                     shutil.copyfile(DEFAULT_SETTINGS, config_dir / "settings.json")
                 else:
                     # Keep older baselines warning-free using their own embedded defaults.
@@ -105,6 +131,8 @@ def record(folder):
             cmd.append(str(config_dir))
         if ctrl_quit:
             cmd.append("--ctrl-quit")
+        if "mixed_names" in versions:
+            cmd.append("--mixed")
         sp.run(cmd, check=True)
         if not prefix.with_suffix(".json").exists():
             raise RuntimeError(f"No data for {prefix}")
@@ -142,7 +170,17 @@ def until(stamp):
     time.sleep(max(0, stamp - time.perf_counter()))
 
 
-def feed(prefix, exe, config_dir=None, ctrl_quit=False):
+def mixed_keys(start):
+    keys = []
+    for count, interval, args in [(40, 1/30, ()), (20, .1, (9, 15, 9, 0)), (105, 1/30, ())]:
+        for i in range(count):
+            until(start + i * interval)
+            keys.append(key(*args))
+        start = keys[-1] + .2
+    return keys
+
+
+def feed(prefix, exe, config_dir=None, ctrl_quit=False, mixed=False):
     env = os.environ.copy()
     if config_dir is not None:
         env["TWYX_CONFIG_DIR"] = str(Path(config_dir).resolve())
@@ -156,17 +194,21 @@ def feed(prefix, exe, config_dir=None, ctrl_quit=False):
         until(start + 2.5)
         idle.append(cpu(p))
         a = marker(0)
-        keys = []
-        for i in range(24):
-            until(a + .12 + i * .163)
+        if mixed:
+            busy = [cpu(p)]
+            keys = mixed_keys(a + .15)
+        else:
+            keys = []
+            for i in range(24):
+                until(a + .12 + i * .163)
+                keys.append(key())
+            until(a + .12 + 4.2)
             keys.append(key())
-        until(a + .12 + 4.2)
-        keys.append(key())
-        until(keys[-1] + .24)
-        busy = [cpu(p)]
-        for i in range(120):
-            until(keys[24] + .25 + i / 30)
-            keys.append(key())
+            until(keys[-1] + .24)
+            busy = [cpu(p)]
+            for i in range(120):
+                until(keys[24] + .25 + i / 30)
+                keys.append(key())
         until(keys[-1] + .12)
         busy.append(cpu(p))
         until(keys[-1] + .4)
@@ -195,8 +237,8 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--feed"]:
         feed_args = sys.argv[2:]
         ctrl_quit = "--ctrl-quit" in feed_args
-        positional = [a for a in feed_args if a != "--ctrl-quit"]
-        feed(Path(positional[0]), positional[1], positional[2] if len(positional) > 2 else None, ctrl_quit)
+        positional = [a for a in feed_args if a not in ("--ctrl-quit", "--mixed")]
+        feed(Path(positional[0]), positional[1], positional[2] if len(positional) > 2 else None, ctrl_quit, "--mixed" in feed_args)
     elif sys.argv[1:2] == ["--record"]:
         record(Path(sys.argv[2]))
     else:
@@ -206,5 +248,6 @@ if __name__ == "__main__":
                             help="Quit shortcut for candidate Twyx build (default: auto)")
         parser.add_argument("--baseline-quit-key", choices=("auto", "q", "ctrl+q"), default="auto",
                             help="Quit shortcut for baseline Twyx build (default: auto)")
+        parser.add_argument("--mixed", action="store_true", help="Measure Twyx movement, Tab and scrolling on mixed entries")
         args = parser.parse_args()
-        series(args.baseline, args.quit_key, args.baseline_quit_key)
+        series(args.baseline, args.quit_key, args.baseline_quit_key, args.mixed)

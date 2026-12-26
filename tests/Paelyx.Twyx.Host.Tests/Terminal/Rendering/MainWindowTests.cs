@@ -6,8 +6,10 @@ using Paelyx.Twyx.Terminal;
 using Paelyx.Twyx.Terminal.Rendering;
 using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.App;
+using Terminal.Gui.Drawing;
 using Terminal.Gui.Drivers;
 using Xunit;
+using Attribute = Terminal.Gui.Drawing.Attribute;
 using GuiApplication = Terminal.Gui.App.Application;
 using static Paelyx.Twyx.Application.Navigation.NavigationCommand;
 
@@ -419,6 +421,221 @@ public class MainWindowTests : IDisposable
             CompareFrame();
             await Step(Down);
         }
+    }
+
+    [Fact]
+    public async Task Draw_AppliesCategoryColumnAndHiddenColorsInBothPanesAndUniformCursorStyle()
+    {
+        var created = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+        var listing = new DirectoryListing([
+            new("Docs", true, created, null),
+            new(".github", true, created, null),
+            new("build.zip", true, created, null),
+            new("Program.cs", false, created, 1_200),
+            new(".gitignore", false, created, 240),
+            new("run.ps1", false, created, 512),
+            new("build.zip", false, created, 4_096),
+            new("logo.png", false, created, 8_192),
+            new("README", false, created, 64),
+            new("secret.cs", false, created, 300, IsHidden: true)
+        ]);
+
+        // Left pane width = 69, Right pane width = 68 (total 140 = 1 + 69 + 1 + 68 + 1)
+        await Prepare(listing, width: 140, height: 14);
+        var layout = PaneLayout.Create(new Rectangle(0, 0, 140, 14), showKeyHints: true);
+        var leftCols = PaneColumnLayout.Create(layout.Left.Width);
+        var rightCols = PaneColumnLayout.Create(layout.Right.Width);
+        var theme = TerminalTheme.Default;
+        var cells = Buffer.Contents!;
+
+        // Active (left) pane row 0: uniform cursor across entire pane width including spaces and empty Type/Size
+        for (var x = layout.Left.X; x < layout.Left.Right; x++)
+            cells[1, x].Attribute.Should().Be(theme.Cursor, $"active cursor cell ({x}, 1)");
+
+        // Inactive (right) pane row 0 (".github\"): hidden directory color on name + '\', Date color on date, Text on padding/gaps
+        cells[1, layout.Right.X].Attribute.Should().Be(theme.Text);
+        AssertSpanAttribute(cells, row: 1, startX: layout.Right.X + rightCols.NameX, length: ".github\\".Length, theme.HiddenDirectory);
+        AssertSpanAttribute(cells, row: 1, startX: layout.Right.X + rightCols.DateX, length: 10, theme.Date);
+
+        // Verify unselected rows in both panes (sorted Name asc: .github\, build.zip\, Docs\, .gitignore, build.zip, logo.png, Program.cs, README, run.ps1, secret.cs)
+        var expectedRows = new (string Name, Attribute NameAttr, string Type, bool HasSize)[]
+        {
+            (".github\\", theme.HiddenDirectory, "", false),
+            ("build.zip\\", theme.Directory, "", false),
+            ("Docs\\", theme.Directory, "", false),
+            (".gitignore", theme.HiddenConfiguration, "", true),
+            ("build.zip", theme.Archive, "zip", true),
+            ("logo.png", theme.Media, "png", true),
+            ("Program.cs", theme.Source, "cs", true),
+            ("README", theme.DefaultName, "", true),
+            ("run.ps1", theme.Executable, "ps1", true),
+            ("secret.cs", theme.HiddenSource, "cs", true)
+        };
+
+        for (var i = 1; i < expectedRows.Length; i++)
+        {
+            var y = i + 1;
+            var (name, nameAttr, type, hasSize) = expectedRows[i];
+            foreach (var (paneBounds, cols) in new[] { (layout.Left, leftCols), (layout.Right, rightCols) })
+            {
+                AssertSpanAttribute(cells, y, paneBounds.X + cols.NameX, name.Length, nameAttr);
+                if (type.Length > 0)
+                    AssertSpanAttribute(cells, y, paneBounds.X + cols.TypeX, type.Length, theme.Type);
+                AssertSpanAttribute(cells, y, paneBounds.X + cols.DateX, 10, theme.Date);
+                if (hasSize)
+                    cells[y, paneBounds.X + cols.SizeX + cols.SizeWidth - 1].Attribute.Should().Be(theme.Size);
+            }
+        }
+
+        // Moving down touches only rows 0 and 1 and restores all colors on row 0
+        await Step(Down, new Rectangle(layout.Left.X, 1, layout.Left.Width, 2));
+        AssertSpanAttribute(cells, row: 1, startX: layout.Left.X + leftCols.NameX, length: ".github\\".Length, theme.HiddenDirectory);
+        AssertSpanAttribute(cells, row: 1, startX: layout.Left.X + leftCols.DateX, length: 10, theme.Date);
+        for (var x = layout.Left.X; x < layout.Left.Right; x++)
+            cells[2, x].Attribute.Should().Be(theme.Cursor, $"moved cursor cell ({x}, 2)");
+
+        // Switching pane restores left row 1 colors and highlights right row 0 across full width
+        await Step(SwitchPane,
+            new Rectangle(layout.Left.X, 2, layout.Left.Width, 1),
+            new Rectangle(layout.Right.X, 1, layout.Right.Width, 1));
+        AssertSpanAttribute(cells, row: 2, startX: layout.Left.X + leftCols.NameX, length: "build.zip\\".Length, theme.Directory);
+        AssertSpanAttribute(cells, row: 2, startX: layout.Left.X + leftCols.DateX, length: 10, theme.Date);
+        for (var x = layout.Right.X; x < layout.Right.Right; x++)
+            cells[1, x].Attribute.Should().Be(theme.Cursor, $"right cursor cell ({x}, 1)");
+    }
+
+    [Theory]
+    [InlineData(50)]
+    [InlineData(110)]
+    public async Task Draw_ScrollingWideChildrenMatchesFullRedraw(int width)
+    {
+        await Prepare(new DirectoryListing([new("folder", true)]), width, height: 8);
+        _reads.Enqueue(new DirectoryListing([.. Enumerable.Range(1, 12).Select(i =>
+            new DirectoryEntry($"{i:00}-文字-👩‍💻-long-name.json", false))]));
+        await Step(Expand);
+        CompleteRead();
+
+        for (var i = 0; i < 12; i++)
+            await Step(Down);
+        _session.Left.Top.Should().BePositive();
+        await Step(SwitchPane);
+        await Step(SwitchPane);
+        await Step(Home);
+    }
+
+    [Fact]
+    public async Task Draw_BranchLabelWithDateWideNamesColumnHidingAndHiddenRefreshMatchFullRedraw()
+    {
+        var created = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+        var initial = new DirectoryListing([
+            new("Folder-文字-👩‍💻", true, created, null),
+            new("отчёт-очень-длинное-имя-文字-👩‍💻.json", false, created, 2_048),
+            new("secret.cs", false, created, 128, IsHidden: false)
+        ]);
+
+        // Width 110 -> left pane width 54 (NameWidth = 19, Type/Date/Size all visible)
+        await Prepare(initial, width: 110, height: 12);
+        var layout = PaneLayout.Create(new Rectangle(0, 0, 110, 12), showKeyHints: true);
+        var cols = PaneColumnLayout.Create(layout.Left.Width);
+        var theme = TerminalTheme.Default;
+        var cells = Buffer.Contents!;
+
+        // Expand wide-character folder so inline branch label extends past NameWidth while Date remains visible
+        _reads.Enqueue(new DirectoryListing([]));
+        await Step(Expand);
+        CompleteRead(); // "▾ Folder-文字-👩‍💻\  Directory is empty" + Date
+
+        // Move cursor to row 1 so row 0 renders unselected with marker + wide name + branch label + Date
+        await Step(Down, new Rectangle(layout.Left.X, 1, layout.Left.Width, 2));
+
+        var y0 = 1;
+        var nameStartX = layout.Left.X + cols.NameX;
+        // "▾ " (2 cols) uses theme.Text
+        AssertSpanAttribute(cells, y0, nameStartX, 2, theme.Text);
+        // Folder name + '\' is clipped/measured in columns and uses theme.Directory, followed by "  " + label in theme.Text
+        var parts = DirectoryPaneFormatter.FormatRowParts(_session.Left.EntryAt(0), cols, TimeZoneInfo.Local);
+        var prefixCols = TerminalText.MeasureColumns(parts.Prefix);
+        var dirNameCols = TerminalText.MeasureColumns(parts.Name);
+        var tailCols = TerminalText.MeasureColumns(parts.Label);
+        tailCols.Should().BeGreaterThan(0);
+        AssertSpanAttribute(cells, y0, nameStartX + prefixCols, dirNameCols, theme.Directory);
+        AssertSpanAttribute(cells, y0, nameStartX + prefixCols + dirNameCols, tailCols, theme.Text);
+        AssertSpanAttribute(cells, y0, layout.Left.X + cols.DateX, 10, theme.Date);
+
+        // Collapse and resize across Type/Date/Size hiding breakpoints including narrow pane without metadata
+        await Step(Up);
+        await Step(Collapse);
+        foreach (var width in new[] { 92, 70, 50, 36, 110 })
+        {
+            Resize(width, 12);
+            CompareFrame();
+            var currentCells = Buffer.Contents!;
+            var currentLayout = PaneLayout.Create(new Rectangle(0, 0, width, 12), showKeyHints: true);
+            var currentCols = PaneColumnLayout.Create(currentLayout.Left.Width);
+            // Row 1 is "secret.cs" (row 2 is wide json); row 0 is selected
+            currentCells[2, currentLayout.Left.X + currentCols.NameX].Attribute.Should().Be(theme.Source);
+            currentCells[3, currentLayout.Left.X + currentCols.NameX].Attribute.Should().Be(theme.Configuration);
+        }
+
+        cells = Buffer.Contents!;
+
+        // Refresh changing ONLY IsHidden on secret.cs updates its color without changing name/date/size
+        var hiddenRefresh = new DirectoryListing([
+            new("Folder-文字-👩‍💻", true, created, null),
+            new("отчёт-очень-длинное-имя-文字-👩‍💻.json", false, created, 2_048),
+            new("secret.cs", false, created, 128, IsHidden: true)
+        ]);
+        _reads.Enqueue(hiddenRefresh);
+        await Step(Refresh);
+        CompleteRead();
+        AssertSpanAttribute(cells, row: 2, startX: layout.Left.X + cols.NameX, length: "secret.cs".Length, theme.HiddenSource);
+        AssertSpanAttribute(cells, row: 2, startX: layout.Left.X + cols.TypeX, length: 2, theme.Type);
+
+        // Refresh flipping IsHidden back to false restores normal Source color
+        _reads.Enqueue(initial);
+        await Step(Refresh);
+        CompleteRead();
+        AssertSpanAttribute(cells, row: 2, startX: layout.Left.X + cols.NameX, length: "secret.cs".Length, theme.Source);
+    }
+
+    [Fact]
+    public async Task Draw_UsesOverriddenPaletteColorForFoldersAndDimmedHiddenFolders()
+    {
+        var customTheme = TerminalTheme.FromPalette(ColorPalette.Default with { Directory = new(0x80, 0xC8, 0xFF) });
+        using var customWindow = new MainWindow(_session, customTheme) { App = _app };
+        using var customReference = new MainWindow(_session, customTheme) { App = _app };
+
+        var driver = _app.Driver!;
+        driver.SetScreenSize(120, 10);
+        foreach (var w in new[] { customWindow, customReference })
+        {
+            w.Frame = driver.Screen;
+            w.Layout();
+        }
+
+        _reads.Enqueue(new DirectoryListing([
+            new(".github", true),
+            new("src", true),
+            new("Program.cs", false)
+        ]));
+        await _session.StartAsync(_posted.Enqueue, customWindow.NavigationChanged);
+        _posted.Dequeue()();
+
+        customWindow.SetClipToScreen();
+        customWindow.Draw();
+        var cells = Buffer.Contents!;
+        var layout = PaneLayout.Create(driver.Screen, showKeyHints: true);
+        var rightCols = PaneColumnLayout.Create(layout.Right.Width);
+
+        AssertSpanAttribute(cells, row: 1, startX: layout.Right.X + rightCols.NameX, length: ".github\\".Length, customTheme.HiddenDirectory);
+        AssertSpanAttribute(cells, row: 2, startX: layout.Right.X + rightCols.NameX, length: "src\\".Length, customTheme.Directory);
+        AssertSpanAttribute(cells, row: 3, startX: layout.Right.X + rightCols.NameX, length: "Program.cs".Length, customTheme.Source);
+    }
+
+    private static void AssertSpanAttribute(Cell[,] cells, int row, int startX, int length, Attribute expected)
+    {
+        for (var i = 0; i < length; i++)
+            cells[row, startX + i].Attribute.Should().Be(expected, $"cell ({startX + i}, {row})");
     }
 
     private static DirectoryListing Listing(int count) =>

@@ -19,7 +19,8 @@ public static class DirectoryReader
                     item.FileName.ToString(),
                     item.IsDirectory,
                     item.CreationTimeUtc,
-                    item.IsDirectory ? null : item.Length),
+                    item.IsDirectory ? null : item.Length,
+                    (item.Attributes & FileAttributes.Hidden) != 0),
                 new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false });
 
             var entries = ImmutableArray.CreateBuilder<DirectoryEntry>();

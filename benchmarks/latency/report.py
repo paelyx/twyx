@@ -38,7 +38,7 @@ def detect_twyx_list_rows(preamble, height):
     return list_rows
 
 
-def frames(path, keys, markers, expected_list_rows=None):
+def recorded_frames(path, markers, expected_list_rows):
     yazi = path.name.startswith("yazi")
     with path.open(encoding="utf8") as file:
         header = json.loads(next(file))
@@ -58,7 +58,6 @@ def frames(path, keys, markers, expected_list_rows=None):
         if expected_list_rows is not None:
             require(list_rows == expected_list_rows,
                     f"Twyx list height {list_rows} does not match expected {expected_list_rows}")
-        last_list_row = list_rows + 1
     start += length
     offset = 0
     chunks = []
@@ -75,45 +74,117 @@ def frames(path, keys, markers, expected_list_rows=None):
     require(abs((t1 - t0) - (b - a)) < .005, "Clock sync drift > 5 ms")
     delimiter = "\033[?2026l" if yazi else "\033[?25l"
     pending = ""
-    pos = 1
-    updates = []
+    recorded = []
     for stamp, chunk in chunks:
         pending += chunk
         while delimiter in pending:
             body, _, pending = pending.partition(delimiter)
-            if yazi:
-                # The status counter is right-aligned. Yazi only writes changed digits.
-                match = re.findall(r"\033\[69;1[789]H(?:\033\[[;0-9]*m)*(\d+)", body)
-                if not match:
-                    # Ignore only updates outside the listing (parent, preview,
-                    # job indicator) and empty synchronization frames.
-                    moves = re.findall(r"\033\[(\d+);(\d+)H", body)
-                    require(body.startswith("\033[?2026h") and "entry-" not in body
-                            and all(int(x) < 39 or int(x) >= 184 for y, x in moves)
-                            and (moves or re.fullmatch(r"\033\[\?2026h(?:\033\[\d*m)*\033\[\?25l", body)),
-                            f"Unknown Yazi update {body[:180]!r}")
-                    continue
-                require(len(match) == 1 and "\033[7m" in body, "Ambiguous Yazi movement")
-                digits, = match
-                pos = int(str(pos)[:-len(digits)] + digits)
-                names = re.findall(r"\033\[7m[^\033]*entry-(\d+)", body)
-                require(not names or list(map(int, names)) == [pos], "Counter disagrees with selection")
-                scroll = bool(re.search(r"\033\[2;(?:48|49|50)H", body))
-            else:
-                match = re.findall(r"244;227;161m( entry-)?(\d+)", body)
-                require(len(match) == 1, f"Unknown Twyx update {body[:100]!r}")
-                prefix, digits = match[0]
-                if not prefix:
-                    # The last row stays selected while the list scrolls.
-                    require(f"\033[{last_list_row};{12-len(digits)}H" in body,
-                            f"Unexpected partial selection (expected row {last_list_row})")
-                pos = int(digits if prefix else str(pos)[:-len(digits)] + digits)
-                scroll = pos > list_rows
             when = a + (stamp - t0) * (b - a) / (t1 - t0)
-            updates.append((pos - 1, when, len((body + delimiter).encode()), scroll))
+            recorded.append((when, body, len((body + delimiter).encode())))
     require(re.fullmatch(r"(?:\033\[\d+;\d+H)*", pending), "Incomplete frame")
+    return recorded, list_rows
+
+
+def frames(path, keys, markers, expected_list_rows=None):
+    recorded, list_rows = recorded_frames(path, markers, expected_list_rows)
+    yazi = path.name.startswith("yazi")
+    last_list_row = None if yazi else list_rows + 1
+    pos = 1
+    updates = []
+    for when, body, size in recorded:
+        if yazi:
+            # The status counter is right-aligned. Yazi only writes changed digits.
+            match = re.findall(r"\033\[69;1[789]H(?:\033\[[;0-9]*m)*(\d+)", body)
+            if not match:
+                # Ignore only updates outside the listing (parent, preview,
+                # job indicator) and empty synchronization frames.
+                moves = re.findall(r"\033\[(\d+);(\d+)H", body)
+                require(body.startswith("\033[?2026h") and "entry-" not in body
+                        and all(int(x) < 39 or int(x) >= 184 for y, x in moves)
+                        and (moves or re.fullmatch(r"\033\[\?2026h(?:\033\[\d*m)*\033\[\?25l", body)),
+                        f"Unknown Yazi update {body[:180]!r}")
+                continue
+            require(len(match) == 1 and "\033[7m" in body, "Ambiguous Yazi movement")
+            digits, = match
+            pos = int(str(pos)[:-len(digits)] + digits)
+            names = re.findall(r"\033\[7m[^\033]*entry-(\d+)", body)
+            require(not names or list(map(int, names)) == [pos], "Counter disagrees with selection")
+            scroll = bool(re.search(r"\033\[2;(?:48|49|50)H", body))
+        else:
+            match = re.findall(r"244;227;161m( entry-)?(\d+)", body)
+            require(len(match) == 1, f"Unknown Twyx update {body[:100]!r}")
+            prefix, digits = match[0]
+            if not prefix:
+                # The last row stays selected while the list scrolls.
+                require(f"\033[{last_list_row};{12-len(digits)}H" in body,
+                        f"Unexpected partial selection (expected row {last_list_row})")
+            pos = int(digits if prefix else str(pos)[:-len(digits)] + digits)
+            scroll = pos > list_rows
+        updates.append((pos - 1, when, size, scroll))
     require(pos == len(keys) + 1 == 146, f"Wrong final entry {pos}")
     return updates, list_rows
+
+
+def mixed_cells(body):
+    # The mixed fixture uses ASCII. Track the active RGB pair across partial writes.
+    row = col = fg = bg = None
+    for part in re.split(r"(\033\[[0-9;]*[Hm])", body):
+        if not part:
+            continue
+        if part.startswith("\033[") and part.endswith("H"):
+            row, col = map(int, part[2:-1].split(";"))
+        elif part.startswith("\033[38;2;"):
+            fg = part[7:-1]
+        elif part.startswith("\033[48;2;"):
+            bg = part[7:-1]
+        else:
+            require(part.isascii() and part.isprintable() and all((row, col, fg, bg)),
+                    f"Unexpected mixed output {part[:80]!r}")
+            for char in part:
+                yield row, col, fg, bg, char
+                col += 1
+
+
+def examine_mixed(path, expected_rows, names, reference):
+    data = json.loads(path.with_suffix(".json").read_text())
+    recorded, rows = recorded_frames(path, data["markers"], expected_rows)
+    require(data["exit"] == 0 and len(recorded) == len(data["keys"]) == 165, "Incomplete mixed run")
+    metrics = defaultdict(list)
+    selected = {}
+    left_index = 0
+    right = False
+    for i, ((when, body, size), key) in enumerate(zip(recorded, data["keys"])):
+        tab = 40 <= i < 60
+        if tab:
+            right = not right
+        else:
+            left_index += 1
+        index = 0 if right else left_index
+        row = min(index + 2, rows + 1)
+        x = 149 if right else 3
+        cells = list(mixed_cells(body))
+        if i < len(reference):
+            require(cells == reference[i], f"{path.stem} frame {i+1} differs from first run")
+        else:
+            reference.append(cells)
+        cursor = [(y, col, char) for y, col, _, bg, char in cells if bg == "244;227;161"]
+        require(cursor and all(y == row and x-1 <= col < x+144 for y, col, _ in cursor),
+                f"Wrong cursor at frame {i+1}")
+        for y, col, char in cursor:
+            selected[y, col] = char
+        name = "".join(selected.get((row, col), " ") for col in range(x, x+32)).rstrip()
+        require(name == names[index], f"Frame {i+1}: expected {names[index]}, got {name}")
+        latency = (when - key) * 1000
+        require(latency >= 0, "Output before input")
+        group = "tab" if tab else "scroll" if index >= rows else "move"
+        metrics[group].append(latency)
+        metrics[group + "_bytes"].append(size)
+        metrics[group + "_backgrounds"].append(body.count("\033[48;2;16;19;26m"))
+    summary = {k: stats(v) for k, v in metrics.items()}
+    result = dict(list_rows=rows, frames=len(recorded), metrics=summary, samples=metrics)
+    path.with_suffix(".results.json").write_text(json.dumps(result))
+    print(path.stem, "list_rows", rows, "frames", len(recorded), summary)
+    return metrics
 
 
 def examine(path, expected_list_rows=None):
@@ -165,9 +236,15 @@ if __name__ == "__main__":
         if "runs" in versions:
             expected = [f"{app}-{i+1}" for i, app in enumerate(versions["runs"])]
             require(sorted(expected) == [p.stem for p in paths], "Incomplete series")
+        reference = []
         for path in paths:
             app = path.stem.split("-")[0]
-            for k, values in examine(path, expected_rows_map.get(app)).items():
+            rows = expected_rows_map.get(app)
+            if "mixed_names" in versions:
+                metrics = examine_mixed(path, rows, versions["mixed_names"], reference)
+            else:
+                metrics = examine(path, rows)
+            for k, values in metrics.items():
                 totals[app][k].extend(values)
         require(totals, "No recordings")
         for app, series in totals.items():

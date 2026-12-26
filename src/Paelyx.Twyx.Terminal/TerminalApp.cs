@@ -46,7 +46,8 @@ public static class TerminalApp
         if (app.Driver is { SupportsTrueColor: true } driver)
             driver.Force16Colors = false;
 
-        using var window = new MainWindow(session, TerminalTheme.Default, effectiveSettings, availableCommands);
+        var theme = TerminalTheme.FromPalette(effectiveSettings.Colors);
+        using var window = new MainWindow(session, theme, effectiveSettings, availableCommands);
         using var coordinator = operations is not null
             ? new OperationCoordinator(app, session, window, effectiveSettings, operations, recycleBin, action => wakeup.Post(app, action))
             : null;
