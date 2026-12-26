@@ -34,7 +34,7 @@ public static class TerminalApp
     {
         var effectiveSettings = settings ?? TerminalSettings.Default;
         var availableCommands = ResolveAvailableCommands(operations, recycleBin);
-        if (session.CanGoToPath)
+        if (session.SupportsGoToPath)
             availableCommands.Add(FileCommand.GoToPath);
 
         using var wakeup = new UiWakeup();

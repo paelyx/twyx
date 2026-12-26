@@ -37,9 +37,9 @@ A horizontal drive bar sits above each pane, highlighting each pane's current op
 
 ### Go to path
 
-Press `Ctrl+L` to select the active pane's path. Type or paste a drive path, a UNC path, or a relative path such as `..\Docs`. Relative paths start at the pane's open directory, even when the cursor is inside an expanded branch.
+Press `Ctrl+L` to select the active pane's path. Type or paste a drive path, a UNC path, or a relative path such as `..\Docs`. You can paste a path enclosed in double quotes, including one copied with Windows Explorer's **Copy as path**. Relative paths start at the pane's open directory, even when the cursor is inside an expanded branch.
 
-Use `↑` and `↓` to highlight a matching folder. `Tab` completes its name and adds a trailing `\` so you can keep typing. For example, if `Projects` is the only match, `C:\Pro` becomes `C:\Projects\`. `Enter` uses the text in the field. For a file, Twyx opens its parent and scrolls the file into view without launching it. If the path is invalid or inaccessible, correct it in place. `Esc` closes the field without changing either pane or cancelling a background operation.
+Use `↑` and `↓` to highlight a matching folder. For longer lists, the counter shows your position and `PageUp` / `PageDown` move by one page. `Tab` completes its name and adds a trailing `\` so you can keep typing. For example, if `Projects` is the only match, `C:\Pro` becomes `C:\Projects\`. `Enter` uses the text in the field. For a file, Twyx opens its parent and scrolls the file into view without launching it. If the path is invalid or inaccessible, correct it in place. `Esc` closes the field without changing either pane or cancelling a background operation.
 
 Change `keybindings.goToPath` in `settings.json` to reassign the shortcut, or set it to `null` to disable it. If an older configuration already uses `Ctrl+L` for another command, Twyx keeps that binding and warns that Go to path is unbound.
 

@@ -31,7 +31,7 @@ public sealed class NavigationSession : IDisposable
             _navigation.ApplyDriveListing(DriveListing.Empty);
     }
 
-    public bool CanGoToPath => _probe is not null;
+    public bool SupportsGoToPath => _probe is not null;
     public DirectoryPane Left => _navigation.Left;
     public DirectoryPane Right => _navigation.Right;
     public DirectoryPane Active => _navigation.Active;
@@ -61,11 +61,10 @@ public sealed class NavigationSession : IDisposable
         return initialRead;
     }
 
-    public PathNavigation BeginGoToPath()
+    public PathNavigation? TryBeginGoToPath()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_post is null || _probe is null)
-            throw new InvalidOperationException("Path navigation requires a running session and a path probe.");
+        if (_disposed || _post is null || _probe is null)
+            return null;
 
         var pane = Active;
         var version = pane.UserNavigationVersion;

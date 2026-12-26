@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Navigation.Refresh;
@@ -12,7 +13,27 @@ public class PathNavigationTests
 {
     private const string Start = @"C:\Projects\App";
 
+    [Fact]
+    public async Task TryBeginGoToPath_RequiresRunningSessionAndProbe()
+    {
+        using var session = new NavigationSession(Start, (_, _) => new DirectoryListing([]),
+            probe: (_, _) => new(PathTarget.Directory));
+        session.TryBeginGoToPath().Should().BeNull();
+        await session.StartAsync(action => action(), () => { });
+        using var navigation = session.TryBeginGoToPath();
+        navigation.Should().NotBeNull();
+        session.Dispose();
+        session.TryBeginGoToPath().Should().BeNull();
+
+        using var noProbe = new NavigationSession(Start, (_, _) => new DirectoryListing([]));
+        await noProbe.StartAsync(action => action(), () => { });
+        noProbe.TryBeginGoToPath().Should().BeNull();
+    }
+
     [Theory]
+    [InlineData("d:\\", @"D:\", false)]
+    [InlineData("\"d:\\My Files\\data \"", @"D:\My Files\data ", true)]
+    [InlineData("\"..\\Docs\"", @"C:\Projects\Docs", true)]
     [InlineData(@"..\Docs", @"C:\Projects\Docs", true)]
     [InlineData(@"./build./nested/../test ", @"C:\Projects\App\build.\test ", true)]
     [InlineData(@"D:/", @"D:\", false)]
@@ -24,7 +45,7 @@ public class PathNavigationTests
         var pending = new Queue<Action>();
         using var session = await PrepareTree(pending, new DirectoryListing([]));
         var other = Snapshot(session.Left);
-        using var navigation = session.BeginGoToPath();
+        using var navigation = session.TryBeginGoToPath()!;
         await navigation.SubmitAsync(input, error => error.Should().BeNull());
         pending.Dequeue()();
 
@@ -37,6 +58,9 @@ public class PathNavigationTests
 
     [Theory]
     [InlineData("", PathNavigationError.InvalidPath)]
+    [InlineData("\"D:\\file.txt\\\"", PathNavigationError.InvalidPath)]
+    [InlineData("\"D:\\file.txt", PathNavigationError.InvalidPath)]
+    [InlineData("D:\\file.txt\"", PathNavigationError.InvalidPath)]
     [InlineData("  ", PathNavigationError.InvalidPath)]
     [InlineData(@"C:folder", PathNavigationError.InvalidPath)]
     [InlineData(@"\folder", PathNavigationError.InvalidPath)]
@@ -55,7 +79,7 @@ public class PathNavigationTests
         var pending = new Queue<Action>();
         using var session = await PrepareTree(pending, DirectoryListing.Failure(DirectoryReadError.ReadFailed));
         var before = Snapshot(session.Right);
-        using var navigation = session.BeginGoToPath();
+        using var navigation = session.TryBeginGoToPath()!;
         await navigation.SubmitAsync(input, error => error.Should().Be(expected));
         pending.Dequeue()();
 
@@ -77,7 +101,7 @@ public class PathNavigationTests
         };
         using var session = await PrepareTree(pending, fresh);
         var before = Snapshot(session.Right);
-        using var navigation = session.BeginGoToPath();
+        using var navigation = session.TryBeginGoToPath()!;
         await navigation.SubmitAsync(@"D:\file.txt", error => error.Should().Be(PathNavigationError.NotFound));
         pending.Dequeue()();
 
@@ -94,13 +118,13 @@ public class PathNavigationTests
             reads++;
             return new DirectoryListing([new("file.txt", false, SizeBytes: reads), new("folder", true),
                 new("z", false, SizeBytes: 80), new("x", false, SizeBytes: 70), new("a", false, SizeBytes: 50)]);
-        }, probe: (_, _) => PathTarget.File);
+        }, probe: (_, _) => new(PathTarget.File));
         session.Resize(20);
         await session.StartAsync(pending.Enqueue, () => { });
         pending.Dequeue()();
         await session.ExecuteAsync(SortBySize);
         pending.Dequeue()();
-        using var navigation = session.BeginGoToPath();
+        using var navigation = session.TryBeginGoToPath()!;
         foreach (var text in new[] { "F", "fo", "fol" })
         {
             await navigation.SuggestAsync(text, TimeSpan.Zero, (_, names) => names.Should().Equal("folder"));
@@ -120,14 +144,82 @@ public class PathNavigationTests
     }
 
     [Fact]
+    public async Task DeniedParentRead_PreservesExpandedTreeAndReturnsAccessDenied()
+    {
+        var pending = new Queue<Action>();
+        using var session = await PrepareTree(pending, DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+        using var navigation = session.TryBeginGoToPath()!;
+        var before = Snapshot(session.Right);
+
+        await navigation.SubmitAsync(@"D:\file.txt", error => error.Should().Be(PathNavigationError.AccessDenied));
+        pending.Dequeue()();
+
+        Snapshot(session.Right).Should().Be(before);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BlockedSuggestion_OnlyLatestEditRunsAndEnterDoesNotWait(bool submit)
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var reads = new ConcurrentQueue<string>();
+        var pending = new Queue<Action>();
+        using var session = new NavigationSession(Start, (path, _) =>
+        {
+            if (path == Start)
+                return new DirectoryListing([]);
+
+            reads.Enqueue(path);
+            if (path == @"\\slow\share")
+            {
+                started.SetResult();
+                release.Wait(TimeSpan.FromSeconds(10));
+            }
+
+            return new DirectoryListing([new("Docs", true)]);
+        }, probe: (_, _) => new(PathTarget.Directory));
+        await session.StartAsync(pending.Enqueue, () => { });
+        pending.Dequeue()();
+        using var navigation = session.TryBeginGoToPath()!;
+        var first = navigation.SuggestAsync(@"\\slow\share\a", TimeSpan.Zero, (_, _) => throw new InvalidOperationException());
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var stale = navigation.SuggestAsync(@"D:\stale\", TimeSpan.Zero, (_, _) => throw new InvalidOperationException());
+            var latest = navigation.SuggestAsync(@"D:\latest\D", TimeSpan.Zero, (_, names) => names.Should().Equal("Docs"));
+            await stale.WaitAsync(TimeSpan.FromSeconds(5));
+            if (submit)
+            {
+                await navigation.SubmitAsync(@"D:\target", error => error.Should().BeNull()).WaitAsync(TimeSpan.FromSeconds(5));
+                pending.Dequeue()();
+                session.Active.Path.Should().Be(@"D:\target");
+            }
+
+            release.Set();
+            await Task.WhenAll(first, latest);
+            if (!submit)
+                pending.Dequeue()();
+            reads.Should().Equal(@"\\slow\share", submit ? @"D:\target" : @"D:\latest");
+            pending.Should().BeEmpty();
+        }
+        finally
+        {
+            release.Set();
+            await first;
+        }
+    }
+
+    [Fact]
     public async Task UnexpectedReaderFailure_DoesNotLeaveRequestPending()
     {
         var pending = new Queue<Action>();
         using var session = new NavigationSession(Start, (path, _) =>
-            path == Start ? new DirectoryListing([]) : throw new IOException(), probe: (_, _) => PathTarget.Directory);
+            path == Start ? new DirectoryListing([]) : throw new IOException(), probe: (_, _) => new(PathTarget.Directory));
         await session.StartAsync(pending.Enqueue, () => { });
         pending.Dequeue()();
-        using var navigation = session.BeginGoToPath();
+        using var navigation = session.TryBeginGoToPath()!;
 
         await navigation.SubmitAsync("next", error => error.Should().Be(PathNavigationError.ReadFailed));
         pending.Dequeue()();
@@ -150,11 +242,11 @@ public class PathNavigationTests
                 token.ThrowIfCancellationRequested();
             }
             return new DirectoryListing([]);
-        }, probe: (_, _) => PathTarget.Directory);
+        }, probe: (_, _) => new(PathTarget.Directory));
         await session.StartAsync(pending.Enqueue, () => { });
         pending.Dequeue()();
         var before = Snapshot(session.Left);
-        using var navigation = session.BeginGoToPath();
+        using var navigation = session.TryBeginGoToPath()!;
         var task = navigation.SubmitAsync("next", _ => throw new InvalidOperationException());
         var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         navigation.Dispose();
@@ -170,10 +262,10 @@ public class PathNavigationTests
     {
         var pending = new Queue<Action>();
         using var session = new NavigationSession(Start, (_, _) => new DirectoryListing([new("first", false)]),
-            probe: (_, _) => PathTarget.Directory);
+            probe: (_, _) => new(PathTarget.Directory));
         await session.StartAsync(pending.Enqueue, () => { });
         var initial = pending.Dequeue();
-        using var navigation = session.BeginGoToPath();
+        using var navigation = session.TryBeginGoToPath()!;
         await navigation.SubmitAsync("next", error => error.Should().BeNull());
         pending.Dequeue()();
         initial();
@@ -190,7 +282,7 @@ public class PathNavigationTests
     {
         var pending = new Queue<Action>();
         using var session = await PrepareTree(pending, new DirectoryListing([]));
-        using var navigation = session.BeginGoToPath();
+        using var navigation = session.TryBeginGoToPath()!;
         await navigation.SubmitAsync("next", error => error.Should().Be(PathNavigationError.PaneChanged));
         var complete = pending.Dequeue();
         if (rename)
@@ -211,11 +303,11 @@ public class PathNavigationTests
             _ => destination
         }, probe: (path, _) => path switch
         {
-            @"D:\denied" => PathTarget.AccessDenied,
-            @"D:\missing" => PathTarget.NotFound,
-            @"D:\unreadable" => PathTarget.ReadFailed,
-            @"D:\file.txt" => PathTarget.File,
-            _ => PathTarget.Directory
+            @"D:\denied" => new(PathTarget.AccessDenied),
+            @"D:\missing" => new(PathTarget.NotFound),
+            @"D:\unreadable" => new(PathTarget.ReadFailed),
+            @"D:\file.txt" => new(PathTarget.File),
+            _ => new(PathTarget.Directory)
         });
         session.Resize(3);
         await session.StartAsync(pending.Enqueue, () => { });

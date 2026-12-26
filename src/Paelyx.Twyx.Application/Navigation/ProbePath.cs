@@ -1,3 +1,3 @@
 namespace Paelyx.Twyx.Application.Navigation;
 
-public delegate PathTarget ProbePath(string path, CancellationToken token);
+public delegate PathProbeResult ProbePath(string path, CancellationToken token);

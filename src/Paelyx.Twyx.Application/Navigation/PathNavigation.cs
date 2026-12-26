@@ -13,8 +13,9 @@ public sealed class PathNavigation : IDisposable
     private readonly Func<bool> _isCurrent;
     private readonly Action _onChanged;
     private readonly Lock _lifetime = new();
+    private readonly SemaphoreSlim _suggestionSlot = new(1, 1);
     private CancellationTokenSource? _pending;
-    private volatile DirectoryNames? _cache;
+    private DirectoryNames? _cache;
     private bool _disposed;
 
     internal PathNavigation(DirectoryPane pane, ReadDirectory read, ProbePath probe, Action<Action> post,
@@ -32,11 +33,12 @@ public sealed class PathNavigation : IDisposable
     public string BasePath { get; }
 
     public Task SuggestAsync(string input, TimeSpan delay, Action<string, string[]> show) =>
-        RunAsync(delay, token => Suggest(input, token), result => show(result.Prefix, result.Names),
-            onFailure: () => show("", []));
+        RunAsync(delay, token => Suggest(Unquote(input), token), result => show(result.Prefix, result.Names),
+            onFailure: () => show("", []), slot: _suggestionSlot);
 
     public Task SubmitAsync(string input, Action<PathNavigationError?> completed)
     {
+        input = Unquote(input);
         var sort = _pane.Sort;
         return RunAsync(TimeSpan.Zero, token => Prepare(input, sort, token), result =>
         {
@@ -56,13 +58,20 @@ public sealed class PathNavigation : IDisposable
         }, onFailure: () => completed(PathNavigationError.ReadFailed));
     }
 
+    private static string Unquote(string input) =>
+        input is ['"', .., '"'] ? input[1..^1] : input;
+
     private string? Resolve(string input)
     {
         var path = input.Replace('/', '\\');
         if (string.IsNullOrWhiteSpace(path) || Path.IsPathRooted(path) && !Path.IsPathFullyQualified(path))
             return null;
 
-        return PathComparison.ResolveSegments(Path.Combine(BasePath, path));
+        var resolved = PathComparison.ResolveSegments(Path.Combine(BasePath, path));
+        if (resolved is [var drive, ':', ..] && char.IsAsciiLetterLower(drive))
+            return char.ToUpperInvariant(drive) + resolved[1..];
+
+        return resolved;
     }
 
     private (string Prefix, string[] Names) Suggest(string input, CancellationToken token)
@@ -111,8 +120,9 @@ public sealed class PathNavigation : IDisposable
         if (path is null)
             return new(PathNavigationError.InvalidPath);
 
-        var target = _probe(path, token);
+        var (target, storedPath) = _probe(path, token);
         token.ThrowIfCancellationRequested();
+        path = storedPath ?? path;
         string? file = null;
         switch (target)
         {
@@ -146,7 +156,8 @@ public sealed class PathNavigation : IDisposable
         return new(null, path, listing, index);
     }
 
-    private async Task RunAsync<T>(TimeSpan delay, Func<CancellationToken, T> work, Action<T> apply, Action onFailure)
+    private async Task RunAsync<T>(TimeSpan delay, Func<CancellationToken, T> work, Action<T> apply,
+        Action onFailure, SemaphoreSlim? slot = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         CancelPending();
@@ -158,8 +169,19 @@ public sealed class PathNavigation : IDisposable
             if (delay > TimeSpan.Zero)
                 await Task.Delay(delay, token).ConfigureAwait(false);
 
-            var result = await Task.Run(() => work(token), token).ConfigureAwait(false);
-            publish = () => apply(result);
+            // A synchronous network read may outlive cancellation. Only the latest edit
+            // waits for the slot, while Enter can still start a fresh read immediately.
+            if (slot is not null)
+                await slot.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                var result = await Task.Run(() => work(token), token).ConfigureAwait(false);
+                publish = () => apply(result);
+            }
+            finally
+            {
+                slot?.Release();
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {

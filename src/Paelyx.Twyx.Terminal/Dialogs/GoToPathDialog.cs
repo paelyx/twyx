@@ -16,6 +16,8 @@ internal sealed class GoToPathDialog : TwyxDialog
     private readonly Scheme _selectedScheme = new() { Normal = TerminalTheme.Default.Cursor };
     private readonly Scheme _normalScheme = new() { Normal = TerminalTheme.Default.Text };
     private readonly Label _message;
+    private readonly Label _help;
+    private bool _closed;
     private string[] _matches = [];
     private string _prefix = "";
     private int _selected;
@@ -39,9 +41,9 @@ internal sealed class GoToPathDialog : TwyxDialog
         for (var i = 0; i < rows; i++)
             _rows[i] = AddLine(3 + i);
 
-        var help = AddLine(rows + 3);
-        help.Text = TerminalText.Clip("↑ ↓ Select    Tab Complete    Enter Go    Esc Cancel", InnerWidth);
-        help.SetScheme(new Scheme { Normal = TerminalTheme.Default.Title });
+        _help = AddLine(rows + 3);
+        _help.SetScheme(new Scheme { Normal = TerminalTheme.Default.Title });
+        UpdateHelp();
 
         InputField.KeyDown += HandleKey;
         InputField.TextChanged += (_, _) => Search();
@@ -49,7 +51,7 @@ internal sealed class GoToPathDialog : TwyxDialog
         {
             if (!args.Value)
             {
-                _navigation.Dispose();
+                StopNavigation();
                 return;
             }
 
@@ -73,13 +75,27 @@ internal sealed class GoToPathDialog : TwyxDialog
 
     private void HandleKey(object? sender, Key key)
     {
+        if (_closed)
+        {
+            key.Handled = true;
+            return;
+        }
+
         switch (key.KeyCode)
         {
             case KeyCode.CursorUp:
             case KeyCode.CursorDown:
+            case KeyCode.PageUp:
+            case KeyCode.PageDown:
                 if (_matches.Length > 0)
                 {
-                    var delta = key.KeyCode == KeyCode.CursorUp ? -1 : 1;
+                    var delta = key.KeyCode switch
+                    {
+                        KeyCode.CursorUp => -1,
+                        KeyCode.PageUp => -_rows.Length,
+                        KeyCode.PageDown => _rows.Length,
+                        _ => 1
+                    };
                     _selected = Math.Clamp(_selected + delta, 0, _matches.Length - 1);
                     RenderMatches();
                 }
@@ -104,14 +120,28 @@ internal sealed class GoToPathDialog : TwyxDialog
         key.Handled = true;
     }
 
-    protected override void OnCancelRequested()
+    protected override void OnCancelRequested() => CloseDialog();
+
+    private void CloseDialog()
     {
+        StopNavigation();
+        App?.RequestStop();
+    }
+
+    private void StopNavigation()
+    {
+        if (_closed)
+            return;
+
+        _closed = true;
         _navigation.Dispose();
-        base.OnCancelRequested();
     }
 
     private void Search()
     {
+        if (_closed)
+            return;
+
         _message.Text = "";
         _submitting = false;
         _completeOnArrival = false;
@@ -155,7 +185,14 @@ internal sealed class GoToPathDialog : TwyxDialog
             _rows[i].Text = index < _matches.Length ? TerminalText.Clip(_matches[index], InnerWidth) : "";
         }
 
+        UpdateHelp();
         SetNeedsDraw();
+    }
+
+    private void UpdateHelp()
+    {
+        var prefix = _matches.Length > _rows.Length ? $"{_selected + 1}/{_matches.Length}    PgUp/PgDn    " : "";
+        _help.Text = TerminalText.Clip(prefix + "↑ ↓ Select    Tab Complete    Enter Go    Esc Cancel", InnerWidth);
     }
 
     private void Submit()
@@ -166,13 +203,13 @@ internal sealed class GoToPathDialog : TwyxDialog
         _message.Text = "Checking…";
         _ = _navigation.SubmitAsync(InputField.Text, error =>
         {
-            _submitting = false;
             if (error is null)
             {
-                App?.RequestStop();
+                CloseDialog();
                 return;
             }
 
+            _submitting = false;
             _message.Text = error switch
             {
                 PathNavigationError.InvalidPath => "Invalid path.",
@@ -189,7 +226,10 @@ internal sealed class GoToPathDialog : TwyxDialog
     {
         var width = ComputeWidth(app, preferredMax: 84, minWidth: 28);
         var rows = Math.Clamp((app.Driver?.Screen.Height ?? 24) - 9, 1, 7);
-        using var navigation = session.BeginGoToPath();
+        using var navigation = session.TryBeginGoToPath();
+        if (navigation is null)
+            return;
+
         using var dialog = new GoToPathDialog(navigation, width, rows);
         app.Run(dialog);
     }

@@ -15,8 +15,10 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Dialogs;
 [Collection(nameof(HeadlessTerminal))]
 public class GoToPathDialogTests
 {
-    [Fact]
-    public async Task PasteFileAndImmediatelyPressEnter_SelectsFileOutsideInitialViewport()
+    [Theory]
+    [InlineData(@"C:\Projects\README.md")]
+    [InlineData("\"C:\\Projects\\README.md\"")]
+    public async Task PasteFileAndImmediatelyPressEnter_SelectsFileOutsideInitialViewport(string pastedPath)
     {
         const int rows = 4;
         using var posted = new BlockingCollection<Action>();
@@ -24,19 +26,19 @@ public class GoToPathDialogTests
             path == @"C:\Projects"
                 ? new DirectoryListing([new("README.md", false), .. Enumerable.Range(1, 20).Select(i => new DirectoryEntry($"doc{i}.txt", false))])
                 : new DirectoryListing([new("other", true)]),
-            probe: (path, _) => path == @"C:\Projects\README.md" ? PathTarget.File : PathTarget.NotFound);
+            probe: (path, _) => path == @"C:\Projects\README.md" ? new(PathTarget.File) : new(PathTarget.NotFound));
         session.Resize(rows);
         await session.StartAsync(posted.Add, () => { });
         Next(posted)();
         var other = Snapshot(session.Right);
         using var app = CreateApp();
-        using var navigation = session.BeginGoToPath();
+        using var navigation = session.TryBeginGoToPath()!;
         using var dialog = new GoToPathDialog(navigation);
         app.Invoke(() =>
         {
             dialog.InputField.SelectedText.Should().Be(@"D:\Work👩‍💻");
             var clipboard = new FakeClipboard(false, false);
-            clipboard.SetClipboardData(@"C:\Projects\README.md");
+            clipboard.SetClipboardData(pastedPath);
             app.RaisePasteEvent(clipboard.GetClipboardData()).Should().BeTrue();
             Press(app, KeyCode.Enter);
             Next(posted)();
@@ -65,11 +67,11 @@ public class GoToPathDialogTests
             @"c:\" => new DirectoryListing([new("Program.txt", false), new("Projects", true)]),
             @"c:\projects" => new DirectoryListing([new("Source", true)]),
             _ => new DirectoryListing([])
-        }, probe: (_, _) => PathTarget.Directory);
+        }, probe: (_, _) => new(PathTarget.Directory));
         await session.StartAsync(posted.Add, () => { });
         Next(posted)();
         using var app = CreateApp();
-        using var navigation = session.BeginGoToPath();
+        using var navigation = session.TryBeginGoToPath()!;
         using var dialog = new GoToPathDialog(navigation);
         app.Invoke(() =>
         {
@@ -101,11 +103,11 @@ public class GoToPathDialogTests
         using var posted = new BlockingCollection<Action>();
         using var session = new NavigationSession(@"D:\Start", (_, _) =>
             new DirectoryListing([new("Down", true), new("Do.txt", false), new("Docs", true), new("Downloads", true)]),
-            probe: (_, _) => PathTarget.Directory);
+            probe: (_, _) => new(PathTarget.Directory));
         await session.StartAsync(posted.Add, () => { });
         Next(posted)();
         using var app = CreateApp();
-        using var navigation = session.BeginGoToPath();
+        using var navigation = session.TryBeginGoToPath()!;
         using var dialog = new GoToPathDialog(navigation, rows: 2);
         app.Invoke(() =>
         {
@@ -130,6 +132,74 @@ public class GoToPathDialogTests
     }
 
     [Fact]
+    public async Task PageKeys_MoveByVisibleRowsAndUpdateCounterForQuotedPrefix()
+    {
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"D:\Start", (_, _) =>
+            new DirectoryListing([.. Enumerable.Range(1, 6).Select(i => new DirectoryEntry($"Dir {i}", true))]),
+            probe: (_, _) => new(PathTarget.Directory));
+        await session.StartAsync(posted.Add, () => { });
+        Next(posted)();
+        using var app = CreateApp();
+        using var navigation = session.TryBeginGoToPath()!;
+        using var dialog = new GoToPathDialog(navigation, rows: 2);
+        app.Invoke(() =>
+        {
+            app.RaisePasteEvent("\"C:\\Dir \"");
+            Next(posted)();
+            var labels = dialog.SubViews.OfType<Label>().Select(label => label.Text);
+            labels.Should().ContainSingle(text => text.StartsWith("1/6"));
+            Press(app, KeyCode.PageDown);
+            labels.Should().ContainSingle(text => text.StartsWith("3/6"));
+            Press(app, KeyCode.PageDown);
+            Press(app, KeyCode.PageDown);
+            labels.Should().ContainSingle(text => text.StartsWith("6/6"));
+            Press(app, KeyCode.PageUp);
+            labels.Should().ContainSingle(text => text.StartsWith("4/6"));
+            Press(app, KeyCode.Tab);
+            dialog.InputField.Text.Should().Be(@"C:\Dir 4\");
+            dialog.InputField.HasFocus.Should().BeTrue();
+            labels.Should().NotContain(text => text.Contains("/6"));
+            Press(app, KeyCode.Esc);
+        });
+
+        app.Run(dialog);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Closing_IgnoresRemainingKeysAndTextChanges(bool submit)
+    {
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"D:\Start", (_, _) => new DirectoryListing([]),
+            probe: (_, _) => new(PathTarget.Directory));
+        await session.StartAsync(posted.Add, () => { });
+        Next(posted)();
+        using var app = CreateApp();
+        using var navigation = session.TryBeginGoToPath()!;
+        using var dialog = new GoToPathDialog(navigation);
+        app.Invoke(() =>
+        {
+            app.RaisePasteEvent("Docs");
+            Press(app, submit ? KeyCode.Enter : KeyCode.Esc);
+            if (submit)
+                Next(posted)();
+
+            var message = dialog.Message;
+            dialog.InputField.NewKeyDownEvent(new Key((KeyCode)'x'));
+            dialog.InputField.Text.Should().Be("Docs");
+            dialog.InputField.Text = "late edit";
+            dialog.InputField.NewKeyDownEvent(new Key(KeyCode.Enter));
+            dialog.Message.Should().Be(message);
+        });
+
+        app.Run(dialog);
+        session.Active.Path.Should().Be(submit ? @"D:\Start\Docs" : @"D:\Start");
+        posted.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task EnterUsesTypedTextAndAllowsCorrectionAfterAnError()
     {
         using var posted = new BlockingCollection<Action>();
@@ -138,12 +208,12 @@ public class GoToPathDialogTests
             probe: (path, _) =>
             {
                 probes.Add(path);
-                return path == @"D:\Start\Docs" ? PathTarget.Directory : PathTarget.AccessDenied;
+                return path == @"D:\Start\Docs" ? new(PathTarget.Directory) : new(PathTarget.AccessDenied);
             });
         await session.StartAsync(posted.Add, () => { });
         Next(posted)();
         using var app = CreateApp();
-        using var navigation = session.BeginGoToPath();
+        using var navigation = session.TryBeginGoToPath()!;
         using var dialog = new GoToPathDialog(navigation);
         app.Invoke(() =>
         {
@@ -172,11 +242,11 @@ public class GoToPathDialogTests
     {
         using var posted = new BlockingCollection<Action>();
         using var session = new NavigationSession(@"D:\Start", (_, _) => new DirectoryListing([new("Docs", true)]),
-            probe: (_, _) => PathTarget.Directory);
+            probe: (_, _) => new(PathTarget.Directory));
         await session.StartAsync(posted.Add, () => { });
         Next(posted)();
         using var app = CreateApp();
-        using var navigation = session.BeginGoToPath();
+        using var navigation = session.TryBeginGoToPath()!;
         using var dialog = new GoToPathDialog(navigation);
         Action? late = null;
         app.Invoke(() =>
