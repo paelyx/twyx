@@ -463,7 +463,7 @@ public class SilentRefreshTests
         var posted = new Queue<Action>();
         using var session = new NavigationSession(@"D:\A", (path, _) => path == @"D:\A" ? root
             : new DirectoryListing([new("a", false), new("b", false), new("c", false)]));
-        session.Resize(2);
+        session.Resize(3); // 1 row for [..] + 2 visible entry rows
         await session.StartAsync(posted.Enqueue, () => { });
         Drain(posted);
         await session.ExecuteAsync(Down);

@@ -749,6 +749,8 @@ public class PaneSortingTests
         {
             var pane = Session.Active;
             await Session.ExecuteAsync(Home);
+            if (pane.HasParent)
+                await Session.ExecuteAsync(Down);
             var target = Enumerable.Range(0, pane.EntryCount).First(i => pane.EntryAt(i).Entry.Name == name);
             for (var i = 0; i < target; i++)
                 await Session.ExecuteAsync(Down);
@@ -758,6 +760,8 @@ public class PaneSortingTests
         {
             var pane = Session.Active;
             await Session.ExecuteAsync(Home);
+            if (pane.HasParent)
+                await Session.ExecuteAsync(Down);
             var target = Enumerable.Range(0, pane.EntryCount).First(i => pane.EntryAt(i).FullPath == fullPath);
             for (var i = 0; i < target; i++)
                 await Session.ExecuteAsync(Down);

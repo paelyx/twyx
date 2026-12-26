@@ -11,6 +11,7 @@ public sealed class DirectoryPane
     private readonly List<Action> _deferredCompletions = [];
     private readonly List<RefreshScope> _deferredRefreshes = [];
     private readonly PaneViewport _viewport = new();
+    private readonly DirectoryReadRequest _initialRead;
     private Action<DirectoryReadRequest>? _enqueueFollowUp;
     private Action<TreeSortRequest>? _enqueueTreeSort;
     private Action<ListingSortRequest>? _enqueueListingSort;
@@ -24,6 +25,7 @@ public sealed class DirectoryPane
 
     internal DirectoryPane(DirectoryReadRequest initialRead)
     {
+        _initialRead = initialRead;
         _pendingRead = initialRead;
         Path = initialRead.Path;
     }
@@ -42,6 +44,8 @@ public sealed class DirectoryPane
     private DirectoryTree? VisibleTree => _pendingRead is null ? _tree : null;
 
     public DirectoryReadError? ReadError => VisibleListing?.Error;
+    public bool HasParent => _pendingRead is null && _tree is not null && !string.IsNullOrEmpty(PathComparison.GetParentPath(Path));
+    public bool IsParentSelected => _pendingRead is null && _viewport.ParentSelected;
     public int? Cursor => _pendingRead is null ? _viewport.Cursor : null;
     public int Top => _pendingRead is null ? _viewport.Top : 0;
     public int EntryCount => VisibleTree?.Count ?? 0;
@@ -154,7 +158,10 @@ public sealed class DirectoryPane
             foreach (var complete in _deferredCompletions.ToArray())
                 complete();
             _deferredCompletions.Clear();
-            _viewport.EnsureCursorInView(_viewport.Rows);
+            if (_viewport.ParentSelected && HasParent)
+                _viewport.EnsureParentSelected();
+            else
+                _viewport.EnsureCursorInView(EffectiveEntryRows(_viewport.ContentRows, HasParent));
             ContentVersion++;
             EnsureTreeSortScheduled();
             return true;
@@ -163,11 +170,36 @@ public sealed class DirectoryPane
         ReplaceTree(request.Path, listing, listing.Error is null ? sortedWith : Sort);
 
         if (child is not null)
-            SelectChild(child, _viewport.Rows);
+            SelectChild(child, _viewport.ContentRows);
 
         ContentVersion++;
         FlushDeferredRefreshes(restoredTree: false);
         return true;
+    }
+
+    internal DirectoryReadRequest OpenPath(string path)
+    {
+        CancelPendingSort();
+        CancelPendingReadSort();
+        CancelPendingFallbackRead();
+        OpenError = null;
+        _pendingChild = null;
+        if (_pendingRead is not null && _pendingRead != _initialRead)
+            _pendingRead.Cancel();
+
+        var request = new DirectoryReadRequest(path, Sort, Complete);
+        _pendingRead = request;
+        ContentVersion++;
+        UserNavigationVersion++;
+        return request;
+    }
+
+    internal static int EffectiveEntryRows(int contentRows, bool hasParent)
+    {
+        if (!hasParent)
+            return Math.Max(0, contentRows);
+
+        return contentRows == 1 ? 1 : Math.Max(0, contentRows - 1);
     }
 
     internal bool ApplyPathRewrite(PathRename rename)
@@ -176,6 +208,7 @@ public sealed class DirectoryPane
             return false;
 
         var selection = SelectedEntry;
+        var wasParentSelected = IsParentSelected;
         var oldCursor = Cursor;
         var oldTop = Top;
         var changed = false;
@@ -190,7 +223,7 @@ public sealed class DirectoryPane
 
         if (changed)
         {
-            ApplyResolvedSelection(_tree, new OperationRefreshPlan([], RenamedPath: rename), selection, oldCursor, oldTop);
+            ApplyResolvedSelection(_tree, new OperationRefreshPlan([], RenamedPath: rename), selection, wasParentSelected, oldCursor, oldTop);
             ContentVersion++;
             EnsureTreeSortScheduled();
         }
@@ -213,7 +246,8 @@ public sealed class DirectoryPane
                 PathComparison.TryRewritePrefix(_pendingRead.Path, rename.OldPath, rename.NewPath, out var redirected))
             {
                 CancelPendingReadSort();
-                _pendingRead.Cancel();
+                if (_pendingRead != _initialRead)
+                    _pendingRead.Cancel();
                 _pendingRead = new DirectoryReadRequest(redirected, Sort, Complete);
                 ContentVersion++;
                 return [_pendingRead];
@@ -257,7 +291,7 @@ public sealed class DirectoryPane
     internal DirectoryReadRequest? Navigate(NavigationCommand command, int rows)
     {
         if (rows > 0)
-            _viewport.Rows = rows;
+            _viewport.ContentRows = rows;
 
         switch (command)
         {
@@ -281,6 +315,7 @@ public sealed class DirectoryPane
         OpenError = null;
         // Keep RefreshError visible across local cursor/scroll moves until an explicit refresh succeeds or directory changes.
 
+        var prevParentSelected = IsParentSelected;
         var prevCursor = Cursor;
         var prevTop = Top;
         var prevContent = ContentVersion;
@@ -308,11 +343,11 @@ public sealed class DirectoryPane
                 break;
             default:
                 if (_tree is not null)
-                    _viewport.Move(command, EntryCount, rows);
+                    _viewport.Move(command, EntryCount, HasParent, rows > 0 ? rows : _viewport.ContentRows);
                 break;
         }
 
-        if (request is not null || Cursor != prevCursor || Top != prevTop || ContentVersion != prevContent)
+        if (request is not null || IsParentSelected != prevParentSelected || Cursor != prevCursor || Top != prevTop || ContentVersion != prevContent)
             UserNavigationVersion++;
 
         return request;
@@ -320,9 +355,21 @@ public sealed class DirectoryPane
 
     internal void EnsureVisible(int rows)
     {
-        _viewport.Rows = rows;
-        if (VisibleTree is { } tree)
-            _viewport.EnsureVisible(tree.Count, rows);
+        _viewport.ContentRows = rows;
+        if (VisibleTree is not { } tree)
+            return;
+
+        var hasParent = HasParent;
+        if (_viewport.ParentSelected)
+        {
+            if (hasParent)
+                _viewport.EnsureParentSelected();
+            else
+                _viewport.Reset(!tree.Listing.Entries.IsEmpty, hasParent: false);
+            return;
+        }
+
+        _viewport.EnsureVisible(tree.Count, EffectiveEntryRows(rows, hasParent));
     }
 
     private void ReplaceTree(string path, DirectoryListing listing, PaneSort appliedSort, bool clearOpenError = false)
@@ -338,7 +385,8 @@ public sealed class DirectoryPane
         Path = path;
         _tree = new DirectoryTree(path, listing, RestartRead);
         _appliedSort = appliedSort;
-        _viewport.Reset(!listing.Entries.IsEmpty);
+        var hasParent = !string.IsNullOrEmpty(PathComparison.GetParentPath(path));
+        _viewport.Reset(!listing.Entries.IsEmpty, hasParent);
     }
 
     private List<DirectoryReadRequest> PrepareRefreshRequests(DirectoryTree tree, OperationRefreshPlan plan, RefreshScope? scope)
@@ -497,6 +545,7 @@ public sealed class DirectoryPane
         }
 
         var currentEntry = SelectedEntry;
+        var wasParentSelected = IsParentSelected;
         var oldCursor = Cursor;
         var oldTop = Top;
 
@@ -509,7 +558,7 @@ public sealed class DirectoryPane
         if (listing.Error is null && sortedWith != _appliedSort)
             _appliedSort = node == tree.Root && tree.Root.Children.Count == 0 ? sortedWith : null;
 
-        ApplyResolvedSelection(tree, plan, currentEntry, oldCursor, oldTop, node.Path);
+        ApplyResolvedSelection(tree, plan, currentEntry, wasParentSelected, oldCursor, oldTop, node.Path);
         ContentVersion++;
         EnsureTreeSortScheduled();
         return true;
@@ -519,14 +568,43 @@ public sealed class DirectoryPane
         DirectoryTree tree,
         OperationRefreshPlan plan,
         PaneEntry? previousEntry,
+        bool wasParentSelected,
         int? oldCursor,
         int oldTop,
         string? refreshedPath = null)
     {
+        var hasParent = !string.IsNullOrEmpty(PathComparison.GetParentPath(Path));
+        if (wasParentSelected && hasParent)
+        {
+            var isUnchangedOrigin =
+                plan.OriginAnchor is { } anchor &&
+                ReferenceEquals(anchor.Pane, this) &&
+                UserNavigationVersion == anchor.UserNavigationVersion;
+
+            if (isUnchangedOrigin &&
+                plan.SelectionKind == RefreshSelectionKind.SelectName &&
+                plan.TargetParentPath is not null &&
+                plan.TargetEntryName is not null &&
+                tree.FindRow(plan.TargetParentPath, plan.TargetEntryName) is int targetRow)
+            {
+                _viewport.MoveToAndEnsureVisible(targetRow, tree.Count, EffectiveEntryRows(_viewport.ContentRows, hasParent));
+                return;
+            }
+
+            _viewport.EnsureParentSelected();
+            return;
+        }
+
+        if (tree.Count == 0)
+        {
+            _viewport.Reset(hasEntries: false, hasParent);
+            return;
+        }
+
         var (cursor, top) = RefreshSelectionResolver.Resolve(this, tree, plan, previousEntry, oldCursor, oldTop, refreshedPath);
         _viewport.SetSelection(cursor, top);
         if (cursor is not null)
-            _viewport.EnsureVisible(tree.Count, _viewport.Rows);
+            _viewport.EnsureVisible(tree.Count, EffectiveEntryRows(_viewport.ContentRows, hasParent));
     }
 
     private bool EnsureSortedForRequest(
@@ -609,6 +687,18 @@ public sealed class DirectoryPane
         if (_tree is null)
             return false;
 
+        if (_viewport.ParentSelected)
+        {
+            var changedWhileParent = _tree.ApplySort(results);
+            _appliedSort = appliedSort;
+            if (!changedWhileParent)
+                return false;
+
+            _viewport.EnsureParentSelected();
+            ContentVersion++;
+            return true;
+        }
+
         (BranchNode Owner, string EntryName)? selected = Cursor is int cursor
             ? _tree.LocateEntry(cursor)
             : null;
@@ -621,7 +711,7 @@ public sealed class DirectoryPane
         if (selected is { } current &&
             _tree.FindRow(current.Owner, current.EntryName) is int newRow)
         {
-            _viewport.MoveToAndEnsureVisible(newRow, _tree.Count, _viewport.Rows);
+            _viewport.MoveToAndEnsureVisible(newRow, _tree.Count, EffectiveEntryRows(_viewport.ContentRows, HasParent));
         }
 
         ContentVersion++;
@@ -651,6 +741,9 @@ public sealed class DirectoryPane
 
     private DirectoryReadRequest? OpenSelected()
     {
+        if (IsParentSelected)
+            return OpenParent();
+
         if (SelectedEntry is not { Entry.IsDirectory: true } selected)
             return null;
 
@@ -661,13 +754,12 @@ public sealed class DirectoryPane
 
     private DirectoryReadRequest? OpenParent()
     {
-        var current = System.IO.Path.TrimEndingDirectorySeparator(Path);
-        var parent = System.IO.Path.GetDirectoryName(current);
+        var parent = PathComparison.GetParentPath(Path);
         if (string.IsNullOrEmpty(parent))
             return null;
 
         CancelPendingSort();
-        _pendingChild = PathComparison.GetEntryName(current);
+        _pendingChild = PathComparison.GetEntryName(PathComparison.Normalize(Path));
         _pendingRead = new DirectoryReadRequest(parent, Sort, Complete);
         return _pendingRead;
     }
@@ -684,7 +776,7 @@ public sealed class DirectoryPane
         if (outcome.MoveToFirstChild)
         {
             if (rows > 0)
-                _viewport.MoveTo(index + 1, rows);
+                _viewport.MoveTo(index + 1, EffectiveEntryRows(rows, HasParent));
             return null;
         }
 
@@ -705,27 +797,37 @@ public sealed class DirectoryPane
         if (!_tree.TryCollapse(index, out var targetRow))
             return;
 
-        _viewport.MoveToAndEnsureVisible(targetRow, EntryCount, rows);
+        _viewport.MoveToAndEnsureVisible(targetRow, EntryCount, EffectiveEntryRows(rows, HasParent));
         ContentVersion++;
         EnsureTreeSortScheduled();
     }
 
     private void JumpBranch(bool up, int rows)
     {
-        if (_tree is null || rows <= 0 || Cursor is not int index)
+        if (_tree is null || rows <= 0)
+            return;
+
+        if (IsParentSelected)
+        {
+            if (!up && EntryCount > 0)
+                _viewport.Move(NavigationCommand.Down, EntryCount, HasParent, rows);
+            return;
+        }
+
+        if (Cursor is not int index)
             return;
 
         var target = up ? _tree.FindBranchUp(index) : _tree.FindBranchDown(index);
         if (target is null)
         {
-            _viewport.Move(up ? NavigationCommand.Up : NavigationCommand.Down, EntryCount, rows);
+            _viewport.Move(up ? NavigationCommand.Up : NavigationCommand.Down, EntryCount, HasParent, rows);
             return;
         }
 
         if (target.Value == index)
             return;
 
-        _viewport.MoveTo(target.Value, rows);
+        _viewport.MoveTo(target.Value, EffectiveEntryRows(rows, HasParent));
     }
 
     private bool CompleteBranch(
@@ -770,7 +872,7 @@ public sealed class DirectoryPane
         if (listing.Error is null && sortedWith != _appliedSort)
             _appliedSort = null;
 
-        _viewport.AdjustForBranchInsertion(branchRow, insertedRows);
+        _viewport.AdjustForBranchInsertion(branchRow, insertedRows, EffectiveEntryRows(_viewport.ContentRows, HasParent));
 
         // If an operation modified this branch while its initial load was still in flight, refresh it now.
         if (node.NeedsRefreshAfterLoad && node.IsAttached && _enqueueFollowUp is not null)
@@ -787,8 +889,9 @@ public sealed class DirectoryPane
 
     private void SelectChild(string child, int rows)
     {
+        var effectiveRows = EffectiveEntryRows(rows > 0 ? rows : _viewport.ContentRows, HasParent);
         if (Listing?.FindEntryIndex(child) is int index && Listing.Entries[index].IsDirectory)
-            _viewport.MoveToAndEnsureVisible(index, EntryCount, rows);
+            _viewport.MoveToAndEnsureVisible(index, EntryCount, effectiveRows);
     }
 
     private void RestartRead(BranchNode node)

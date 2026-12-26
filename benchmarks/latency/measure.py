@@ -28,6 +28,11 @@ def uses_ctrl_quit(exe):
     return terminal_dll.exists() and b"IsQuitGesture" in terminal_dll.read_bytes()
 
 
+def supports_drive_bar(exe):
+    terminal_dll = Path(exe).with_name("Paelyx.Twyx.Terminal.dll")
+    return terminal_dll.exists() and b"DriveBarRenderer" in terminal_dll.read_bytes()
+
+
 def resolve_quit_key(mode, exe):
     if mode == "ctrl+q":
         return True
@@ -84,7 +89,7 @@ def series(baseline, quit_key="auto", baseline_quit_key="auto", mixed=False):
             app: hashlib.sha256(Path(exe).with_name("Paelyx.Twyx.Terminal.dll").read_bytes()).hexdigest()
             for app, exe in apps.items() if app != "yazi"}
         versions["expected_list_rows"] = {
-            app: 66 if supports_settings(exe) else 67
+            app: (64 if supports_drive_bar(exe) else 66) if supports_settings(exe) else 67
             for app, exe in apps.items() if app != "yazi"}
         versions["supports_settings"] = {
             app: supports_settings(exe)

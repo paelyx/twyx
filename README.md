@@ -13,7 +13,8 @@ Default shortcuts (bound to physical keys across keyboard layouts):
 | Shortcut | Action |
 | --- | --- |
 | `Tab` | Switch active pane |
-| `Enter` / `Backspace` | Open directory / go to parent directory |
+| `Alt+1` / `Alt+2` | Open drive selector above the left / right pane (`←`/`→` highlight, `Enter` or drive letter opens root, `Esc` cancels) |
+| `Enter` / `Backspace` | Open directory (or parent when `[..]` is selected) / go to parent directory |
 | `Right` / `Left` | Expand / collapse directory branch inline |
 | `Ctrl+Up` / `Ctrl+Down` | Jump between expanded branches |
 | `Ctrl+R` | Refresh active pane (and retry after refresh error) |
@@ -30,6 +31,8 @@ Default shortcuts (bound to physical keys across keyboard layouts):
 | `Alt+N` | Create a new empty file in the active directory or selected item's parent |
 | `Esc` | Close dialog, or request cancellation of the active background operation |
 | `Ctrl+Q` | Exit Twyx (prompts to stay or cancel if an operation is running) |
+
+A horizontal drive bar sits above each pane, highlighting each pane's current open drive (for example `[C:]`) with the cursor color. Press `Alt+1` or `Alt+2` to focus the left or right drive bar (the highlighted selection changes to `‹C:›` while the file cursor is temporarily hidden), use `←` / `→` and `Enter` to open a drive root, or press a drive letter directly to jump immediately—even when reselecting the current drive (for example `C:\Work` → `C:\`). Press `Esc` to cancel without changing directory or canceling an in-flight file operation. Inside subdirectories, a pinned `[..]` row appears at the top of the list for navigating to the parent directory (hidden at drive and UNC share roots).
 
 In dialogs, use `Tab` or `Shift+Tab` to move between controls. When a button has focus, use `Left` or `Right` to cycle through the buttons and `Enter` to activate the highlighted one. In text fields, the arrows move the caret.
 

@@ -16,6 +16,7 @@ internal sealed class MainWindow : Runnable
     private readonly TerminalTheme _theme;
     private readonly TerminalSettings _settings;
     private readonly IReadOnlySet<FileCommand> _availableCommands;
+    private readonly DriveBarRenderer _driveBar;
     private readonly DirectoryPaneRenderer _left;
     private readonly DirectoryPaneRenderer _right;
     private Cell[,]? _contents;
@@ -36,6 +37,7 @@ internal sealed class MainWindow : Runnable
         _theme = theme;
         _settings = settings ?? TerminalSettings.Default;
         _availableCommands = availableCommands ?? new HashSet<FileCommand>();
+        _driveBar = new DriveBarRenderer(this, theme);
         _left = new DirectoryPaneRenderer(this, navigation.Left, theme);
         _right = new DirectoryPaneRenderer(this, navigation.Right, theme);
         ViewportChanged += (_, _) => _navigation.Resize(PaneLayout.Create(Viewport, _settings.ShowKeyHints).ContentRows);
@@ -110,8 +112,12 @@ internal sealed class MainWindow : Runnable
 
         if (drawPanes)
         {
-            _left.Draw(layout.Left, _navigation.Active == _navigation.Left, full);
-            _right.Draw(layout.Right, _navigation.Active == _navigation.Right, full);
+            if (layout.ShowDriveBar)
+                _driveBar.Draw(layout, _navigation.DriveBar, _navigation.Left.Path, _navigation.Right.Path, full);
+
+            var selectingDrive = _navigation.DriveBar.IsSelecting;
+            _left.Draw(layout.Left, !selectingDrive && _navigation.Active == _navigation.Left, full);
+            _right.Draw(layout.Right, !selectingDrive && _navigation.Active == _navigation.Right, full);
         }
 
         if (drawFooter)
@@ -130,8 +136,8 @@ internal sealed class MainWindow : Runnable
         SetAttribute(_theme.Frame);
         var leftLine = new string('─', layout.Left.Width);
         var rightLine = new string('─', layout.Right.Width);
-        AddStr(0, 0, $"┌{leftLine}┬{rightLine}┐");
-        for (var y = 1; y < layout.BottomBorderY; y++)
+        AddStr(0, layout.TopBorderY, $"┌{leftLine}┬{rightLine}┐");
+        for (var y = layout.TopBorderY + 1; y < layout.BottomBorderY; y++)
         {
             AddRune(0, y, new('│'));
             AddRune(layout.DividerX, y, new('│'));

@@ -138,7 +138,9 @@ public class KeyBindingsTests
     [InlineData("Ctrl+S")]
     [InlineData("Ctrl+Q")]
     [InlineData("Ctrl+R")]
-    public void TryBuild_LeavesCommandUnboundOnReservedCtrlShortcutsWithWarningAndRejectsInStrict(string shortcut)
+    [InlineData("Alt+1")]
+    [InlineData("Alt+2")]
+    public void TryBuild_LeavesCommandUnboundOnReservedShortcutsWithWarningAndRejectsInStrict(string shortcut)
     {
         var overrides = new Dictionary<string, string?> { ["copy"] = shortcut };
 

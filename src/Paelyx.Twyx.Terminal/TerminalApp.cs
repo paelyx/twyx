@@ -73,7 +73,13 @@ public static class TerminalApp
                         app.RequestStop();
                 },
                 command => _ = session.ExecuteAsync(command),
-                fileCommand => coordinator?.HandleCommand(fileCommand));
+                fileCommand => coordinator?.HandleCommand(fileCommand),
+                session.DriveBar.IsSelecting,
+                side => _ = session.BeginDriveSelectionAsync(side),
+                session.MoveDriveSelection,
+                () => _ = session.ConfirmDriveSelectionAsync(),
+                letter => _ = session.ConfirmDriveLetterAsync(letter),
+                session.CancelDriveSelection);
         };
 
         window.DrawComplete += OnFirstDraw;
@@ -124,12 +130,53 @@ public static class TerminalApp
         bool hasCoordinator,
         Action onQuit,
         Action<NavigationCommand> onNavigation,
-        Action<FileCommand> onFileCommand)
+        Action<FileCommand> onFileCommand,
+        bool isSelectingDrive = false,
+        Action<PaneSide>? onBeginDriveSelection = null,
+        Action<int>? onMoveDriveSelection = null,
+        Action? onConfirmDriveSelection = null,
+        Action<char>? onConfirmDriveLetter = null,
+        Action? onCancelDriveSelection = null)
     {
         if (KeyboardInput.IsQuit(key))
         {
             key.Handled = true;
             onQuit();
+            return;
+        }
+
+        if (KeyboardInput.GetDriveSelectorSide(key) is { } side)
+        {
+            key.Handled = true;
+            onBeginDriveSelection?.Invoke(side);
+            return;
+        }
+
+        if (isSelectingDrive)
+        {
+            key.Handled = true;
+            if (!key.IsCtrl && !key.IsAlt && !key.IsShift)
+            {
+                switch (key.KeyCode)
+                {
+                    case KeyCode.Esc:
+                        onCancelDriveSelection?.Invoke();
+                        return;
+                    case KeyCode.CursorLeft:
+                        onMoveDriveSelection?.Invoke(-1);
+                        return;
+                    case KeyCode.CursorRight:
+                        onMoveDriveSelection?.Invoke(1);
+                        return;
+                    case KeyCode.Enter:
+                        onConfirmDriveSelection?.Invoke();
+                        return;
+                }
+
+                if (KeyboardInput.GetDriveLetter(key) is char letter)
+                    onConfirmDriveLetter?.Invoke(letter);
+            }
+
             return;
         }
 

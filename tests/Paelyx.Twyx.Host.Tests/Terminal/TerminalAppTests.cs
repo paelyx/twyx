@@ -121,6 +121,82 @@ public class TerminalAppTests
         sFiles.Should().Equal(FileCommand.Move);
     }
 
+    [Fact]
+    public void HandleMainWindowKeyDown_DriveSelectionModeInterceptsNavigationLettersAndEscBeforeFileCommands()
+    {
+        var quitCount = 0;
+        var navs = new List<NavigationCommand>();
+        var files = new List<FileCommand>();
+        var beginSides = new List<PaneSide>();
+        var moves = new List<int>();
+        var confirms = 0;
+        var letters = new List<char>();
+        var cancels = 0;
+
+        void Send(Key key, bool selecting = true) => TerminalApp.HandleMainWindowKeyDown(
+            key,
+            CommandKeyBindings.Default,
+            AllCommands,
+            hasCoordinator: true,
+            () => quitCount++,
+            navs.Add,
+            files.Add,
+            isSelectingDrive: selecting,
+            onBeginDriveSelection: beginSides.Add,
+            onMoveDriveSelection: moves.Add,
+            onConfirmDriveSelection: () => confirms++,
+            onConfirmDriveLetter: letters.Add,
+            onCancelDriveSelection: () => cancels++);
+
+        // Alt+1 / Alt+2 enter or switch side
+        Send(new Key(KeyCode.D1 | KeyCode.AltMask), selecting: false);
+        Send(new Key(KeyCode.D2 | KeyCode.AltMask), selecting: true);
+        beginSides.Should().Equal(PaneSide.Left, PaneSide.Right);
+
+        // Arrows, Enter, and physical letter (EN & RU)
+        Send(new Key(KeyCode.CursorLeft));
+        Send(new Key(KeyCode.CursorRight));
+        moves.Should().Equal(-1, 1);
+
+        Send(new Key(KeyCode.Enter));
+        confirms.Should().Be(1);
+
+        Send(new Key(KeyCode.E));
+        Send(new Key((KeyCode)'у') { BaseLayoutKeyCode = (KeyCode)'e' });
+        letters.Should().Equal('E', 'E');
+
+        // Modified letters, Tab, F2, Delete, Alt+N are swallowed without triggering normal commands
+        foreach (var blocked in new[]
+        {
+            new Key(KeyCode.E | KeyCode.ShiftMask),
+            new Key(KeyCode.E | KeyCode.CtrlMask),
+            new Key(KeyCode.N | KeyCode.AltMask),
+            new Key(KeyCode.Tab),
+            new Key(KeyCode.F2),
+            new Key(KeyCode.Delete)
+        })
+        {
+            Send(blocked);
+            blocked.Handled.Should().BeTrue();
+        }
+
+        navs.Should().BeEmpty();
+        files.Should().BeEmpty();
+
+        // First Esc cancels drive selection, NOT CancelOperation
+        Send(new Key(KeyCode.Esc));
+        cancels.Should().Be(1);
+        files.Should().BeEmpty();
+
+        // Second Esc (outside selection) triggers CancelOperation
+        Send(new Key(KeyCode.Esc), selecting: false);
+        files.Should().Equal(FileCommand.CancelOperation);
+
+        // Ctrl+Q always quits even during drive selection
+        Send(new Key(KeyCode.Q | KeyCode.CtrlMask), selecting: true);
+        quitCount.Should().Be(1);
+    }
+
     private static (int QuitCount, List<NavigationCommand> Navs, List<FileCommand> Files) Dispatch(
         Key key,
         CommandKeyBindings bindings)

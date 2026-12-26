@@ -4,18 +4,34 @@ using Paelyx.Twyx.Application.Navigation.Sorting;
 
 namespace Paelyx.Twyx.Application.Navigation;
 
-public sealed class NavigationSession(string path, ReadDirectory read) : IDisposable
+public sealed class NavigationSession : IDisposable
 {
-    private readonly DirectoryNavigation _navigation = new(path);
+    private readonly ReadDirectory _read;
+    private readonly ReadDrives? _readDrives;
+    private readonly DirectoryNavigation _navigation;
     private DirectoryLoader? _loader;
+    private DriveLoader? _driveLoader;
     private Action? _onChanged;
     private int _rows;
     private bool _disposed;
+
+    public NavigationSession(
+        string path,
+        ReadDirectory read,
+        ReadDrives? readDrives = null)
+    {
+        _read = read;
+        _readDrives = readDrives;
+        _navigation = new DirectoryNavigation(path);
+        if (readDrives is null)
+            _navigation.ApplyDriveListing(DriveListing.Empty);
+    }
 
     public DirectoryPane Left => _navigation.Left;
     public DirectoryPane Right => _navigation.Right;
     public DirectoryPane Active => _navigation.Active;
     public DirectoryPane Inactive => _navigation.Inactive;
+    public DriveBarState DriveBar => _navigation.DriveBar;
 
     // Called on the UI thread after the first frame. Post must enqueue without waiting for the UI.
     public Task StartAsync(Action<Action> post, Action onChanged)
@@ -25,10 +41,18 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
             throw new InvalidOperationException("Navigation has already started.");
 
         _onChanged = onChanged;
-        _loader = new DirectoryLoader(read, post, onChanged);
+        _loader = new DirectoryLoader(_read, post, onChanged);
         Left.SetBackgroundEnqueuers(EnqueueFollowUp, EnqueueTreeSort, EnqueueListingSort);
         Right.SetBackgroundEnqueuers(EnqueueFollowUp, EnqueueTreeSort, EnqueueListingSort);
-        return _loader.LoadAsync(_navigation.InitialRead);
+
+        var initialRead = _loader.LoadAsync(_navigation.InitialRead);
+        if (_readDrives is not null)
+        {
+            _driveLoader = new DriveLoader(_readDrives, post, ApplyDriveListing);
+            _ = _driveLoader.RefreshAsync();
+        }
+
+        return initialRead;
     }
 
     public Task ExecuteAsync(NavigationCommand command)
@@ -48,6 +72,60 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
             _onChanged?.Invoke();
 
         return request is null ? Task.CompletedTask : _loader.LoadAsync(request);
+    }
+
+    public Task BeginDriveSelectionAsync(PaneSide side)
+    {
+        if (_disposed || _loader is null)
+            return Task.CompletedTask;
+
+        _navigation.BeginDriveSelection(side);
+        _onChanged?.Invoke();
+        return _driveLoader is null ? Task.CompletedTask : _driveLoader.RefreshAsync();
+    }
+
+    public void MoveDriveSelection(int delta)
+    {
+        if (_disposed || _loader is null)
+            return;
+
+        if (_navigation.MoveDriveSelection(delta))
+            _onChanged?.Invoke();
+    }
+
+    public void CancelDriveSelection()
+    {
+        if (_disposed || _loader is null)
+            return;
+
+        if (_navigation.CancelDriveSelection())
+            _onChanged?.Invoke();
+    }
+
+    public Task ConfirmDriveSelectionAsync() => ConfirmDriveAsync(letterOverride: null);
+
+    public Task ConfirmDriveLetterAsync(char letter) => ConfirmDriveAsync(letter);
+
+    private Task ConfirmDriveAsync(char? letterOverride)
+    {
+        if (_disposed || _loader is null)
+            return Task.CompletedTask;
+
+        var request = _navigation.ConfirmDriveSelection(letterOverride);
+        if (request is null)
+            return Task.CompletedTask;
+
+        _onChanged?.Invoke();
+        return _loader.LoadAsync(request);
+    }
+
+    private void ApplyDriveListing(DriveListing listing)
+    {
+        if (_disposed)
+            return;
+
+        _navigation.ApplyDriveListing(listing);
+        _onChanged?.Invoke();
     }
 
     public Task RefreshAfterOperationAsync(OperationRefreshPlan plan)
@@ -133,8 +211,8 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
             _ = _loader.SortListingAsync(sortRequest);
     }
 
-    private (DirectoryPane Pane, long ContentVersion, int? Cursor, int Top, DirectoryReadError? Error, DirectoryReadError? RefreshError, PaneSort Sort) Selection =>
-        (Active, Active.ContentVersion, Active.Cursor, Active.Top, Active.OpenError, Active.RefreshError, Active.Sort);
+    private (DirectoryPane Pane, long ContentVersion, bool ParentSelected, int? Cursor, int Top, DirectoryReadError? Error, DirectoryReadError? RefreshError, PaneSort Sort) Selection =>
+        (Active, Active.ContentVersion, Active.IsParentSelected, Active.Cursor, Active.Top, Active.OpenError, Active.RefreshError, Active.Sort);
 
     public void Resize(int rows)
     {
@@ -145,6 +223,7 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
     public void Dispose()
     {
         _disposed = true;
+        _driveLoader?.Dispose();
         _loader?.Dispose();
     }
 }

@@ -110,6 +110,39 @@ public class OperationCoordinatorTests
         other.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(FileCommand.Rename)]
+    [InlineData(FileCommand.Copy)]
+    [InlineData(FileCommand.Move)]
+    [InlineData(FileCommand.Recycle)]
+    [InlineData(FileCommand.DeletePermanently)]
+    public async Task EntryCommands_OnParentRowDoNothingWithoutDialogsOrCalls(FileCommand command)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+
+        var ops = new StubFileOperations();
+        var bin = new StubRecycleBin(FileOperationResult.Success(FileOperationKind.Recycle));
+        using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("doc.txt", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        session.Resize(10);
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+
+        await session.ExecuteAsync(NavigationCommand.Home);
+        session.Active.IsParentSelected.Should().BeTrue();
+        session.Active.SelectedEntry.Should().BeNull();
+
+        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default, ops, bin, posted.Add);
+        coordinator.HandleCommand(command);
+
+        coordinator.IsOperationRunning.Should().BeFalse();
+        posted.Should().BeEmpty();
+        ops.DeleteCalls.Should().BeEmpty();
+        bin.Calls.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task QuitDuringRunningOperation_CancelAndExitCancelsWithoutDeadlock()
     {
