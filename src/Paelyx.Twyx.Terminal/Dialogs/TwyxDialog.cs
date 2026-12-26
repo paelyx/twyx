@@ -65,6 +65,7 @@ internal abstract class TwyxDialog : Dialog
 
     protected void AddActionButton(Button button)
     {
+        // None keeps the spacing below and between buttons that MessageOverhead accounts for.
         button.ShadowStyle = ShadowStyles.None;
         AddButton(button);
 
@@ -90,6 +91,7 @@ internal abstract class TwyxDialog : Dialog
         else
         {
             var list = new ListView { CanFocus = true };
+            list.SetScheme(GetScheme() with { Active = TerminalTheme.Default.Text });
             list.SetSource(new ObservableCollection<string>(wrappedLines));
             message = list;
         }
@@ -98,33 +100,45 @@ internal abstract class TwyxDialog : Dialog
         message.Y = 1;
         message.Width = Dim.Fill(1);
         message.Height = Dim.Fill();
-        message.DrawComplete += (_, _) => DrawMessageCaptions(message, wrappedLines);
+        var captions = FindMessageCaptions(wrappedLines);
+        if (captions.Count > 0)
+            message.DrawComplete += (_, _) => DrawMessageCaptions(message, captions);
         Add(message);
     }
 
-    private static void DrawMessageCaptions(View message, IReadOnlyList<string> lines)
+    private static List<(int Row, string Text)> FindMessageCaptions(IReadOnlyList<string> lines)
+    {
+        List<(int Row, string Text)> captions = [];
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var line = lines[i];
+            var colon = line.IndexOf(':');
+            // Match "Caption: value" and standalone headings, excluding drive letters and paths.
+            if (colon < 2 || (colon + 1 < line.Length && line[colon + 1] != ' ') ||
+                line.AsSpan(0, colon).ContainsAny('\\', '/'))
+                continue;
+
+            captions.Add((i, line[..(colon + 1)]));
+        }
+
+        return captions;
+    }
+
+    private static void DrawMessageCaptions(View message, List<(int Row, string Text)> captions)
     {
         var viewport = message.Viewport;
         if (viewport.X != 0)
             return;
 
-        for (var i = viewport.Top; i < Math.Min(lines.Count, viewport.Bottom); i++)
+        foreach (var (row, caption) in captions)
         {
-            if (message is ListView list && list.SelectedItem == i)
+            if (row < viewport.Top || row >= viewport.Bottom || caption.Length > viewport.Width)
+                continue;
+            if (message is ListView { HasFocus: true } list && list.SelectedItem == row)
                 continue;
 
-            var line = lines[i];
-            var colon = line.IndexOf(':');
-            if (colon < 0 || colon >= viewport.Width)
-                continue;
-
-            var caption = line[..(colon + 1)];
-            if (caption is "File:" or "Folder:" or "Source:" or "Destination:" or "Stopped at:"
-                or "Temporary item remaining:" or "Phase:" or "System error code:" or "Deleted items:")
-            {
-                message.SetAttribute(TerminalTheme.Default.Accent);
-                message.AddStr(0, i - viewport.Top, caption);
-            }
+            message.SetAttribute(TerminalTheme.Default.Accent);
+            message.AddStr(0, row - viewport.Top, caption);
         }
     }
 

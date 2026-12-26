@@ -392,8 +392,10 @@ public class OperationCoordinatorTests
         visible.Should().BeGreaterThanOrEqualTo(count);
     }
 
-    [Fact]
-    public void ConfirmDialog_LongPathCanBeReadToTheEndFromKeyboard()
+    [Theory]
+    [InlineData(KeyCode.Esc)]
+    [InlineData(KeyCode.Enter)]
+    public void ConfirmDialog_ReadingToEndOfLongPathAndClosingFromListDoesNotConfirm(KeyCode closeKey)
     {
         using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
         app.Keyboard.KeyBindings.Clear();
@@ -411,11 +413,49 @@ public class OperationCoordinatorTests
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.End));
             list.SelectedItem.Should().Be(list.Source!.Count - 1);
             reachedEnd = list.Viewport.Y > 0 && list.Viewport.Bottom >= list.Source.Count;
-            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+            app.Keyboard.RaiseKeyDownEvent(new Key(closeKey));
         });
 
         ConfirmDialog.Show(app, "Delete?", "File: last.txt\n" + path, "Delete").Should().BeFalse();
         reachedEnd.Should().BeTrue();
+    }
+
+    [Fact]
+    public void MessageDialog_ScrolledRowRegainsCaptionColorWhenFocusReturnsToButton()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(80, 14);
+        var theme = TerminalTheme.Default;
+        app.Invoke(() =>
+        {
+            var dialog = (MessageDialog)app.TopRunnableView!;
+            var list = dialog.SubViews.OfType<ListView>().Single();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+            list.HasFocus.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.End));
+            list.Viewport.Top.Should().BePositive();
+            dialog.SetClipToScreen();
+            dialog.Draw();
+            var frame = list.FrameToScreen();
+            var row = frame.Y + list.SelectedItem!.Value - list.Viewport.Top;
+            var cells = app.Driver.GetOutputBuffer().Contents!;
+            cells[row, frame.X].Grapheme.Should().Be("R");
+            cells[row, frame.X].Attribute.Should().Be(theme.Cursor);
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+            dialog.Buttons.Single().HasFocus.Should().BeTrue();
+            dialog.SetClipToScreen();
+            dialog.Draw();
+            cells[row, frame.X].Attribute.Should().Be(theme.Accent);
+            cells[row, frame.X + "Reason: ".Length].Attribute.Should().Be(theme.Text);
+            cells[row - 1, frame.X].Attribute.Should().Be(theme.Text);
+            cells[row - 2, frame.X].Attribute.Should().Be(theme.Accent);
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        MessageDialog.Show(app, "Move Failed",
+            "Move stopped.\n\nSource: C:\\file.txt\nDestination: D:\\file.txt\n\nRemaining original items (1):\nC:\\file.txt\nReason: Access denied.");
     }
 
     [Theory]
