@@ -10,15 +10,19 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Input;
 public class KeyboardInputTests
 {
     [Theory]
-    [InlineData(KeyCode.Q, KeyCode.Null, true)]
-    [InlineData(KeyCode.A, KeyCode.Null, false)]
-    [InlineData((KeyCode)'й', (KeyCode)'q', true)]
-    [InlineData((KeyCode)'й', KeyCode.Q, true)]
-    [InlineData(KeyCode.Q, KeyCode.A, false)]
+    [InlineData(KeyCode.Q | KeyCode.CtrlMask, KeyCode.Null, true)]
+    [InlineData(KeyCode.A | KeyCode.CtrlMask, KeyCode.Null, false)]
+    [InlineData((KeyCode)'й' | KeyCode.CtrlMask, (KeyCode)'q', true)]
+    [InlineData((KeyCode)'й' | KeyCode.CtrlMask, KeyCode.Q, true)]
+    [InlineData(KeyCode.Q | KeyCode.CtrlMask, KeyCode.A, false)]
+    [InlineData(KeyCode.Q, KeyCode.Null, false)]
+    [InlineData((KeyCode)'й', (KeyCode)'q', false)]
     [InlineData(KeyCode.Q | KeyCode.ShiftMask, KeyCode.Q, false)]
-    [InlineData(KeyCode.Q | KeyCode.CtrlMask, KeyCode.Q, false)]
     [InlineData(KeyCode.Q | KeyCode.AltMask, KeyCode.Q, false)]
-    public void IsQuit_RequiresUnmodifiedPhysicalQ(KeyCode code, KeyCode baseLayoutCode, bool expected)
+    [InlineData(KeyCode.Q | KeyCode.CtrlMask | KeyCode.ShiftMask, KeyCode.Q, false)]
+    [InlineData(KeyCode.Q | KeyCode.CtrlMask | KeyCode.AltMask, KeyCode.Q, false)]
+    [InlineData(KeyCode.Q | KeyCode.CtrlMask | KeyCode.AltMask | KeyCode.ShiftMask, KeyCode.Q, false)]
+    public void IsQuit_RequiresCtrlPhysicalQ(KeyCode code, KeyCode baseLayoutCode, bool expected)
     {
         var key = new Key(code) { BaseLayoutKeyCode = baseLayoutCode };
 
@@ -74,19 +78,20 @@ public class KeyboardInputTests
     [InlineData(KeyCode.T, (KeyCode)'е', (KeyCode)'t', NavigationCommand.SortByType)]
     [InlineData(KeyCode.D, (KeyCode)'в', (KeyCode)'d', NavigationCommand.SortByDate)]
     [InlineData(KeyCode.S, (KeyCode)'ы', (KeyCode)'s', NavigationCommand.SortBySize)]
-    public void GetNavigationCommand_MapsAltSortKeysAcrossLayoutsAndRejectsOtherModifiers(
+    public void GetNavigationCommand_MapsCtrlSortKeysAcrossLayoutsAndRejectsOtherModifiers(
         KeyCode enKey, KeyCode ruChar, KeyCode ruBase, NavigationCommand expected)
     {
-        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.AltMask)).Should().Be(expected);
+        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.CtrlMask)).Should().Be(expected);
 
-        var ruAlt = new Key(ruChar | KeyCode.AltMask) { BaseLayoutKeyCode = ruBase };
-        KeyboardInput.GetNavigationCommand(ruAlt).Should().Be(expected);
+        var ruCtrl = new Key(ruChar | KeyCode.CtrlMask) { BaseLayoutKeyCode = ruBase };
+        KeyboardInput.GetNavigationCommand(ruCtrl).Should().Be(expected);
 
-        // Unmodified, Ctrl, Shift, Ctrl+Alt, Alt+Shift, Ctrl+Alt+Shift must NOT map to sort
+        // Unmodified, Alt, Shift, Ctrl+Alt, Ctrl+Shift, Alt+Shift, Ctrl+Alt+Shift must NOT map to sort
         KeyboardInput.GetNavigationCommand(new Key(enKey)).Should().BeNull();
-        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.CtrlMask)).Should().BeNull();
+        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.AltMask)).Should().BeNull();
         KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.ShiftMask)).Should().BeNull();
         KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.CtrlMask | KeyCode.AltMask)).Should().BeNull();
+        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.CtrlMask | KeyCode.ShiftMask)).Should().BeNull();
         KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.AltMask | KeyCode.ShiftMask)).Should().BeNull();
         KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.CtrlMask | KeyCode.AltMask | KeyCode.ShiftMask)).Should().BeNull();
     }

@@ -122,13 +122,13 @@ public class SettingsLoaderTests : IDisposable
     }
 
     [Fact]
-    public void Load_LegacySortShortcutConflictPreservesUserBindingAndEmitsNonFatalWarning()
+    public void Load_LegacyNewFileCtrlNMigratesToAltNInMemoryWithoutModifyingFile()
     {
         var path = Path.Combine(_tempDir.FullName, "settings.json");
         const string json = """
             {
               "schemaVersion": 1,
-              "keybindings": { "copy": "alt+s", "move": "F9" },
+              "keybindings": { "newFile": "Ctrl+N", "deletePermanently": null, "move": "F9" },
               "ui": { "showKeyHints": false }
             }
             """;
@@ -138,8 +138,34 @@ public class SettingsLoaderTests : IDisposable
 
         loaded.Warning.Should().NotBeNull();
         loaded.Warning!.UsedDefaults.Should().BeFalse();
-        loaded.Warning.Reason.Should().Contain("Alt+S").And.Contain("copy");
-        loaded.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("Alt+S");
+        loaded.Warning.Reason.Should().Contain("Ctrl+N").And.Contain("Alt+N").And.Contain("newFile");
+        loaded.KeyBindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Alt+N");
+        loaded.KeyBindings.GetGesture(FileCommand.DeletePermanently).Should().BeNull();
+        loaded.KeyBindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F9");
+        loaded.ShowKeyHints.Should().BeFalse();
+        File.ReadAllText(path).Should().Be(json);
+    }
+
+    [Fact]
+    public void Load_LegacyReservedCtrlShortcutConflictLeavesOnlyConflictingCommandUnbound()
+    {
+        var path = Path.Combine(_tempDir.FullName, "settings.json");
+        const string json = """
+            {
+              "schemaVersion": 1,
+              "keybindings": { "copy": "ctrl+s", "rename": "ctrl+q", "move": "F9" },
+              "ui": { "showKeyHints": false }
+            }
+            """;
+        File.WriteAllText(path, json);
+
+        var loaded = SettingsLoader.Load(_tempDir.FullName);
+
+        loaded.Warning.Should().NotBeNull();
+        loaded.Warning!.UsedDefaults.Should().BeFalse();
+        loaded.Warning.Reason.Should().Contain("Ctrl+S").And.Contain("copy").And.Contain("Ctrl+Q").And.Contain("rename");
+        loaded.KeyBindings.GetGesture(FileCommand.Copy).Should().BeNull();
+        loaded.KeyBindings.GetGesture(FileCommand.Rename).Should().BeNull();
         loaded.KeyBindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F9");
         loaded.ShowKeyHints.Should().BeFalse();
         File.ReadAllText(path).Should().Be(json);
@@ -157,7 +183,7 @@ public class SettingsLoaderTests : IDisposable
             """{ "schemaVersion": 1, "keybindings": { "copy": "F9", "copy": "F10" } }""",
             """{ "schemaVersion": 1, "keybindings": { "copy": "" } }""",
             """{ "schemaVersion": 1, "keybindings": { "copy": "F6" } }""",
-            """{ "schemaVersion": 1, "keybindings": { "copy": "Q" } }""",
+            """{ "schemaVersion": 1, "keybindings": { "copy": "Tab" } }""",
             """{ "schemaVersion": 1, "keybindings": { "unknown": "F9" } }""",
             """{ not valid json"""
         };

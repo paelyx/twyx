@@ -6,35 +6,14 @@ namespace Paelyx.Twyx.Terminal.Input;
 
 internal static class KeyboardInput
 {
-    public static bool IsQuit(Key key)
-    {
-        if (key.IsShift || key.IsCtrl || key.IsAlt)
-            return false;
-
-        return key.BaseLayoutKeyCode == KeyCode.Null
-            ? key.KeyCode == KeyCode.Q
-            : key.BaseLayoutKeyCode is (KeyCode)'q' or KeyCode.Q;
-    }
+    public static bool IsQuit(Key key) =>
+        key is { IsCtrl: true, IsAlt: false, IsShift: false } &&
+        KeyGesture.NormalizePhysicalKey(key) == KeyCode.Q;
 
     public static NavigationCommand? GetNavigationCommand(Key key)
     {
-        if (key.IsShift)
+        if (key.IsShift || key.IsAlt)
             return null;
-
-        if (key.IsAlt)
-        {
-            if (key.IsCtrl)
-                return null;
-
-            return KeyGesture.NormalizePhysicalKey(key) switch
-            {
-                KeyCode.N => NavigationCommand.SortByName,
-                KeyCode.T => NavigationCommand.SortByType,
-                KeyCode.D => NavigationCommand.SortByDate,
-                KeyCode.S => NavigationCommand.SortBySize,
-                _ => null
-            };
-        }
 
         if (key.IsCtrl)
         {
@@ -44,6 +23,10 @@ internal static class KeyboardInput
                 KeyCode.CursorUp => NavigationCommand.BranchUp,
                 KeyCode.CursorDown => NavigationCommand.BranchDown,
                 KeyCode.R => NavigationCommand.Refresh,
+                KeyCode.N => NavigationCommand.SortByName,
+                KeyCode.T => NavigationCommand.SortByType,
+                KeyCode.D => NavigationCommand.SortByDate,
+                KeyCode.S => NavigationCommand.SortBySize,
                 _ => null
             };
         }
@@ -65,15 +48,12 @@ internal static class KeyboardInput
         };
     }
 
-    public static bool IsSortCommand(NavigationCommand command) => command is
-        NavigationCommand.SortByName or
-        NavigationCommand.SortByType or
-        NavigationCommand.SortByDate or
-        NavigationCommand.SortBySize;
-
     public static bool IsSortGesture(KeyGesture gesture) =>
-        gesture is { Alt: true, Ctrl: false, Shift: false } &&
+        gesture is { Ctrl: true, Alt: false, Shift: false } &&
         gesture.Key is KeyCode.N or KeyCode.T or KeyCode.D or KeyCode.S;
+
+    public static bool IsQuitGesture(KeyGesture gesture) =>
+        gesture == new KeyGesture(KeyCode.Q, Ctrl: true);
 
     public static FileCommand? GetFileCommand(Key key, CommandKeyBindings bindings) =>
         bindings.TryGetCommand(key, out var command) ? command : null;
@@ -84,10 +64,17 @@ internal static class KeyboardInput
             return false;
 
         if (gesture.Ctrl)
-            return gesture.Key is KeyCode.CursorUp or KeyCode.CursorDown or KeyCode.R;
+            return gesture.Key is
+                KeyCode.CursorUp or
+                KeyCode.CursorDown or
+                KeyCode.R or
+                KeyCode.Q or
+                KeyCode.N or
+                KeyCode.T or
+                KeyCode.D or
+                KeyCode.S;
 
         return gesture.Key is
-            KeyCode.Q or
             KeyCode.CursorUp or
             KeyCode.CursorDown or
             KeyCode.CursorLeft or

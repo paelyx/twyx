@@ -41,7 +41,7 @@ public class PaneSortingTests
         using var harness = await PrepareAsync(data);
         var pane = harness.Session.Left;
 
-        // Plan sequence: Alt+S, Alt+S, Alt+N, Alt+N, Alt+N
+        // Plan sequence: Ctrl+S, Ctrl+S, Ctrl+N, Ctrl+N, Ctrl+N
         pane.Sort.Should().Be(new PaneSort(PaneSortColumn.Name, SortDirection.Ascending));
         await harness.ExecuteAndDrainAsync(SortBySize);
         pane.Sort.Should().Be(new PaneSort(PaneSortColumn.Size, SortDirection.Descending));
@@ -279,7 +279,7 @@ public class PaneSortingTests
                 FileEntry("small.bin", 10, BaseTime));
         using var harness = await PrepareAsync(data);
 
-        // Press Alt+S twice before draining UI queue
+        // Press Ctrl+S twice before draining UI queue
         var firstSort = harness.Session.ExecuteAsync(SortBySize); // Size ↓
         var secondSort = harness.Session.ExecuteAsync(SortBySize); // Size ↑
         await Task.WhenAll(firstSort, secondSort);
@@ -523,7 +523,7 @@ public class PaneSortingTests
         using var harness = await PrepareAsync(data);
         var pane = harness.Session.Left;
 
-        // Start Alt+S (Size ↓) on root and hold its completion callback
+        // Start Ctrl+S (Size ↓) on root and hold its completion callback
         await harness.Session.ExecuteAsync(SortBySize);
         var staleRootSort = harness.DequeuePending();
 
@@ -535,7 +535,7 @@ public class PaneSortingTests
         // Branch is now in Size ↓ while root is still in Name ↑
         harness.EntryNames(pane).Should().Equal("Docs", "b.txt", "a.txt", "big.bin", "small.bin");
 
-        // Press Alt+N to return to Name ↑ while root sort is still pending
+        // Press Ctrl+N to return to Name ↑ while root sort is still pending
         await harness.Session.ExecuteAsync(SortByName);
         staleRootSort();
         await harness.DrainUntilAsync(() =>
