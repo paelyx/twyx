@@ -1,0 +1,16 @@
+{
+    "schemaVersion": 1,
+    "keybindings": {
+        "rename": "F2",
+        "copy": "F5",
+        "move": "F6",
+        "newFolder": "F7",
+        "recycle": "Del",
+        "deletePermanently": "Shift+Del",
+        "newFile": "Ctrl+N",
+        "cancelOperation": "Esc"
+    },
+    "ui": {
+        "showKeyHints": true
+    }
+}

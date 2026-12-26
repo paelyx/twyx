@@ -5,6 +5,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="settings.json" LogicalName="Paelyx.Twyx.Host.settings.json" />
+    <InternalsVisibleTo Include="Paelyx.Twyx.Host.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../Paelyx.Twyx.Application/Paelyx.Twyx.Application.csproj" />
     <ProjectReference Include="../Paelyx.Twyx.FileSystem/Paelyx.Twyx.FileSystem.csproj" />
     <ProjectReference Include="../Paelyx.Twyx.Terminal/Paelyx.Twyx.Terminal.csproj" />

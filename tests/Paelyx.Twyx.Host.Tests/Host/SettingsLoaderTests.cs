@@ -1,0 +1,185 @@
+using FluentAssertions;
+using Paelyx.Twyx.Host.Settings;
+using Paelyx.Twyx.Terminal.Input;
+using Paelyx.Twyx.Terminal.Settings;
+using Xunit;
+
+namespace Paelyx.Twyx.Host.Tests.Host;
+
+public class SettingsLoaderTests : IDisposable
+{
+    private readonly DirectoryInfo _tempDir = Directory.CreateTempSubdirectory("twyx-settings-");
+
+    [Theory]
+    [InlineData("/* comment */")]
+    [InlineData(",")]
+    public void Parse_OnlyUserSettingsAllowCommentsAndTrailingCommas(string extra)
+    {
+        var json = SettingsLoader.ReadEmbeddedDefaults().TrimEnd()[..^1] + extra + "}";
+
+        SettingsParser.Parse(json, "settings.json", TerminalSettings.Default, strictEmbedded: true)
+            .Warning.Should().NotBeNull();
+        SettingsLoader.Parse(json, "settings.json").Warning.Should().BeNull();
+    }
+
+    [Fact]
+    public void Load_CreatesDefaultSettingsOnFirstRunWithoutOverwritingExisting()
+    {
+        var first = SettingsLoader.Load(_tempDir.FullName);
+        first.Warning.Should().BeNull();
+        first.ShowKeyHints.Should().BeTrue();
+        first.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F5");
+
+        var settingsPath = Path.Combine(_tempDir.FullName, "settings.json");
+        File.Exists(settingsPath).Should().BeTrue();
+
+        File.WriteAllText(settingsPath, """
+            {
+              // User comment
+              "schemaVersion": 1,
+              "keybindings": {
+                "copy": "F9",
+                "deletePermanently": null,
+              },
+              "ui": {
+                "showKeyHints": false,
+              },
+            }
+            """);
+
+        var second = SettingsLoader.Load(_tempDir.FullName);
+        second.Warning.Should().BeNull();
+        second.ShowKeyHints.Should().BeFalse();
+        second.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F9");
+        second.KeyBindings.GetGesture(FileCommand.DeletePermanently).Should().BeNull();
+        second.KeyBindings.GetGesture(FileCommand.Rename)!.Value.Format().Should().Be("F2");
+    }
+
+    [Fact]
+    public void Parse_MinimalConfigMatchesEmbeddedDefaultsForEveryCommandAndUiOption()
+    {
+        var minimal = SettingsLoader.Parse("""{ "schemaVersion": 1 }""", @"C:\cfg\settings.json");
+        var embedded = SettingsLoader.DefaultSettings;
+
+        minimal.Warning.Should().BeNull();
+        minimal.ShowKeyHints.Should().Be(embedded.ShowKeyHints);
+        foreach (var command in Enum.GetValues<FileCommand>())
+            minimal.KeyBindings.GetGesture(command).Should().Be(embedded.KeyBindings.GetGesture(command));
+    }
+
+    [Fact]
+    public void Parse_LegacyConfigWithF7BoundToAnotherCommandPreservesUserBindingAndWarns()
+    {
+        const string legacyJson = """
+            {
+              "schemaVersion": 1,
+              "keybindings": {
+                "copy": "F7"
+              }
+            }
+            """;
+
+        var parsed = SettingsLoader.Parse(legacyJson, @"C:\cfg\settings.json");
+
+        parsed.Warning.Should().NotBeNull();
+        parsed.Warning!.UsedDefaults.Should().BeFalse();
+        parsed.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F7");
+        parsed.KeyBindings.GetGesture(FileCommand.NewFolder).Should().BeNull();
+
+        // Explicit newFolder: null disables without warning
+        var disabled = SettingsLoader.Parse("""{ "schemaVersion": 1, "keybindings": { "newFolder": null } }""", @"C:\cfg\settings.json");
+        disabled.Warning.Should().BeNull();
+        disabled.KeyBindings.GetGesture(FileCommand.NewFolder).Should().BeNull();
+
+        // Explicit newFolder: F8 rebinds cleanly
+        var rebound = SettingsLoader.Parse("""{ "schemaVersion": 1, "keybindings": { "newFolder": "F8" } }""", @"C:\cfg\settings.json");
+        rebound.Warning.Should().BeNull();
+        rebound.KeyBindings.GetGesture(FileCommand.NewFolder)!.Value.Format().Should().Be("F8");
+    }
+
+    [Fact]
+    public void Load_LegacyRefreshConflictLeavesOnlyConflictingCommandUnbound()
+    {
+        var path = Path.Combine(_tempDir.FullName, "settings.json");
+        const string json = """
+            {
+              "schemaVersion": 1,
+              "keybindings": { "copy": "ctrl+r", "deletePermanently": null, "move": "F9" },
+              "ui": { "showKeyHints": false }
+            }
+            """;
+        File.WriteAllText(path, json);
+
+        var loaded = SettingsLoader.Load(_tempDir.FullName);
+
+        loaded.Warning!.UsedDefaults.Should().BeFalse();
+        loaded.Warning.Reason.Should().Contain("Ctrl+R").And.Contain("Refresh").And.Contain("copy");
+        loaded.KeyBindings.GetGesture(FileCommand.Copy).Should().BeNull();
+        loaded.KeyBindings.GetGesture(FileCommand.DeletePermanently).Should().BeNull();
+        loaded.KeyBindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F9");
+        loaded.ShowKeyHints.Should().BeFalse();
+        File.ReadAllText(path).Should().Be(json);
+    }
+
+    [Fact]
+    public void Parse_RejectsUnknownPropertiesDuplicatePropertiesWrongSchemaAndInvalidShortcuts()
+    {
+        var invalidCases = new[]
+        {
+            """{ "schemaVersion": 2 }""",
+            """{ "schemaVersion": 1, "extra": true }""",
+            """{ "schemaVersion": 1, "ui": { "showKeyHint": false } }""",
+            """{ "schemaVersion": 1, "ui": { "showKeyHints": "yes" } }""",
+            """{ "schemaVersion": 1, "keybindings": { "copy": "F9", "copy": "F10" } }""",
+            """{ "schemaVersion": 1, "keybindings": { "copy": "" } }""",
+            """{ "schemaVersion": 1, "keybindings": { "copy": "F6" } }""",
+            """{ "schemaVersion": 1, "keybindings": { "copy": "Q" } }""",
+            """{ "schemaVersion": 1, "keybindings": { "unknown": "F9" } }""",
+            """{ not valid json"""
+        };
+
+        foreach (var json in invalidCases)
+        {
+            var settings = SettingsLoader.Parse(json, @"C:\cfg\settings.json");
+            settings.Warning.Should().NotBeNull($"Expected error for: {json}");
+            settings.Warning!.Path.Should().Be(@"C:\cfg\settings.json");
+            settings.ShowKeyHints.Should().BeTrue();
+            settings.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F5");
+        }
+    }
+
+    [Theory]
+    [InlineData("{ invalid")]
+    [InlineData("""{"schemaVersion":1,"keybindings":{"copy":"\uD800"}}""")]
+    [InlineData("""{"schemaVersion":1,"keybindings":{"\uD800":"F9"}}""")]
+    public void Load_LeavesCorruptFileUntouchedAndReturnsDefaultWithWarning(string corrupt)
+    {
+        var settingsPath = Path.Combine(_tempDir.FullName, "settings.json");
+        File.WriteAllText(settingsPath, corrupt);
+
+        var loaded = SettingsLoader.Load(_tempDir.FullName);
+
+        loaded.Warning.Should().NotBeNull();
+        loaded.Warning!.Path.Should().Be(settingsPath);
+        loaded.Warning.UsedDefaults.Should().BeTrue();
+        loaded.Warning.Reason.Should().StartWith("Invalid");
+        loaded.KeyBindings.Should().BeSameAs(SettingsLoader.DefaultSettings.KeyBindings);
+        loaded.ShowKeyHints.Should().BeTrue();
+        File.ReadAllText(settingsPath).Should().Be(corrupt);
+    }
+
+    [Fact]
+    public void Load_RejectsRelativeConfigDirOverride()
+    {
+        var loaded = SettingsLoader.Load("relative\\dir");
+
+        loaded.Warning.Should().NotBeNull();
+        loaded.Warning!.Reason.Should().Contain(SettingsLoader.ConfigDirEnvironmentVariable);
+    }
+
+    public void Dispose()
+    {
+        if (_tempDir.Exists)
+            _tempDir.Delete(recursive: true);
+    }
+}

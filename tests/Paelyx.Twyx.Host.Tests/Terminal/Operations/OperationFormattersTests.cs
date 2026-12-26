@@ -1,0 +1,109 @@
+using FluentAssertions;
+using Paelyx.Twyx.Application.Operations;
+using Paelyx.Twyx.Terminal.Input;
+using Paelyx.Twyx.Terminal.Operations;
+using Paelyx.Twyx.Terminal.Rendering;
+using Xunit;
+
+namespace Paelyx.Twyx.Host.Tests.Terminal.Operations;
+
+public class OperationFormattersTests
+{
+    [Theory]
+    [InlineData(MoveStopReason.DestinationMissing, "a destination item is missing")]
+    [InlineData(MoveStopReason.DestinationChanged, "no longer matches")]
+    [InlineData(MoveStopReason.VerificationFailed, "could not be verified")]
+    [InlineData(MoveStopReason.VerifiedFileRemovalFailed, "matched its copy")]
+    public void PartialMove_ReportsFailureWithoutPromisingDestinationIsIntact(MoveStopReason reason, string expected)
+    {
+        var result = FileOperationResult.Failure(FileOperationKind.Move, FileOperationErrorCode.PartialCompletion,
+            sourcePath: @"D:\empty-src", targetPath: @"E:\empty-dst") with { MoveStopReason = reason };
+
+        var (_, message) = OperationMessageFormatter.FormatErrorDialog(result);
+
+        message.Should().Contain(expected).And.NotContain("preserved");
+    }
+
+    [Fact]
+    public void FormatErrorDialog_FormatsStrictlyEnglishAndPreservesCyrillicPaths()
+    {
+        var result = FileOperationResult.Failure(
+            FileOperationKind.Move,
+            FileOperationErrorCode.AccessDenied,
+            detail: "Отказано в доступе (не должно попадать в UI)",
+            sourcePath: @"D:\Документы\отчёт.txt",
+            targetPath: @"E:\Архив\отчёт.txt",
+            win32Error: 5,
+            failedPhase: FileOperationPhase.Moving);
+
+        var (title, body) = OperationMessageFormatter.FormatErrorDialog(result);
+
+        title.Should().Be("Move Failed");
+        body.Should().Contain("Access denied");
+        body.Should().Contain("Phase: Moving");
+        body.Should().Contain("System error code: 5");
+        body.Should().Contain(@"D:\Документы\отчёт.txt");
+        body.Should().Contain(@"E:\Архив\отчёт.txt");
+        body.Should().NotContain("Отказано в доступе");
+    }
+
+    [Fact]
+    public void FormatErrorDialog_ExplainsUnsupportedDirectoryStreamsForCopy()
+    {
+        var result = FileOperationResult.Failure(FileOperationKind.Copy, FileOperationErrorCode.UnsupportedDirectoryStreams);
+
+        var (_, message) = OperationMessageFormatter.FormatErrorDialog(result);
+
+        message.Should().Contain("alternate data streams cannot be copied");
+    }
+
+    [Fact]
+    public void Wrap_PreservesGraphemesEmptyLinesAndColumnBoundaries()
+    {
+        TerminalText.Wrap("abcd\r\n\n界e\u0301аб", 3).Should().Equal("abc", "d", "", "界e\u0301", "аб");
+    }
+
+    [Fact]
+    public void FormatErrorDialog_KeepsRemainingPathsSeparateFromSummary()
+    {
+        var result = FileOperationResult.Failure(FileOperationKind.Move, FileOperationErrorCode.PartialCompletion,
+            remainingPaths: [@"D:\first", @"D:\last"]);
+        var (_, message) = OperationMessageFormatter.FormatErrorDialog(result);
+
+        message.Should().Contain("Remaining original items (2)").And.NotContain(@"D:\");
+    }
+
+    [Fact]
+    public void FormatProgress_UsesCustomCancelKeyAndDegradesOnNarrowBorder()
+    {
+        CommandKeyBindings.TryBuild(
+            new Dictionary<string, string?> { ["cancelOperation"] = "F10" },
+            out var customBindings,
+            out _).Should().BeTrue();
+
+        var progress = new FileOperationProgress(
+            FileOperationKind.Copy,
+            FileOperationPhase.Copying,
+            CurrentItemName: "archive.zip",
+            BytesProcessed: 600 * 1024 * 1024,
+            TotalBytes: 1000 * 1024 * 1024,
+            ItemsProcessed: 0,
+            TotalItems: 1,
+            IsIndeterminate: false,
+            CanCancel: true,
+            BytesPerSecond: 84 * 1024 * 1024);
+
+        var wide = OperationProgressFormatter.FormatProgress(progress, customBindings!, maxColumns: 100, spinnerTick: 0);
+        wide.Should().Contain("Copy");
+        wide.Should().Contain("archive.zip");
+        wide.Should().Contain("60%");
+        wide.Should().Contain("84 MB/s");
+        wide.Should().Contain("F10 Cancel");
+
+        var narrow = OperationProgressFormatter.FormatProgress(progress, customBindings!, maxColumns: 35, spinnerTick: 0);
+        TerminalText.MeasureColumns(narrow).Should().BeLessThanOrEqualTo(35);
+        narrow.Should().NotContain("84 MB/s");
+        narrow.Should().NotContain("archive.zip");
+        narrow.Should().Contain("60%");
+    }
+}
