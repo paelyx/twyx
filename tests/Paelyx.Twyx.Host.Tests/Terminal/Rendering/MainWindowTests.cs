@@ -231,17 +231,17 @@ public class MainWindowTests : IDisposable
     public async Task Draw_TreeExpandCollapseAndBackgroundCompletionMatchFullRedraw()
     {
         var root = new DirectoryListing([
-            new("Папка1-文字", true),
-            new("Папка2-👩‍💻", true),
-            new("Папка3", true),
-            new("Папка4", true)
+            new("Folder1-文字", true),
+            new("Folder2-👩‍💻", true),
+            new("Folder3", true),
+            new("Folder4", true)
         ]);
         await Prepare(root, width: 40, height: 12);
 
-        // Expand Папка1 (loading -> loaded) without moving cursor
+        // Expand Folder1 (loading -> loaded) without moving cursor
         _reads.Enqueue(new DirectoryListing([
-            new("Вложенная-文字", true),
-            new("заметки-e\u0301.txt", false)
+            new("Nested-文字", true),
+            new("notes-e\u0301.txt", false)
         ]));
         await Step(Expand);
         CompleteRead();
@@ -252,7 +252,7 @@ public class MainWindowTests : IDisposable
 
         // Enter nested folder and expand deeper
         await Step(Expand, new Rectangle(1, 1, 18, 2));
-        _reads.Enqueue(new DirectoryListing([new("глубокий-файл-👩‍💻.txt", false)]));
+        _reads.Enqueue(new DirectoryListing([new("deep-file-👩‍💻.txt", false)]));
         await Step(Expand);
         CompleteRead();
 

@@ -23,7 +23,7 @@ internal sealed class MainWindow : Runnable
     private bool _partialDraw;
     private bool _panesDirty;
     private bool _footerDirty;
-    private bool _hintsDirty;
+
     internal string? FooterText { get; private set; }
 
     public MainWindow(
@@ -81,7 +81,6 @@ internal sealed class MainWindow : Runnable
         _partialDraw = false;
         _panesDirty = false;
         _footerDirty = false;
-        _hintsDirty = false;
         SetNeedsDraw();
     }
 
@@ -97,11 +96,9 @@ internal sealed class MainWindow : Runnable
         var full = !_partialDraw;
         var drawPanes = full || _panesDirty;
         var drawFooter = full || _footerDirty;
-        var drawHints = full || _hintsDirty;
         _partialDraw = false;
         _panesDirty = false;
         _footerDirty = false;
-        _hintsDirty = false;
         _contents = null;
 
         var layout = PaneLayout.Create(Viewport, _settings.ShowKeyHints);
@@ -120,7 +117,7 @@ internal sealed class MainWindow : Runnable
         if (drawFooter)
             DrawBottomBorder(layout);
 
-        if (drawHints && layout.ShowKeyHints)
+        if (full && layout.ShowKeyHints)
             DrawHints(layout);
 
         _viewport = Viewport;

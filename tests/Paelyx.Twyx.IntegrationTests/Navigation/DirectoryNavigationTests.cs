@@ -16,7 +16,7 @@ public sealed class DirectoryNavigationTests : IDisposable
     public async Task Open_NavigatesNestedDirectoryAndIgnoresFileWithoutChangingWorkingDirectory()
     {
         var originalCwd = Directory.GetCurrentDirectory();
-        var folderName = "папка 文字" + new string('a', 80);
+        var folderName = "folder 文字" + new string('a', 80);
         var testData = new Builder()
             .WithDirectory(folderName)
             .WithDirectory(Path.Combine(folderName, "empty"))
@@ -83,14 +83,15 @@ public sealed class DirectoryNavigationTests : IDisposable
     [Fact]
     public async Task Parent_FromEmptyStartupDirectoryClimbsOneLevelAtATime()
     {
+        const string parentName = "parent folder";
         var testData = new Builder()
-            .WithDirectory("папка 文字")
-            .WithDirectory(Path.Combine("папка 文字", "empty"))
-            .WithDirectory(Path.Combine("папка 文字", "sibling"))
-            .WithStartupSubPath(Path.Combine("папка 文字", "empty"))
+            .WithDirectory(parentName)
+            .WithDirectory(Path.Combine(parentName, "empty"))
+            .WithDirectory(Path.Combine(parentName, "sibling"))
+            .WithStartupSubPath(Path.Combine(parentName, "empty"))
             .WithViewport(1);
         using var navigation = await Prepare(testData);
-        var parentPath = Path.Combine(_root.FullName, "папка 文字");
+        var parentPath = Path.Combine(_root.FullName, parentName);
         var childPath = Path.Combine(parentPath, "empty");
 
         await navigation.ExecuteAsync(Parent);

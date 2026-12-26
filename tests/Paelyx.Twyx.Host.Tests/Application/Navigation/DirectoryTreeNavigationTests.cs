@@ -17,42 +17,39 @@ public class DirectoryTreeNavigationTests
         var pane = navigation.Left;
 
         navigation.Execute(Down, 10);
-        navigation.Execute(Down, 10); // Папка3
+        navigation.Execute(Down, 10); // Folder3
         var expandRequest = navigation.Execute(Expand, 10)!;
 
-        expandRequest.Path.Should().Be(Path.Combine("root", "Папка3"));
+        expandRequest.Path.Should().Be(Path.Combine("root", "Folder3"));
         pane.Cursor.Should().Be(2);
         pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Loading);
         navigation.Execute(Expand, 10).Should().BeNull(); // ignored while loading
 
-        expandRequest.Complete(new DirectoryListing([
-            new("Проекты", true),
-            new("заметки.txt", false)
-        ]));
+        expandRequest.Complete(Folder3Listing());
 
         pane.Path.Should().Be("root");
         pane.Cursor.Should().Be(2);
         pane.EntryCount.Should().Be(6);
         navigation.Right.EntryCount.Should().Be(4); // independent pane state
         pane.EntryAt(2).BranchState.Should().Be(BranchState.Expanded);
-        pane.EntryAt(3).FullPath.Should().Be(Path.Combine("root", "Папка3", "Проекты"));
+        pane.EntryAt(3).FullPath.Should().Be(Path.Combine("root", "Folder3", "Projects"));
         pane.EntryAt(3).Depth.Should().Be(1);
 
         // Second → moves to first child without starting a new read.
         navigation.Execute(Expand, 10).Should().BeNull();
         pane.Cursor.Should().Be(3);
-        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Проекты");
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Projects");
 
         // Enter on nested folder replaces root listing and clears all expansions.
         var openRequest = navigation.Execute(Open, 10)!;
-        openRequest.Path.Should().Be(Path.Combine("root", "Папка3", "Проекты"));
-        openRequest.Complete(new DirectoryListing([new("план.txt", false)]));
+        openRequest.Path.Should().Be(Path.Combine("root", "Folder3", "Projects"));
+        openRequest.Complete(new DirectoryListing([new("plan.txt", false)]));
 
         pane.Path.Should().Be(openRequest.Path);
         pane.EntryCount.Should().Be(1);
         pane.Cursor.Should().Be(0);
         pane.EntryAt(0).Depth.Should().Be(0);
-        pane.SelectedEntry!.Value.Entry.Name.Should().Be("план.txt");
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("plan.txt");
     }
 
     [Fact]
@@ -61,131 +58,89 @@ public class DirectoryTreeNavigationTests
         var navigation = Prepare(new Builder().WithSampleRoot());
         var pane = navigation.Left;
 
-        // Expand Папка1 (sibling that must survive)
+        // Expand Folder1 (sibling that must survive)
         navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([new("sibling.txt", false)]));
 
-        // Move to Папка3 (now row 3), expand it
+        // Move to Folder3 (now row 3), expand it
         navigation.Execute(Down, 10); // sibling.txt
-        navigation.Execute(Down, 10); // Папка2
-        navigation.Execute(Down, 10); // Папка3
-        navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([
-            new("Проекты", true),
-            new("заметки.txt", false)
-        ]));
+        navigation.Execute(Down, 10); // Folder2
+        navigation.Execute(Down, 10); // Folder3
+        navigation.Execute(Expand, 10)!.Complete(Folder3Listing());
 
-        // Enter Проекты and expand it
-        navigation.Execute(Expand, 10); // cursor -> Проекты (row 4)
-        navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([new("план.txt", false)]));
-        navigation.Execute(Expand, 10); // cursor -> план.txt (row 5)
-        pane.SelectedEntry!.Value.Entry.Name.Should().Be("план.txt");
+        // Expand Projects and select its file.
+        navigation.Execute(Expand, 10); // cursor -> Projects (row 4)
+        navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([new("plan.txt", false)]));
+        navigation.Execute(Expand, 10); // cursor -> plan.txt (row 5)
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("plan.txt");
         pane.SelectedEntry!.Value.Depth.Should().Be(2);
 
-        // First ← collapses Проекты and selects Проекты
+        // Collapse one level at a time.
         navigation.Execute(Collapse, 10);
         pane.Cursor.Should().Be(4);
-        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Проекты");
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Projects");
         pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Collapsed);
 
-        // Second ← from collapsed Проекты inside Папка3 collapses Папка3 and selects Папка3
         navigation.Execute(Collapse, 10);
         pane.Cursor.Should().Be(3);
-        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Папка3");
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Folder3");
         pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Collapsed);
 
-        // Sibling Папка1 is still expanded
+        // Sibling Folder1 is still expanded
         pane.EntryAt(0).BranchState.Should().Be(BranchState.Expanded);
         pane.EntryCount.Should().Be(5);
 
-        // Re-expanding Папка3 reads disk again and does not remember Проекты expansion
+        // Re-expanding Folder3 reads disk again and does not remember Projects expansion
         var reread = navigation.Execute(Expand, 10)!;
-        reread.Complete(new DirectoryListing([new("Проекты", true), new("заметки.txt", false)]));
+        reread.Complete(Folder3Listing());
         pane.EntryAt(4).BranchState.Should().Be(BranchState.Collapsed);
-
-        // ← on ordinary top-level row stays put
-        navigation.Execute(End, 10); // Папка4
-        var versionBefore = pane.ContentVersion;
-        navigation.Execute(Collapse, 10);
-        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Папка4");
-        pane.ContentVersion.Should().Be(versionBefore);
     }
 
     [Fact]
-    public void BranchUpAndDown_FollowNotesExampleAndParentPriority()
+    public void Collapse_OnCollapsedTopLevelFolderKeepsSelectionAndContent()
     {
         var navigation = Prepare(new Builder().WithSampleRoot());
         var pane = navigation.Left;
-
-        // Expand Папка3 (row 2)
-        navigation.Execute(Down, 10);
-        navigation.Execute(Down, 10);
-        navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([
-            new("Проекты", true),
-            new("заметки.txt", false)
-        ]));
-
-        // Expand Проекты (row 3)
-        navigation.Execute(Expand, 10);
-        navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([new("план.txt", false)]));
-
-        // Expand Папка4 (row 6)
         navigation.Execute(End, 10);
-        navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([new("doc.txt", false)]));
+        var versionBefore = pane.ContentVersion;
 
-        // Layout:
-        // 0: Папка1
-        // 1: Папка2
-        // 2: ▾ Папка3
-        // 3:   ▾ Проекты
-        // 4:     план.txt
-        // 5:   заметки.txt
-        // 6: ▾ Папка4
-        // 7:   doc.txt
-
-        // Put cursor on заметки.txt (row 5)
-        navigation.Execute(Up, 10);
-        pane.SelectedEntry!.Value.Entry.Name.Should().Be("заметки.txt");
-
-        // Ctrl+↑ from заметки.txt skips Проекты and selects direct parent Папка3 (row 2)
-        navigation.Execute(BranchUp, 10);
-        pane.Cursor.Should().Be(2);
-        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Папка3");
-        pane.EntryAt(3).BranchState.Should().Be(BranchState.Expanded); // Проекты still expanded
-
-        // Ctrl+↑ at top-level Папка3 with no expanded folder above stays at row 2
-        navigation.Execute(BranchUp, 10);
-        pane.Cursor.Should().Be(2);
-
-        // Ctrl+↓ from Папка3 goes to nested Проекты (row 3)
-        navigation.Execute(BranchDown, 10);
-        pane.Cursor.Should().Be(3);
-        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Проекты");
-
-        // Move back to заметки.txt (row 5), Ctrl+↓ goes to Папка4 (row 6)
-        navigation.Execute(Down, 10); // план.txt
-        navigation.Execute(Down, 10); // заметки.txt
-        navigation.Execute(BranchDown, 10);
-        pane.Cursor.Should().Be(6);
-        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Папка4");
-
-        // Ctrl+↓ at last expanded folder stops
-        navigation.Execute(BranchDown, 10);
-        pane.Cursor.Should().Be(6);
-
-        // Ctrl+↑ from top-level Папка4 goes to previous expanded folder in list order (Проекты, row 3)
-        navigation.Execute(BranchUp, 10);
-        pane.Cursor.Should().Be(3);
-        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Проекты");
-
-        // Ctrl+↑ from nested Проекты goes to direct parent Папка3 (row 2)
-        navigation.Execute(BranchUp, 10);
-        pane.Cursor.Should().Be(2);
-        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Папка3");
-
-        // From Папка3, ← collapses Папка3 together with nested Проекты
         navigation.Execute(Collapse, 10);
+
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Folder4");
+        pane.ContentVersion.Should().Be(versionBefore);
+    }
+
+    [Theory]
+    [InlineData("notes.txt", BranchUp, 2, "Folder3")]
+    [InlineData("Folder3", BranchUp, 2, "Folder3")]
+    [InlineData("Folder3", BranchDown, 3, "Projects")]
+    [InlineData("notes.txt", BranchDown, 6, "Folder4")]
+    [InlineData("Folder4", BranchDown, 6, "Folder4")]
+    [InlineData("Folder4", BranchUp, 3, "Projects")]
+    [InlineData("Projects", BranchUp, 2, "Folder3")]
+    public void BranchJump_PrefersParentThenFollowsExpandedFoldersInListOrder(
+        string startName, NavigationCommand command, int expectedRow, string expectedName)
+    {
+        var navigation = PrepareExpandedTree(startName);
+        var pane = navigation.Left;
+
+        navigation.Execute(command, 10);
+
+        pane.Cursor.Should().Be(expectedRow);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be(expectedName);
+        pane.EntryAt(3).BranchState.Should().Be(BranchState.Expanded);
+    }
+
+    [Fact]
+    public void Collapse_ExpandedParentHidesNestedBranchAndKeepsNextSiblingExpanded()
+    {
+        var navigation = PrepareExpandedTree("Folder3");
+        var pane = navigation.Left;
+
+        navigation.Execute(Collapse, 10);
+
         pane.Cursor.Should().Be(2);
         pane.EntryAt(2).BranchState.Should().Be(BranchState.Collapsed);
-        pane.EntryAt(3).Entry.Name.Should().Be("Папка4");
+        pane.EntryAt(3).Entry.Name.Should().Be("Folder4");
         pane.EntryAt(3).BranchState.Should().Be(BranchState.Expanded);
     }
 
@@ -212,12 +167,11 @@ public class DirectoryTreeNavigationTests
     }
 
     [Fact]
-    public void Expand_EmptyAndErrorBranchesBehavePerRulesAndAllowRetry()
+    public void Expand_EmptyFolderIgnoresSecondExpandAndCanBeCollapsed()
     {
         var navigation = Prepare(new Builder().WithSampleRoot());
         var pane = navigation.Left;
 
-        // Empty folder stays expanded and can be collapsed, second → does nothing.
         var emptyRequest = navigation.Execute(Expand, 10)!;
         emptyRequest.Complete(new DirectoryListing([]));
         pane.EntryAt(0).BranchState.Should().Be(BranchState.Empty);
@@ -228,8 +182,14 @@ public class DirectoryTreeNavigationTests
 
         navigation.Execute(Collapse, 10);
         pane.EntryAt(0).BranchState.Should().Be(BranchState.Collapsed);
+    }
 
-        // Failed folder loses expanded state and next → retries.
+    [Fact]
+    public void Expand_FailedReadCollapsesBranchAndRetryClearsError()
+    {
+        var navigation = Prepare(new Builder().WithSampleRoot());
+        var pane = navigation.Left;
+
         var failedRequest = navigation.Execute(Expand, 10)!;
         failedRequest.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
         pane.EntryAt(0).BranchState.Should().Be(BranchState.Collapsed);
@@ -249,7 +209,7 @@ public class DirectoryTreeNavigationTests
         var navigation = Prepare(new Builder().WithSampleRoot());
         var pane = navigation.Left;
 
-        // Viewport of 2 rows: move to Папка3 (row 2, Top = 1 -> bottom edge)
+        // Viewport of 2 rows: move to Folder3 (row 2, Top = 1 -> bottom edge)
         navigation.Execute(Down, 2);
         navigation.Execute(Down, 2);
         pane.Position().Should().Be((2, 1));
@@ -301,19 +261,19 @@ public class DirectoryTreeNavigationTests
         var navigation = Prepare(new Builder().WithSampleRoot());
         var pane = navigation.Left;
 
-        var req1 = navigation.Execute(Expand, 10)!; // Папка1 (row 0)
+        var req1 = navigation.Execute(Expand, 10)!; // Folder1 (row 0)
         navigation.Execute(Down, 10);
         navigation.Execute(Down, 10);
-        var req3 = navigation.Execute(Expand, 10)!; // Папка3 (row 2)
-        navigation.Execute(Down, 10); // Папка4 (row 3)
+        var req3 = navigation.Execute(Expand, 10)!; // Folder3 (row 2)
+        navigation.Execute(Down, 10); // Folder4 (row 3)
 
         // Complete req3 first, then req1
         req3.Complete(new DirectoryListing([new("three-a", false), new("three-b", false)]));
-        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Папка4");
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Folder4");
         pane.Cursor.Should().Be(5);
 
         req1.Complete(new DirectoryListing([new("one-a", false)]));
-        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Папка4");
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Folder4");
         pane.Cursor.Should().Be(6);
         pane.EntryAt(1).Entry.Name.Should().Be("one-a");
         pane.EntryAt(4).Entry.Name.Should().Be("three-a");
@@ -670,6 +630,36 @@ public class DirectoryTreeNavigationTests
         pane.EntryAt(2).BranchState.Should().Be(BranchState.Collapsed);
     }
 
+    private static DirectoryListing Folder3Listing() => new([
+        new("Projects", true),
+        new("notes.txt", false)
+    ]);
+
+    private static DirectoryNavigation PrepareExpandedTree(string startName)
+    {
+        var navigation = Prepare(new Builder().WithSampleRoot());
+        // Expand Folder3 (row 2)
+        navigation.Execute(Down, 10);
+        navigation.Execute(Down, 10);
+        navigation.Execute(Expand, 10)!.Complete(Folder3Listing());
+
+        // Expand Projects (row 3)
+        navigation.Execute(Expand, 10);
+        navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([new("plan.txt", false)]));
+
+        // Expand Folder4 (row 6)
+        navigation.Execute(End, 10);
+        navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([new("doc.txt", false)]));
+
+        navigation.Execute(Home, 10);
+        var pane = navigation.Left;
+        var startRow = Enumerable.Range(0, pane.EntryCount).Single(row => pane.EntryAt(row).Entry.Name == startName);
+        for (var row = 0; row < startRow; row++)
+            navigation.Execute(Down, 10);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be(startName);
+        return navigation;
+    }
+
     private static DirectoryNavigation Prepare(Builder data)
     {
         var navigation = new DirectoryNavigation("root");
@@ -705,7 +695,7 @@ public class DirectoryTreeNavigationTests
         public int ViewportRows { get; private set; } = 10;
         public (int? Cursor, int Top) Expected { get; private set; }
 
-        public Builder WithSampleRoot() => WithDirectories("Папка1", "Папка2", "Папка3", "Папка4");
+        public Builder WithSampleRoot() => WithDirectories("Folder1", "Folder2", "Folder3", "Folder4");
 
         public Builder WithDirectories(params string[] names)
         {

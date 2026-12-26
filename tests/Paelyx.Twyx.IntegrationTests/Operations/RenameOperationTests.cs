@@ -12,27 +12,30 @@ public class RenameOperationTests : IDisposable
     private readonly TempTestDirectory _temp = new();
     private readonly FileSystemOperations _ops = new();
 
-    [Fact]
-    public void Rename_SupportsRegularAndCaseOnlyRenameForFilesAndFolders()
+    [Theory]
+    [InlineData("file.txt", "File.txt")]
+    [InlineData("File.txt", "отчёт.txt")]
+    public void Rename_FilePreservesContentsAndUsesExactNewName(string originalName, string newName)
     {
-        var file = Path.Combine(_temp.RootPath, "file.txt");
-        File.WriteAllText(file, "content");
+        var source = Path.Combine(_temp.RootPath, originalName);
+        File.WriteAllText(source, "content");
 
-        var caseFileResult = _ops.Rename(file, "File.txt", isDirectory: false, CancellationToken.None);
-        caseFileResult.Succeeded.Should().BeTrue();
-        GetActualEntryName(_temp.RootPath, "File.txt").Should().Be("File.txt");
-        File.ReadAllText(Path.Combine(_temp.RootPath, "File.txt")).Should().Be("content");
+        var result = _ops.Rename(source, newName, isDirectory: false, CancellationToken.None);
 
-        var unicodeResult = _ops.Rename(Path.Combine(_temp.RootPath, "File.txt"), "отчёт.txt", isDirectory: false, CancellationToken.None);
-        unicodeResult.Succeeded.Should().BeTrue();
-        GetActualEntryName(_temp.RootPath, "отчёт.txt").Should().Be("отчёт.txt");
+        result.Succeeded.Should().BeTrue();
+        GetActualEntryName(_temp.RootPath, newName).Should().Be(newName);
+        File.ReadAllText(Path.Combine(_temp.RootPath, newName)).Should().Be("content");
+    }
 
+    [Fact]
+    public void Rename_CaseOnlyDirectoryRenamePreservesContents()
+    {
         var dir = Path.Combine(_temp.RootPath, "release.1.0");
         Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir, "inside.txt"), "ok");
 
-        var caseDirResult = _ops.Rename(dir, "Release.1.0", isDirectory: true, CancellationToken.None);
-        caseDirResult.Succeeded.Should().BeTrue();
+        var result = _ops.Rename(dir, "Release.1.0", isDirectory: true, CancellationToken.None);
+        result.Succeeded.Should().BeTrue();
         GetActualEntryName(_temp.RootPath, "Release.1.0").Should().Be("Release.1.0");
         File.ReadAllText(Path.Combine(_temp.RootPath, "Release.1.0", "inside.txt")).Should().Be("ok");
     }

@@ -30,21 +30,21 @@ public class DirectoryPaneFormatterTests
     [Fact]
     public void Entry_FormatsTreeIndentationMarkersAndInlineBranchStates()
     {
-        var expanded = new PaneEntry("root", new("Папка3", true), Depth: 0, BranchState.Expanded);
-        var nestedExpanded = new PaneEntry(@"root\Папка3", new("Проекты", true), Depth: 1, BranchState.Expanded);
-        var nestedFile = new PaneEntry(@"root\Папка3\Проекты", new("план.txt", false), Depth: 2);
-        var loading = new PaneEntry("root", new("Папка3", true), Depth: 0, BranchState.Loading);
-        var empty = new PaneEntry("root", new("Пустая", true), Depth: 0, BranchState.Empty);
-        var denied = new PaneEntry("root", new("Закрытая", true), Depth: 0, BranchState.Collapsed, DirectoryReadError.AccessDenied);
-        var failed = new PaneEntry("root", new("Сбой", true), Depth: 0, BranchState.Collapsed, DirectoryReadError.ReadFailed);
+        var expanded = new PaneEntry("root", new("Folder3", true), Depth: 0, BranchState.Expanded);
+        var nestedExpanded = new PaneEntry(@"root\Folder3", new("Projects", true), Depth: 1, BranchState.Expanded);
+        var nestedFile = new PaneEntry(@"root\Folder3\Projects", new("plan.txt", false), Depth: 2);
+        var loading = new PaneEntry("root", new("Folder3", true), Depth: 0, BranchState.Loading);
+        var empty = new PaneEntry("root", new("Empty", true), Depth: 0, BranchState.Empty);
+        var denied = new PaneEntry("root", new("Private", true), Depth: 0, BranchState.Collapsed, DirectoryReadError.AccessDenied);
+        var failed = new PaneEntry("root", new("Failed", true), Depth: 0, BranchState.Collapsed, DirectoryReadError.ReadFailed);
 
-        Entry(expanded, 20, selected: false).Should().Be("▾ Папка3\\");
-        Entry(nestedExpanded, 20, selected: false).Should().Be("  ▾ Проекты\\");
-        Entry(nestedFile, 20, selected: false).Should().Be("    план.txt");
-        Entry(loading, 30, selected: false).Should().Be("▾ Папка3\\  Loading…");
-        Entry(empty, 40, selected: false).Should().Be("▾ Пустая\\  Directory is empty");
-        Entry(denied, 30, selected: false).Should().Be("Закрытая\\  Access denied");
-        Entry(failed, 40, selected: false).Should().Be("Сбой\\  Could not read directory");
+        Entry(expanded, 20, selected: false).Should().Be("▾ Folder3\\");
+        Entry(nestedExpanded, 20, selected: false).Should().Be("  ▾ Projects\\");
+        Entry(nestedFile, 20, selected: false).Should().Be("    plan.txt");
+        Entry(loading, 30, selected: false).Should().Be("▾ Folder3\\  Loading…");
+        Entry(empty, 40, selected: false).Should().Be("▾ Empty\\  Directory is empty");
+        Entry(denied, 30, selected: false).Should().Be("Private\\  Access denied");
+        Entry(failed, 40, selected: false).Should().Be("Failed\\  Could not read directory");
     }
 
     [Theory]
@@ -73,10 +73,10 @@ public class DirectoryPaneFormatterTests
     {
         var entries = new[]
         {
-            new PaneEntry("root", new("Папка-文字-👩‍💻-e\u0301", true), Depth: 8, BranchState.Expanded),
-            new PaneEntry("root", new("Папка-文字-👩‍💻-e\u0301", true), Depth: 8, BranchState.Loading),
-            new PaneEntry("root", new("Папка-文字-👩‍💻-e\u0301", true), Depth: 8, BranchState.Collapsed, DirectoryReadError.AccessDenied),
-            new PaneEntry("root", new("файл-文字-👩‍💻.txt", false), Depth: 12)
+            new PaneEntry("root", new("Folder-文字-👩‍💻-e\u0301", true), Depth: 8, BranchState.Expanded),
+            new PaneEntry("root", new("Folder-文字-👩‍💻-e\u0301", true), Depth: 8, BranchState.Loading),
+            new PaneEntry("root", new("Folder-文字-👩‍💻-e\u0301", true), Depth: 8, BranchState.Collapsed, DirectoryReadError.AccessDenied),
+            new PaneEntry("root", new("file-文字-👩‍💻.txt", false), Depth: 12)
         };
 
         foreach (var entry in entries)

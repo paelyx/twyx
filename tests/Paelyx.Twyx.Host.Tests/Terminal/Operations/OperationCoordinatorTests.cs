@@ -213,7 +213,7 @@ public class OperationCoordinatorTests
     }
 
     [Fact]
-    public void DestinationDialog_ReportsProbeErrorInEnglishAndPreservesInput()
+    public void DestinationDialog_ReportsProbeErrorInEnglishAndPreservesCyrillicInput()
     {
         using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
         app.Keyboard.KeyBindings.Clear();
@@ -272,43 +272,30 @@ public class OperationCoordinatorTests
         using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
         app.Keyboard.KeyBindings.Clear();
 
-        var created = false;
+        const string folderName = "Release 1.2";
         var ops = new StubFileOperations();
         using var session = new NavigationSession(@"C:\Empty", (_, _) =>
-            created ? new DirectoryListing([new("Релиз 1.2", true)]) : new DirectoryListing([]));
+            ops.CreateDirCalls.Count == 0 ? new DirectoryListing([]) : new DirectoryListing([new(folderName, true)]));
         using var window = new MainWindow(session, TerminalTheme.Default) { App = app };
-        var posted = new Queue<Action>();
-        await session.StartAsync(posted.Enqueue, window.NavigationChanged);
-        while (posted.Count > 0) posted.Dequeue()();
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
         session.Left.Cursor.Should().BeNull();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default, ops, null, posted.Enqueue);
-
+        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default, ops, null, posted.Add);
         app.Invoke(() =>
         {
-            var dlg = (NewFolderDialog)app.TopRunnableView!;
-            dlg.InputField.Text = "Релиз 1.2";
+            ((NewFolderDialog)app.TopRunnableView!).InputField.Text = folderName;
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
         });
-        created = true;
         coordinator.HandleCommand(FileCommand.NewFolder);
+        CompleteFolderCreation(posted);
 
-        var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (DateTime.UtcNow < deadline)
-        {
-            while (posted.Count > 0) posted.Dequeue()();
-            if (session.Left.SelectedEntry is { Entry.Name: "Релиз 1.2" })
-                break;
-            await Task.Delay(10);
-        }
-
-        ops.CreateDirCalls.Should().ContainSingle().Which.Should().Be((@"C:\Empty", "Релиз 1.2"));
-        session.Left.Path.Should().Be(@"C:\Empty"); // did NOT enter the new folder
-        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("Релиз 1.2");
+        ops.CreateDirCalls.Should().ContainSingle().Which.Should().Be((@"C:\Empty", folderName));
+        session.Left.Path.Should().Be(@"C:\Empty");
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be(folderName);
         session.Left.SelectedEntry!.Value.Entry.IsDirectory.Should().BeTrue();
-        OperationMessageFormatter.FormatSuccessStatus(
-            FileOperationResult.Success(FileOperationKind.CreateDirectory, targetPath: @"C:\Empty\Релиз 1.2"))
-            .Should().Be("Created folder: Релиз 1.2");
+        window.FooterText.Should().Be("Created folder: Release 1.2");
     }
 
     [Fact]
@@ -405,15 +392,7 @@ public class OperationCoordinatorTests
 
         retried.Should().Be(!exit);
         if (!exit)
-        {
-            posted.TryTake(out var success, TimeSpan.FromSeconds(5)).Should().BeTrue();
-            success!();
-            for (var i = 0; i < 2; i++)
-            {
-                posted.TryTake(out var refresh, TimeSpan.FromSeconds(5)).Should().BeTrue();
-                refresh!();
-            }
-        }
+            CompleteFolderCreation(posted);
         coordinator.IsOperationRunning.Should().BeFalse();
         ops.CreateDirCalls.Select(call => call.Name).Should().Equal(exit ? ["exists"] : new[] { "exists", "unique" });
     }
@@ -429,7 +408,7 @@ public class OperationCoordinatorTests
         app.Driver!.SetScreenSize(80, 24);
         using var posted = new BlockingCollection<Action>();
         var folder = drive + new string('a', 90);
-        var input = transfer ? @"..\result.txt" : "новая";
+        var input = transfer ? @"..\result.txt" : "new folder";
         var expected = transfer ? Path.Combine(folder, "result.txt") : folder;
         string? preview = null;
         app.Iteration += (_, _) =>
@@ -472,7 +451,7 @@ public class OperationCoordinatorTests
         using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
         app.Keyboard.KeyBindings.Clear();
         app.Driver!.SetScreenSize(80, 24);
-        var paths = Enumerable.Range(1, 65).Select(i => $@"D:\папка\{i}").ToArray();
+        var paths = Enumerable.Range(1, 65).Select(i => $@"D:\Folder\{i}").ToArray();
         var pages = new List<string>();
         app.Iteration += (_, _) =>
         {
@@ -535,6 +514,17 @@ public class OperationCoordinatorTests
                 await Task.Delay(10);
             }
             throw new TimeoutException(window.FooterText);
+        }
+    }
+
+    private static void CompleteFolderCreation(BlockingCollection<Action> posted)
+    {
+        posted.TryTake(out var success, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        success!();
+        for (var i = 0; i < 2; i++)
+        {
+            posted.TryTake(out var refresh, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            refresh!();
         }
     }
 

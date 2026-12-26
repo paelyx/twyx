@@ -14,7 +14,7 @@ public class MoveOperationTests : IDisposable
     private readonly FileSystemOperations _ops = new();
 
     [Fact]
-    public void Move_SameVolumeMovesFileAndDirectoryWithoutOverwrite()
+    public void Move_SameVolumeTransfersFileContents()
     {
         var srcFile = Path.Combine(_temp.RootPath, "doc.txt");
         var dstDir = Path.Combine(_temp.RootPath, "dest");
@@ -27,10 +27,33 @@ public class MoveOperationTests : IDisposable
         result.Succeeded.Should().BeTrue();
         File.Exists(srcFile).Should().BeFalse();
         File.ReadAllText(dstFile).Should().Be("hello");
+    }
 
+    [Fact]
+    public void Move_SameVolumeTransfersDirectoryWithContents()
+    {
+        var source = Path.Combine(_temp.RootPath, "source");
+        var destination = Path.Combine(_temp.RootPath, "destination");
+        Directory.CreateDirectory(source);
+        File.WriteAllText(Path.Combine(source, "doc.txt"), "hello");
+
+        var result = _ops.Move(source, destination, _ => { }, CancellationToken.None);
+
+        result.Succeeded.Should().BeTrue();
+        Directory.Exists(source).Should().BeFalse();
+        File.ReadAllText(Path.Combine(destination, "doc.txt")).Should().Be("hello");
+    }
+
+    [Fact]
+    public void Move_ExistingDestinationPreservesBothFiles()
+    {
+        var dstFile = Path.Combine(_temp.RootPath, "doc.txt");
+        File.WriteAllText(dstFile, "hello");
         var conflictSrc = Path.Combine(_temp.RootPath, "other.txt");
         File.WriteAllText(conflictSrc, "other");
+
         var conflict = _ops.Move(conflictSrc, dstFile, _ => { }, CancellationToken.None);
+
         conflict.Succeeded.Should().BeFalse();
         conflict.ErrorCode.Should().Be(FileOperationErrorCode.NameAlreadyExists);
         File.ReadAllText(conflictSrc).Should().Be("other");
@@ -245,51 +268,60 @@ public class MoveOperationTests : IDisposable
     }
 
     [Fact]
-    public void CrossVolumeMove_RejectsReadOnlyBeforeAnyChangesAndHandlesLockedAndCancelledCleanup()
+    public void CrossVolumeMove_ReadOnlySourceStopsBeforeCopying()
     {
-        var roSrc = Path.Combine(_temp.RootPath, "ro.txt");
-        var roDst = Path.Combine(_temp.RootPath, "ro-dst.txt");
-        File.WriteAllText(roSrc, "protected");
-        File.SetAttributes(roSrc, FileAttributes.ReadOnly);
-        _temp.TrackReadOnlyFile(roSrc);
+        var source = Path.Combine(_temp.RootPath, "ro.txt");
+        var destination = Path.Combine(_temp.RootPath, "ro-dst.txt");
+        File.WriteAllText(source, "protected");
+        File.SetAttributes(source, FileAttributes.ReadOnly);
+        _temp.TrackReadOnlyFile(source);
 
-        var roResult = MoveEngine.ExecuteCrossVolumeMove(roSrc, roDst, isDirectory: false, _ => { }, CancellationToken.None);
-        roResult.Succeeded.Should().BeFalse();
-        roResult.ErrorCode.Should().Be(FileOperationErrorCode.ReadOnlyProtected);
-        File.Exists(roDst).Should().BeFalse();
+        var result = MoveEngine.ExecuteCrossVolumeMove(source, destination, isDirectory: false, _ => { }, CancellationToken.None);
+        result.Succeeded.Should().BeFalse();
+        result.ErrorCode.Should().Be(FileOperationErrorCode.ReadOnlyProtected);
+        File.Exists(destination).Should().BeFalse();
+        File.ReadAllText(source).Should().Be("protected");
+    }
 
-        var lockSrc = Path.Combine(_temp.RootPath, "locked.txt");
-        var lockDst = Path.Combine(_temp.RootPath, "locked-dst.txt");
-        File.WriteAllText(lockSrc, "locked-data");
+    [Fact]
+    public void CrossVolumeMove_SourceLockedBeforeVerificationPreservesBothFiles()
+    {
+        var source = Path.Combine(_temp.RootPath, "locked.txt");
+        var destination = Path.Combine(_temp.RootPath, "locked-dst.txt");
+        File.WriteAllText(source, "locked-data");
         FileStream? locker = null;
         try
         {
-            var lockResult = MoveEngine.ExecuteCrossVolumeMove(
-                lockSrc,
-                lockDst,
+            var result = MoveEngine.ExecuteCrossVolumeMove(
+                source,
+                destination,
                 isDirectory: false,
                 _ => { },
                 CancellationToken.None,
-                beforeVerificationHook: _ => locker = new FileStream(lockSrc, FileMode.Open, FileAccess.ReadWrite, FileShare.None));
+                beforeVerificationHook: _ => locker = new FileStream(source, FileMode.Open, FileAccess.ReadWrite, FileShare.None));
 
-            lockResult.Succeeded.Should().BeFalse();
-            lockResult.ErrorCode.Should().Be(FileOperationErrorCode.PartialCompletion);
-            File.Exists(lockSrc).Should().BeTrue();
-            File.ReadAllText(lockDst).Should().Be("locked-data");
+            result.Succeeded.Should().BeFalse();
+            result.ErrorCode.Should().Be(FileOperationErrorCode.PartialCompletion);
+            File.Exists(source).Should().BeTrue();
+            File.ReadAllText(destination).Should().Be("locked-data");
         }
         finally
         {
             locker?.Dispose();
         }
+    }
 
-        var cancelSrc = Path.Combine(_temp.RootPath, "cancel.bin");
-        var cancelDst = Path.Combine(_temp.RootPath, "cancel-dst.bin");
-        File.WriteAllBytes(cancelSrc, new byte[512 * 1024]);
+    [Fact]
+    public void CrossVolumeMove_CancelDuringVerificationPreservesBothFiles()
+    {
+        var source = Path.Combine(_temp.RootPath, "cancel.bin");
+        var destination = Path.Combine(_temp.RootPath, "cancel-dst.bin");
+        File.WriteAllBytes(source, new byte[512 * 1024]);
         using var cts = new CancellationTokenSource();
 
-        var cancelResult = MoveEngine.ExecuteCrossVolumeMove(
-            cancelSrc,
-            cancelDst,
+        var result = MoveEngine.ExecuteCrossVolumeMove(
+            source,
+            destination,
             isDirectory: false,
             p =>
             {
@@ -298,11 +330,11 @@ public class MoveOperationTests : IDisposable
             },
             cts.Token);
 
-        cancelResult.Succeeded.Should().BeFalse();
-        cancelResult.Cancelled.Should().BeTrue();
-        cancelResult.ErrorCode.Should().Be(FileOperationErrorCode.PartialCompletion);
-        File.Exists(cancelSrc).Should().BeTrue();
-        File.Exists(cancelDst).Should().BeTrue();
+        result.Succeeded.Should().BeFalse();
+        result.Cancelled.Should().BeTrue();
+        result.ErrorCode.Should().Be(FileOperationErrorCode.PartialCompletion);
+        File.Exists(source).Should().BeTrue();
+        File.Exists(destination).Should().BeTrue();
     }
 
     [Fact]

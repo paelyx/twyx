@@ -14,10 +14,10 @@ public class DestinationPathResolverTests
         return norm.ToUpperInvariant() switch
         {
             @"D:\WORK" => PathProbeKind.Directory,
-            @"D:\WORK\ПРОЕКТЫ" => PathProbeKind.Directory,
-            @"D:\WORK\ПРОЕКТЫ\АРХИВ.ZIP" => PathProbeKind.File,
-            @"D:\WORK\ПРОЕКТЫ\FOLDER" => PathProbeKind.Directory,
-            @"D:\WORK\ПРОЕКТЫ\FOLDER\SUB" => PathProbeKind.Directory,
+            @"D:\WORK\PROJECTS" => PathProbeKind.Directory,
+            @"D:\WORK\PROJECTS\ARCHIVE.ZIP" => PathProbeKind.File,
+            @"D:\WORK\PROJECTS\FOLDER" => PathProbeKind.Directory,
+            @"D:\WORK\PROJECTS\FOLDER\SUB" => PathProbeKind.Directory,
             @"E:\BACKUP" => PathProbeKind.Directory,
             @"E:\BACKUP\LOCKED" => PathProbeKind.Inaccessible,
             @"E:\BACKUP\2026" => PathProbeKind.Directory,
@@ -27,16 +27,16 @@ public class DestinationPathResolverTests
     }
 
     [Theory]
-    [InlineData(@"E:\Backup\архив.zip", @"E:\Backup\архив.zip")]
-    [InlineData("копия.zip", @"E:\Backup\копия.zip")]
-    [InlineData(@"2026\копия.zip", @"E:\Backup\2026\копия.zip")]
-    [InlineData("2026", @"E:\Backup\2026\архив.zip")]
-    [InlineData(@"2026\", @"E:\Backup\2026\архив.zip")]
-    [InlineData(@"E:\Backup\2026", @"E:\Backup\2026\архив.zip")]
-    public void Resolve_ResolvesValidInputsAccordingToTable(string input, string expected)
+    [InlineData(@"E:\Backup\archive.zip", @"E:\Backup\archive.zip")]
+    [InlineData("copy.zip", @"E:\Backup\copy.zip")]
+    [InlineData(@"2026\copy.zip", @"E:\Backup\2026\copy.zip")]
+    [InlineData("2026", @"E:\Backup\2026\archive.zip")]
+    [InlineData(@"2026\", @"E:\Backup\2026\archive.zip")]
+    [InlineData(@"E:\Backup\2026", @"E:\Backup\2026\archive.zip")]
+    public void Resolve_UsesExplicitFileNameOrAppendsSourceNameToDirectory(string input, string expected)
     {
         var result = DestinationPathResolver.Resolve(
-            @"D:\Work\Проекты\архив.zip",
+            @"D:\Work\Projects\archive.zip",
             @"E:\Backup",
             input,
             StubProbe);
@@ -56,13 +56,13 @@ public class DestinationPathResolverTests
     [InlineData(@"locked\copy.zip", FileOperationErrorCode.AccessDenied)]
     [InlineData(@"locked\", FileOperationErrorCode.AccessDenied)]
     [InlineData("existing.zip", FileOperationErrorCode.NameAlreadyExists)]
-    [InlineData(@"D:\Work\Проекты\архив.zip", FileOperationErrorCode.SameObject)]
+    [InlineData(@"D:\Work\Projects\archive.zip", FileOperationErrorCode.SameObject)]
     public void Resolve_RejectsInvalidAmbiguousMissingAndConflictingPaths(
         string input,
         FileOperationErrorCode expectedError)
     {
         var result = DestinationPathResolver.Resolve(
-            @"D:\Work\Проекты\архив.zip",
+            @"D:\Work\Projects\archive.zip",
             @"E:\Backup",
             input,
             StubProbe);
@@ -105,9 +105,9 @@ public class DestinationPathResolverTests
     public void Resolve_RejectsFolderInsideItself()
     {
         var result = DestinationPathResolver.Resolve(
-            @"D:\Work\Проекты\Folder",
-            @"D:\Work\Проекты\Folder\Sub",
-            @"D:\Work\Проекты\Folder\Sub\Copy",
+            @"D:\Work\Projects\Folder",
+            @"D:\Work\Projects\Folder\Sub",
+            @"D:\Work\Projects\Folder\Sub\Copy",
             StubProbe);
 
         result.IsValid.Should().BeFalse();
