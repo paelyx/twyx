@@ -120,7 +120,7 @@ internal static class CopyEngine
                 code,
                 sourcePath: displaySource,
                 targetPath: displayDest,
-                win32Error: ex.HResult & 0xFFFF,
+                win32Error: FileOperationResult.GetSystemErrorCode(ex),
                 failedPhase: FileOperationPhase.Copying);
             return CleanupAndFail(failResult, stagingPath, ownedTracker, beforeCleanupHookForTest);
         }
@@ -175,7 +175,10 @@ internal static class CopyEngine
                 return changed;
 
             if (dir.RelativePath.Length == 0)
+            {
+                state.CompleteItem(dir.Name); // The staging root was created by AllocateRoot.
                 continue;
+            }
 
             var stagedDir = Path.Combine(state.StagingPath, dir.RelativePath);
             if (!state.OwnedTracker.HoldParents(stagedDir, guard))
@@ -215,20 +218,7 @@ internal static class CopyEngine
                 dirRecords[dir] = dirRecord;
             }
 
-            state.CompletedItems++;
-            if (state.TotalBytes == 0)
-            {
-                state.ReportProgress(new FileOperationProgress(
-                    state.Kind,
-                    FileOperationPhase.Copying,
-                    dir.Name,
-                    0,
-                    0,
-                    state.CompletedItems,
-                    state.TotalItems,
-                    IsIndeterminate: false,
-                    CanCancel: true));
-            }
+            state.CompleteItem(dir.Name);
         }
 
         // Copy each file via CopyFileExW with COPY_FILE_FAIL_IF_EXISTS.
@@ -241,7 +231,6 @@ internal static class CopyEngine
                 return copyErr;
 
             state.CompletedBytes += file.Size;
-            state.CompletedItems++;
 
             if (state.CopiedFiles is not null)
             {
@@ -325,6 +314,9 @@ internal static class CopyEngine
                 return Win32Constants.ProgressCancel;
             }
 
+            if (state.TotalBytes == 0)
+                return Win32Constants.ProgressContinue;
+
             var totalSoFar = state.CompletedBytes + totalBytesTransferred;
             var elapsed = state.Stopwatch.Elapsed.TotalSeconds;
             var bps = elapsed >= 0.05 ? totalSoFar / elapsed : (double?)null;
@@ -358,6 +350,7 @@ internal static class CopyEngine
                 return Mismatch() with { CleanupFailedPath = destFile };
 
             createdDestId = verified;
+            state.CompleteItem(file.Name);
             return null;
         }
 
@@ -451,6 +444,14 @@ internal static class CopyEngine
         public List<CopiedFileRecord>? CopiedFiles { get; } = copiedFiles;
         public List<CopiedDirectoryRecord>? CopiedDirs { get; } = copiedDirs;
         public long CompletedBytes { get; set; }
-        public int CompletedItems { get; set; }
+        public int CompletedItems { get; private set; }
+
+        public void CompleteItem(string name)
+        {
+            CompletedItems++;
+            if (TotalBytes == 0)
+                ReportProgress(new FileOperationProgress(Kind, FileOperationPhase.Copying, name,
+                    0, 0, CompletedItems, TotalItems, IsIndeterminate: false, CanCancel: true));
+        }
     }
 }

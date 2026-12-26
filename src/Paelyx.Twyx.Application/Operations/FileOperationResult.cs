@@ -20,6 +20,9 @@ public sealed record FileOperationResult(
     DeletionTarget? PreparedDeletion = null,
     MoveStopReason? MoveStopReason = null)
 {
+    public static int GetSystemErrorCode(Exception exception) =>
+        (uint)exception.HResult >> 16 == 0x8007 ? exception.HResult & 0xFFFF : exception.HResult;
+
     public static FileOperationResult Success(
         FileOperationKind kind,
         string? sourcePath = null,

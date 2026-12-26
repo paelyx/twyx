@@ -28,6 +28,7 @@ internal abstract class NamePromptDialog : TwyxDialog
 
         var pathLabel = new Label
         {
+            HotKeySpecifier = new System.Text.Rune(0xffff),
             X = 1,
             Y = 1,
             Width = Dim.Fill(1),
@@ -36,6 +37,7 @@ internal abstract class NamePromptDialog : TwyxDialog
 
         _errorLabel = new Label
         {
+            HotKeySpecifier = new System.Text.Rune(0xffff),
             X = 1,
             Y = 5,
             Width = Dim.Fill(1),

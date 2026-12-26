@@ -18,11 +18,12 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
         long ContentVersion,
         string TitlePath,
         DirectoryReadError? OpenError,
+        DirectoryReadError? RefreshError,
         int Top,
         int? Highlight)
     {
         public bool TitleChanged(Snapshot other) =>
-            TitlePath != other.TitlePath || OpenError != other.OpenError;
+            TitlePath != other.TitlePath || OpenError != other.OpenError || RefreshError != other.RefreshError;
 
         public bool SameVisibleWindow(Snapshot other) =>
             Top == other.Top &&
@@ -58,7 +59,8 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
             pane.VisibleListing,
             pane.ContentVersion,
             pane.LoadingPath ?? pane.Path,
-            pane.OpenError ?? pane.RefreshError,
+            pane.OpenError,
+            pane.RefreshError,
             pane.Top,
             active ? pane.Cursor : null);
 

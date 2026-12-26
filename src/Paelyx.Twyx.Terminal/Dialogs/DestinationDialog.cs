@@ -53,6 +53,7 @@ internal sealed class DestinationDialog : TwyxDialog
 
         var sourceLabel = new Label
         {
+            HotKeySpecifier = new System.Text.Rune(0xffff),
             X = 1,
             Y = 1,
             Width = Dim.Fill(1),
@@ -76,6 +77,7 @@ internal sealed class DestinationDialog : TwyxDialog
 
         _previewLabel = new Label
         {
+            HotKeySpecifier = new System.Text.Rune(0xffff),
             X = 1,
             Y = 5,
             Width = Dim.Fill(1),
@@ -84,6 +86,7 @@ internal sealed class DestinationDialog : TwyxDialog
 
         _errorLabel = new Label
         {
+            HotKeySpecifier = new System.Text.Rune(0xffff),
             X = 1,
             Y = 7,
             Width = Dim.Fill(1),
@@ -288,6 +291,7 @@ internal sealed class DestinationDialog : TwyxDialog
         FileOperationErrorCode.SameObject => "Source and destination are the same path.",
         FileOperationErrorCode.DestinationInsideSource => "Cannot place a folder inside itself.",
         FileOperationErrorCode.ParentNotFound => "Destination folder does not exist.",
+        FileOperationErrorCode.AccessDenied => "Access denied.",
         FileOperationErrorCode.IoError => "Could not check the destination path.",
         _ => "Invalid destination path."
     };

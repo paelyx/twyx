@@ -19,6 +19,7 @@ public class DestinationPathResolverTests
             @"D:\WORK\ПРОЕКТЫ\FOLDER" => PathProbeKind.Directory,
             @"D:\WORK\ПРОЕКТЫ\FOLDER\SUB" => PathProbeKind.Directory,
             @"E:\BACKUP" => PathProbeKind.Directory,
+            @"E:\BACKUP\LOCKED" => PathProbeKind.Inaccessible,
             @"E:\BACKUP\2026" => PathProbeKind.Directory,
             @"E:\BACKUP\EXISTING.ZIP" => PathProbeKind.File,
             _ => PathProbeKind.Missing
@@ -52,6 +53,8 @@ public class DestinationPathResolverTests
     [InlineData(@"\name.zip", FileOperationErrorCode.InvalidPath)]
     [InlineData(@"missing\", FileOperationErrorCode.ParentNotFound)]
     [InlineData(@"missing\copy.zip", FileOperationErrorCode.ParentNotFound)]
+    [InlineData(@"locked\copy.zip", FileOperationErrorCode.AccessDenied)]
+    [InlineData(@"locked\", FileOperationErrorCode.AccessDenied)]
     [InlineData("existing.zip", FileOperationErrorCode.NameAlreadyExists)]
     [InlineData(@"D:\Work\Проекты\архив.zip", FileOperationErrorCode.SameObject)]
     public void Resolve_RejectsInvalidAmbiguousMissingAndConflictingPaths(

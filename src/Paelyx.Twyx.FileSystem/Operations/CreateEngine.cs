@@ -48,7 +48,7 @@ internal static class CreateEngine
         }
         catch (IOException ex)
         {
-            var win32 = ex.HResult & 0xFFFF;
+            var win32 = FileOperationResult.GetSystemErrorCode(ex);
             if (win32 is Win32Constants.ErrorFileExists or Win32Constants.ErrorAlreadyExists ||
                 ReparsePointInspector.Inspect(targetPath).Exists)
             {

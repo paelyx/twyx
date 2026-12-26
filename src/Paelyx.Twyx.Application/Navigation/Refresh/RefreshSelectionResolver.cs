@@ -11,7 +11,8 @@ internal static class RefreshSelectionResolver
         OperationRefreshPlan plan,
         PaneEntry? previousEntry,
         int? oldCursor,
-        int oldTop)
+        int oldTop,
+        string? refreshedPath)
     {
         if (tree.Count == 0)
             return (null, 0);
@@ -21,6 +22,7 @@ internal static class RefreshSelectionResolver
             ReferenceEquals(anchor.Pane, pane) &&
             pane.UserNavigationVersion == anchor.UserNavigationVersion;
 
+        var pathRename = plan.RenamedPath;
         if (isUnchangedOrigin)
         {
             if (plan.SelectionKind == RefreshSelectionKind.SelectName &&
@@ -33,8 +35,11 @@ internal static class RefreshSelectionResolver
 
             if (plan.SelectionKind == RefreshSelectionKind.KeepPositionAfterRemoval)
             {
-                var desiredIndex = plan.OriginAnchor!.CursorIndex ?? oldCursor ?? 0;
-                return (Math.Clamp(desiredIndex, 0, tree.Count - 1), oldTop);
+                if (refreshedPath == plan.OriginAnchor!.ParentPath)
+                    return (Math.Clamp(oldCursor ?? 0, 0, tree.Count - 1), oldTop);
+
+                // Refreshing the destination must not move selection away from the source branch.
+                pathRename = null;
             }
         }
 
@@ -43,13 +48,13 @@ internal static class RefreshSelectionResolver
             var lookupParent = current.ParentPath;
             var lookupName = current.Entry.Name;
 
-            if (plan.RenamedPath is { } rename &&
+            if (pathRename is { } rename &&
                 current.FullPath == rename.OldPath)
             {
                 lookupParent = PathComparison.GetParentPath(rename.NewPath) ?? lookupParent;
                 lookupName = PathComparison.GetEntryName(rename.NewPath);
             }
-            else if (plan.RenamedPath is { } prefixRename &&
+            else if (pathRename is { } prefixRename &&
                      PathComparison.TryRewritePrefix(lookupParent, prefixRename.OldPath, prefixRename.NewPath, out var newParent))
             {
                 lookupParent = newParent;

@@ -28,11 +28,13 @@ internal static class DeleteTreeScanner
         {
             token.ThrowIfCancellationRequested();
             var (currentDir, currentDirId, depth) = queue.Dequeue();
-            if (!FileIdentity.TryGet(currentDir, out var currentId) || !FileIdentity.SameId(currentId, currentDirId))
+            using var guard = new DirectoryGuard();
+            var guardError = guard.HoldChain(currentDir, expected: currentDirId);
+            if (guardError != FileOperationErrorCode.None)
             {
                 return FileOperationResult.Failure(
                     FileOperationKind.DeletePermanently,
-                    FileOperationErrorCode.VerificationMismatch,
+                    guardError,
                     sourcePath: currentDir,
                     refreshPlan: new OperationRefreshPlan([rootParentDir]));
             }
@@ -64,6 +66,15 @@ internal static class DeleteTreeScanner
                         fullChild,
                         null,
                         FileOperationPhase.Scanning);
+                    return false;
+                }
+
+                if (((attrs ^ childId.Attributes) & Win32Constants.FileAttributeDirectory) != 0 ||
+                    !DirectoryGuard.IsSupported(fullChild, childId))
+                {
+                    entryError = FileOperationResult.Failure(
+                        FileOperationKind.DeletePermanently, FileOperationErrorCode.VerificationMismatch,
+                        sourcePath: fullChild, failedPhase: FileOperationPhase.Scanning);
                     return false;
                 }
 

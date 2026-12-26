@@ -51,6 +51,7 @@ internal sealed class BranchNode(BranchNode? parent, int indexInParent, string p
         Error = error;
         State = BranchState.Collapsed;
         Listing = null;
+        NeedsRefreshAfterLoad = false;
         if (cancelChildren)
             CancelChildren();
     }

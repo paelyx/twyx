@@ -21,7 +21,7 @@ internal sealed class OperationCoordinator : IDisposable
     private readonly ModalDialogHost _modals;
     private readonly Dictionary<long, OperationContext> _contexts = [];
 
-    private Timer? _statusClearTimer;
+    private object? _statusTimeout;
     private FileOperationProgress? _latestProgress;
     private int _spinnerTick;
     private bool _exitPending;
@@ -340,11 +340,8 @@ internal sealed class OperationCoordinator : IDisposable
             return;
 
         _latestProgress = progress;
-        if (progress is null || progress.Phase == FileOperationPhase.Cancelling)
-            ClearStatusTimer();
-
-        if (_statusClearTimer is null)
-            DrawProgress();
+        ClearStatusTimer();
+        DrawProgress();
     }
 
     private void DrawProgress()
@@ -441,25 +438,25 @@ internal sealed class OperationCoordinator : IDisposable
     {
         ClearStatusTimer();
         _window.SetFooterText(text);
-        Timer? timer = null;
-        _statusClearTimer = timer = new Timer(_ =>
+        object? timeout = null;
+        _statusTimeout = timeout = _app.AddTimeout(TimeSpan.FromSeconds(3), () =>
         {
-            _post(() =>
+            if (!_disposed && _statusTimeout == timeout)
             {
-                if (_disposed || _statusClearTimer != timer)
-                    return;
-
-                ClearStatusTimer();
+                _statusTimeout = null;
                 DrawProgress();
-            });
-        }, null, TimeSpan.FromSeconds(3), System.Threading.Timeout.InfiniteTimeSpan);
+            }
+            return false;
+        });
     }
 
     private void ClearStatusTimer()
     {
-        var timer = _statusClearTimer;
-        _statusClearTimer = null;
-        timer?.Dispose();
+        if (_statusTimeout is { } timeout)
+        {
+            _statusTimeout = null;
+            _app.RemoveTimeout(timeout);
+        }
     }
 
     public void Dispose()

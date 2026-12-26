@@ -31,7 +31,11 @@ public static class DestinationPathResolver
         if (candidate is null || string.IsNullOrEmpty(sourceName))
             return Invalid(FileOperationErrorCode.InvalidPath);
 
-        var appendName = Probe(candidate) == PathProbeKind.Directory;
+        var candidateKind = Probe(candidate);
+        if (candidateKind == PathProbeKind.Inaccessible)
+            return Invalid(FileOperationErrorCode.AccessDenied);
+
+        var appendName = candidateKind == PathProbeKind.Directory;
         if (!appendName && input.EndsWith('\\'))
             return Invalid(FileOperationErrorCode.ParentNotFound);
 
@@ -42,7 +46,10 @@ public static class DestinationPathResolver
         var parentDir = PathComparison.GetParentPath(resolved);
         if (string.IsNullOrEmpty(parentDir))
             return Invalid(FileOperationErrorCode.InvalidPath);
-        if (Probe(parentDir) != PathProbeKind.Directory)
+        var parentKind = appendName ? candidateKind : Probe(parentDir);
+        if (parentKind == PathProbeKind.Inaccessible)
+            return Invalid(FileOperationErrorCode.AccessDenied);
+        if (parentKind != PathProbeKind.Directory)
             return Invalid(FileOperationErrorCode.ParentNotFound);
 
         if (PathComparison.AreEqual(sourcePath, resolved))
@@ -51,7 +58,10 @@ public static class DestinationPathResolver
         if (Probe(sourcePath) == PathProbeKind.Directory && PathComparison.IsSameOrDescendant(resolved, sourcePath))
             return Invalid(FileOperationErrorCode.DestinationInsideSource);
 
-        if (Probe(resolved) is PathProbeKind.File or PathProbeKind.Directory or PathProbeKind.UnsupportedReparsePoint)
+        var resolvedKind = appendName ? Probe(resolved) : candidateKind;
+        if (resolvedKind == PathProbeKind.Inaccessible)
+            return Invalid(FileOperationErrorCode.AccessDenied);
+        if (resolvedKind is PathProbeKind.File or PathProbeKind.Directory or PathProbeKind.UnsupportedReparsePoint)
             return new(false, resolved, FileOperationErrorCode.NameAlreadyExists, TargetAlreadyExists: true);
 
         return new(true, resolved, AppendedSourceName: appendName);

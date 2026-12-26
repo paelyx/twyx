@@ -145,6 +145,32 @@ public class DeleteOperationTests : IDisposable
     }
 
     [Fact]
+    public void DeletePermanently_PinsDirectoryDuringScanAndReleasesItOnCancellation()
+    {
+        var root = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "tree")).FullName;
+        var child = Directory.CreateDirectory(Path.Combine(root, "sub")).FullName;
+        File.WriteAllText(Path.Combine(child, "file"), "keep");
+        var moved = Path.Combine(_temp.RootPath, "moved");
+        using var cancel = new CancellationTokenSource();
+
+        var checkedLock = false;
+        var result = DeleteEngine.ExecuteDeletePermanently(Prepare(root, true), progress =>
+        {
+            if (progress.Phase != FileOperationPhase.Scanning || progress.TotalItems != 3)
+                return;
+
+            var replace = () => Directory.Move(child, moved);
+            replace.Should().Throw<IOException>();
+            checkedLock = true;
+        }, cancel.Token, cancel.Cancel);
+
+        checkedLock.Should().BeTrue();
+        result.Cancelled.Should().BeTrue();
+        Directory.Move(child, moved);
+        File.ReadAllText(Path.Combine(moved, "file")).Should().Be("keep");
+    }
+
+    [Fact]
     public void DeletePermanently_StopsWithoutDeletingWhenFileReplacedBetweenScanAndDelete()
     {
         var target = Path.Combine(_temp.RootPath, "swap-me.txt");

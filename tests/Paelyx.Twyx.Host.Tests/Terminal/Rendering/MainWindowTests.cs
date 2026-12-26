@@ -366,6 +366,24 @@ public class MainWindowTests : IDisposable
         await Step(SwitchPane);
     }
 
+    [Fact]
+    public async Task Draw_RestoresRetryHintAfterMatchingOpenErrorClears()
+    {
+        await Prepare(Listing(2), width: 100);
+        var denied = DirectoryListing.Failure(DirectoryReadError.AccessDenied);
+        _reads.Enqueue(denied);
+        await Step(Refresh);
+        CompleteRead();
+        _reads.Enqueue(denied);
+        await Step(Open);
+        CompleteRead();
+
+        await Step(Down);
+
+        _session.Left.OpenError.Should().BeNull();
+        _session.Left.RefreshError.Should().Be(DirectoryReadError.AccessDenied);
+    }
+
     private static DirectoryListing Listing(int count) =>
         new([.. Enumerable.Range(0, count).Select(i =>
             new DirectoryEntry($"file-{i}-\u6587A\uFF9E\U0001F469\u200D\U0001F4BBe\u0301", true))]);

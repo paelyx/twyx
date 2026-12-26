@@ -10,6 +10,18 @@ public class SettingsLoaderTests : IDisposable
 {
     private readonly DirectoryInfo _tempDir = Directory.CreateTempSubdirectory("twyx-settings-");
 
+    [Theory]
+    [InlineData("/* comment */")]
+    [InlineData(",")]
+    public void Parse_OnlyUserSettingsAllowCommentsAndTrailingCommas(string extra)
+    {
+        var json = SettingsLoader.ReadEmbeddedDefaults().TrimEnd()[..^1] + extra + "}";
+
+        SettingsParser.Parse(json, "settings.json", TerminalSettings.Default, strictEmbedded: true)
+            .Warning.Should().NotBeNull();
+        SettingsLoader.Parse(json, "settings.json").Warning.Should().BeNull();
+    }
+
     [Fact]
     public void Load_CreatesDefaultSettingsOnFirstRunWithoutOverwritingExisting()
     {

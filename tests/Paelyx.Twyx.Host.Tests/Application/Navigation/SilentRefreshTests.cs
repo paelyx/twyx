@@ -12,6 +12,69 @@ namespace Paelyx.Twyx.Host.Tests.Application.Navigation;
 public class SilentRefreshTests
 {
     [Fact]
+    public void Refresh_FailedExpansionDiscardsDeferredRefresh()
+    {
+        var nav = new DirectoryNavigation(@"D:\root");
+        nav.InitialRead.Complete(new([new("sub", true)]));
+        var read = nav.Execute(Expand, 10)!;
+        var followUps = new List<DirectoryReadRequest>();
+        var scope = new RefreshScope(new([read.Path]));
+        nav.Active.PrepareSilentRefresh(scope, followUps.Add).Should().BeEmpty();
+
+        read.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+
+        followUps.Should().BeEmpty();
+        nav.Active.EntryAt(0).IsExpanded.Should().BeFalse();
+        nav.Active.EntryAt(0).BranchError.Should().Be(DirectoryReadError.AccessDenied);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Refresh_MoveAcrossBranchesKeepsNeighbourRegardlessOfReadOrder(bool destinationFirst)
+    {
+        var nav = new DirectoryNavigation(@"D:\root");
+        nav.InitialRead.Complete(new([new("dst", true), new("src", true)]));
+        var pane = nav.Active;
+        nav.Execute(Expand, 10)!.Complete(new([]));
+        nav.Execute(Down, 10);
+        nav.Execute(Expand, 10)!.Complete(new([new("item", false), new("next", false)]));
+        nav.Execute(Down, 10);
+        var rename = new PathRename(@"D:\root\src\item", @"D:\root\dst\item");
+        var scope = new RefreshScope(new([@"D:\root\src", @"D:\root\dst"], pane.CaptureAnchor(),
+            RefreshSelectionKind.KeepPositionAfterRemoval, RenamedPath: rename));
+        pane.ApplyPathRewrite(rename);
+        var reads = pane.PrepareSilentRefresh(scope, _ => { });
+        var source = reads.Single(r => r.Path == @"D:\root\src");
+        var destination = reads.Single(r => r.Path == @"D:\root\dst");
+
+        if (destinationFirst)
+            destination.Complete(new([new("item", false)]));
+        source.Complete(new([new("next", false)]));
+        if (!destinationFirst)
+            destination.Complete(new([new("item", false)]));
+
+        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\src\next");
+    }
+
+    [Fact]
+    public void Refresh_DeleteUsesCursorShiftedByDelayedExpansion()
+    {
+        var nav = new DirectoryNavigation(@"D:\root");
+        nav.InitialRead.Complete(new([new("sub", true), new("item", false), new("next", false)]));
+        var pending = nav.Execute(Expand, 10)!;
+        nav.Execute(Down, 10);
+        var pane = nav.Active;
+        var scope = new RefreshScope(new([pane.Path], pane.CaptureAnchor(), RefreshSelectionKind.KeepPositionAfterRemoval));
+        var refresh = pane.PrepareSilentRefresh(scope, _ => { }).Single();
+
+        pending.Complete(new([new("child", false)]));
+        refresh.Complete(new([new("sub", true), new("next", false)]));
+
+        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\next");
+    }
+
+    [Fact]
     public void PathComparison_RespectsSegmentBoundaries()
     {
         PathComparison.IsSameOrDescendant(@"D:\Work", @"D:\Work").Should().BeTrue();

@@ -10,7 +10,8 @@ internal static class SettingsParser
 {
     private const int SupportedSchemaVersion = 1;
 
-    private static readonly JsonDocumentOptions ParseOptions = new()
+    private static readonly JsonDocumentOptions EmbeddedOptions = new() { AllowDuplicateProperties = false };
+    private static readonly JsonDocumentOptions UserOptions = new()
     {
         CommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true,
@@ -27,7 +28,7 @@ internal static class SettingsParser
         var showKeyHints = defaults.ShowKeyHints;
         try
         {
-            using var document = JsonDocument.Parse(json, ParseOptions);
+            using var document = JsonDocument.Parse(json, strictEmbedded ? EmbeddedOptions : UserOptions);
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
                 return Fallback(path, "Settings root must be a JSON object.", defaults);

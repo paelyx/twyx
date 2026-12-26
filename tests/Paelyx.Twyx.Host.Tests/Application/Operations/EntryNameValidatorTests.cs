@@ -38,6 +38,12 @@ public class EntryNameValidatorTests
     [InlineData("CON.txt", NameValidationError.ReservedDeviceName)]
     [InlineData("NUL.md", NameValidationError.ReservedDeviceName)]
     [InlineData("COM1.log", NameValidationError.ReservedDeviceName)]
+    [InlineData("COM¹.log", NameValidationError.ReservedDeviceName)]
+    [InlineData("com²", NameValidationError.ReservedDeviceName)]
+    [InlineData("COM³ .txt", NameValidationError.ReservedDeviceName)]
+    [InlineData("lpt¹", NameValidationError.ReservedDeviceName)]
+    [InlineData("LPT².log", NameValidationError.ReservedDeviceName)]
+    [InlineData("LPT³ .txt", NameValidationError.ReservedDeviceName)]
     [InlineData("lpt9.dat", NameValidationError.ReservedDeviceName)]
     [InlineData("AUX .txt", NameValidationError.ReservedDeviceName)]
     public void ValidateSingleName_RejectsInvalidAndReservedNames(string name, NameValidationError expected)

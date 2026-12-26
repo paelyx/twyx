@@ -12,6 +12,27 @@ public class CopyOperationTests : IDisposable
     private readonly TempTestDirectory _temp = new();
     private readonly FileSystemOperations _ops = new();
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void Copy_ZeroByteTreeReportsEveryCompletedItemIncludingRoot(int count)
+    {
+        var source = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "source")).FullName;
+        if (count >= 2)
+            Directory.CreateDirectory(Path.Combine(source, "empty"));
+        if (count == 3)
+            File.WriteAllBytes(Path.Combine(source, "file"), []);
+        var progress = new List<FileOperationProgress>();
+
+        var result = _ops.Copy(source, Path.Combine(_temp.RootPath, "copy"), progress.Add, CancellationToken.None);
+
+        result.Succeeded.Should().BeTrue();
+        var copying = progress.Where(p => p.Phase == FileOperationPhase.Copying).ToArray();
+        copying.Select(p => p.ItemsProcessed).Should().Equal(Enumerable.Range(1, count));
+        copying.Should().OnlyContain(p => p.TotalItems == count);
+    }
+
     [Fact]
     public void Copy_SingleLargeFileReportsProgressAndMatchesByteForByte()
     {

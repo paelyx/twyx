@@ -154,7 +154,7 @@ public sealed class FileOperationRunner : IDisposable
             result = FileOperationResult.Failure(
                 kind,
                 FileOperationErrorCode.IoError,
-                win32Error: ex.HResult & 0xFFFF);
+                win32Error: FileOperationResult.GetSystemErrorCode(ex));
         }
         finally
         {

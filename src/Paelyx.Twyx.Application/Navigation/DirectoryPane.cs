@@ -381,7 +381,7 @@ public sealed class DirectoryPane
         if (node == tree.Root)
             RefreshError = null;
 
-        ApplyResolvedSelection(tree, plan, currentEntry, oldCursor, oldTop);
+        ApplyResolvedSelection(tree, plan, currentEntry, oldCursor, oldTop, node.Path);
         ContentVersion++;
         return true;
     }
@@ -391,9 +391,10 @@ public sealed class DirectoryPane
         OperationRefreshPlan plan,
         PaneEntry? previousEntry,
         int? oldCursor,
-        int oldTop)
+        int oldTop,
+        string? refreshedPath = null)
     {
-        var (cursor, top) = RefreshSelectionResolver.Resolve(this, tree, plan, previousEntry, oldCursor, oldTop);
+        var (cursor, top) = RefreshSelectionResolver.Resolve(this, tree, plan, previousEntry, oldCursor, oldTop, refreshedPath);
         _viewport.SetSelection(cursor, top);
         if (cursor is not null)
             _viewport.EnsureVisible(tree.Count, _viewport.Rows);

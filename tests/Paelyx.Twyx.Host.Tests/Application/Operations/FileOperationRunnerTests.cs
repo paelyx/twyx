@@ -6,6 +6,21 @@ namespace Paelyx.Twyx.Host.Tests.Application.Operations;
 
 public class FileOperationRunnerTests
 {
+    [Theory]
+    [InlineData(unchecked((int)0x80070005), 5)]
+    [InlineData(unchecked((int)0x80131509), unchecked((int)0x80131509))]
+    public async Task Runner_ExtractsOnlyWin32ErrorCodes(int hresult, int expected)
+    {
+        var done = new TaskCompletionSource<FileOperationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var runner = new FileOperationRunner(action => action(), _ => { }, (_, result) => done.SetResult(result));
+
+        runner.TryStart(FileOperationKind.Copy, (_, _) => throw new IOException("Failure", hresult), out _)
+            .Should().BeTrue();
+
+        var result = await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        result.Win32Error.Should().Be(expected);
+    }
+
     [Fact]
     public async Task Runner_RunsOneOperationAtATimeAndSupportsCancellation()
     {
