@@ -95,4 +95,49 @@ public class KeyboardInputTests
         KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.AltMask | KeyCode.ShiftMask)).Should().BeNull();
         KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.CtrlMask | KeyCode.AltMask | KeyCode.ShiftMask)).Should().BeNull();
     }
+
+    [Theory]
+    [InlineData(KeyCode.D1 | KeyCode.AltMask, KeyCode.Null, PaneSide.Left)]
+    [InlineData(KeyCode.D2 | KeyCode.AltMask, KeyCode.Null, PaneSide.Right)]
+    [InlineData((KeyCode)'!' | KeyCode.AltMask, KeyCode.D1, PaneSide.Left)]
+    [InlineData((KeyCode)'"' | KeyCode.AltMask, KeyCode.D2, PaneSide.Right)]
+    [InlineData(KeyCode.D1, KeyCode.Null, null)]
+    [InlineData(KeyCode.D1 | KeyCode.CtrlMask, KeyCode.Null, null)]
+    [InlineData(KeyCode.D1 | KeyCode.ShiftMask, KeyCode.Null, null)]
+    [InlineData(KeyCode.D1 | KeyCode.AltMask | KeyCode.CtrlMask, KeyCode.Null, null)]
+    [InlineData(KeyCode.D1 | KeyCode.AltMask | KeyCode.ShiftMask, KeyCode.Null, null)]
+    [InlineData(KeyCode.D2 | KeyCode.AltMask | KeyCode.CtrlMask, KeyCode.Null, null)]
+    [InlineData(KeyCode.D2 | KeyCode.AltMask | KeyCode.ShiftMask, KeyCode.Null, null)]
+    public void GetDriveSelectorSide_MapsAlt1AndAlt2AcrossLayoutsAndRejectsOtherModifiers(
+        KeyCode code, KeyCode baseLayout, PaneSide? expected)
+    {
+        var key = new Key(code) { BaseLayoutKeyCode = baseLayout };
+
+        KeyboardInput.GetDriveSelectorSide(key).Should().Be(expected);
+        KeyboardInput.GetNavigationCommand(key).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(KeyCode.E, KeyCode.Null, 'E')]
+    [InlineData((KeyCode)'у', (KeyCode)'e', 'E')]
+    [InlineData(KeyCode.E | KeyCode.ShiftMask, KeyCode.Null, null)]
+    [InlineData(KeyCode.E | KeyCode.CtrlMask, KeyCode.Null, null)]
+    [InlineData(KeyCode.E | KeyCode.AltMask, KeyCode.Null, null)]
+    [InlineData(KeyCode.D1, KeyCode.Null, null)]
+    public void GetDriveLetter_MapsUnmodifiedPhysicalLettersAcrossLayouts(
+        KeyCode code, KeyCode baseLayout, char? expected)
+    {
+        var key = new Key(code) { BaseLayoutKeyCode = baseLayout };
+        KeyboardInput.GetDriveLetter(key).Should().Be(expected);
+    }
+
+    [Fact]
+    public void IsReserved_ReservesAlt1AndAlt2WithoutReservingPlainLetters()
+    {
+        KeyboardInput.IsReserved(new KeyGesture(KeyCode.D1, Alt: true)).Should().BeTrue();
+        KeyboardInput.IsReserved(new KeyGesture(KeyCode.D2, Alt: true)).Should().BeTrue();
+        KeyboardInput.IsReserved(new KeyGesture(KeyCode.D1, Ctrl: true)).Should().BeFalse();
+        KeyboardInput.IsReserved(new KeyGesture(KeyCode.N, Alt: true)).Should().BeFalse();
+        KeyboardInput.IsReserved(new KeyGesture(KeyCode.E)).Should().BeFalse();
+    }
 }

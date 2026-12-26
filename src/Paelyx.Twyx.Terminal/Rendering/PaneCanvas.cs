@@ -22,12 +22,18 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
 
     public int RowCapacity => _rows.Length;
 
-    public ClipScope BeginDraw(Rectangle bounds, bool resetRows)
+    public ClipScope BeginDraw(Rectangle bounds, bool resetRows, bool clearRows = false)
     {
         if (resetRows)
         {
-            _rows = new RowState[Math.Max(0, bounds.Height - 1)];
+            var rowCount = Math.Max(0, bounds.Height - 1);
+            _rows = new RowState[rowCount];
             _layout = PaneColumnLayout.Create(bounds.Width);
+            if (clearRows && rowCount > 0)
+            {
+                view.SetAttribute(theme.Text);
+                view.FillRect(new(bounds.X, bounds.Y + 1, bounds.Width, rowCount), default(Rune));
+            }
         }
 
         return new ClipScope(view, bounds);

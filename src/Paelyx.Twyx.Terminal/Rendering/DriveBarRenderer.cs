@@ -1,0 +1,185 @@
+using System.Drawing;
+using System.Text;
+using Paelyx.Twyx.Application.Navigation;
+using Terminal.Gui.ViewBase;
+
+namespace Paelyx.Twyx.Terminal.Rendering;
+
+internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
+{
+    private const int SlotWidth = 4;
+    private const int SlotGap = 1;
+    private const int SlotStride = SlotWidth + SlotGap;
+
+    private SideSnapshot _previousLeft;
+    private SideSnapshot _previousRight;
+
+    private readonly record struct SideSnapshot(
+        DriveListing? Drives,
+        bool HasLoaded,
+        char? CurrentDrive,
+        char? SelectedDrive,
+        bool IsActiveSide,
+        int Width)
+    {
+        public bool Matches(SideSnapshot other) =>
+            HasLoaded == other.HasLoaded &&
+            CurrentDrive == other.CurrentDrive &&
+            SelectedDrive == other.SelectedDrive &&
+            IsActiveSide == other.IsActiveSide &&
+            Width == other.Width &&
+            (ReferenceEquals(Drives, other.Drives) || (Drives?.SequenceEqual(other.Drives) ?? other.Drives is null));
+    }
+
+    public void Draw(PaneLayout layout, DriveBarState state, string leftPath, string rightPath, bool full)
+    {
+        if (!layout.ShowDriveBar)
+            return;
+
+        DrawSide(
+            layout.LeftDriveBounds,
+            state,
+            DriveBarState.GetDriveLetter(leftPath),
+            PaneSide.Left,
+            full,
+            ref _previousLeft);
+
+        DrawSide(
+            layout.RightDriveBounds,
+            state,
+            DriveBarState.GetDriveLetter(rightPath),
+            PaneSide.Right,
+            full,
+            ref _previousRight);
+    }
+
+    private void DrawSide(
+        Rectangle bounds,
+        DriveBarState state,
+        char? currentDrive,
+        PaneSide side,
+        bool full,
+        ref SideSnapshot previous)
+    {
+        if (bounds.Width <= 0)
+            return;
+
+        var isActiveSide = state.ActiveSide == side;
+        var selectedDrive = isActiveSide ? state.SelectedLetter : null;
+        var effectiveCurrent = currentDrive is char letter && state.Drives.Contains(letter) ? letter : (char?)null;
+        var snapshot = new SideSnapshot(state.Drives, state.HasLoaded, effectiveCurrent, selectedDrive, isActiveSide, bounds.Width);
+        if (!full && snapshot.Matches(previous))
+            return;
+
+        using var _ = new ClipScope(view, bounds);
+        view.SetAttribute(theme.Text);
+        view.FillRect(bounds, default(Rune));
+
+        if (!state.HasLoaded)
+        {
+            DrawMessage(bounds, "Loading…");
+        }
+        else if (state.Drives.Failed)
+        {
+            DrawMessage(bounds, "Could not list drives");
+        }
+        else if (state.Drives.Drives.IsEmpty)
+        {
+            DrawMessage(bounds, "No drives");
+        }
+        else
+        {
+            DrawDrives(bounds, state.Drives, effectiveCurrent, selectedDrive, isActiveSide);
+        }
+
+        previous = snapshot;
+    }
+
+    private void DrawMessage(Rectangle bounds, string message)
+    {
+        var maxCols = bounds.Width > 1 ? bounds.Width - 1 : bounds.Width;
+        var startX = bounds.Width > 1 ? bounds.X + 1 : bounds.X;
+        var text = TerminalText.Clip(message, maxCols);
+        if (text.Length > 0)
+        {
+            view.SetAttribute(theme.Text);
+            view.AddStr(startX, bounds.Y, text);
+        }
+    }
+
+    private void DrawDrives(
+        Rectangle bounds,
+        DriveListing listing,
+        char? currentDrive,
+        char? selectedDrive,
+        bool isActiveSide)
+    {
+        var drives = listing.Drives;
+        var totalWidth = drives.Length * SlotWidth + (drives.Length - 1) * SlotGap;
+        var leftPad = bounds.Width >= totalWidth + 1 ? 1 : 0;
+        var available = bounds.Width - leftPad;
+
+        var startCol = 0;
+        if (totalWidth > available)
+        {
+            var focusIndex = selectedDrive is char sel
+                ? listing.IndexOf(sel)
+                : currentDrive is char cur
+                    ? listing.IndexOf(cur)
+                    : 0;
+            if (focusIndex < 0)
+                focusIndex = 0;
+
+            var focusX = focusIndex * SlotStride;
+            var maxScroll = Math.Max(0, totalWidth - available);
+            var desiredStart = available < SlotWidth
+                ? focusX + 1
+                : Math.Max(0, focusX + SlotWidth - available);
+            startCol = Math.Clamp(desiredStart, 0, maxScroll);
+        }
+
+        var originX = bounds.X + leftPad;
+        for (var i = 0; i < drives.Length; i++)
+        {
+            var letter = drives[i].Letter;
+            var slotX = i * SlotStride - startCol;
+            if (slotX + SlotWidth <= 0)
+                continue;
+            if (slotX >= available)
+                break;
+
+            var isSelected = isActiveSide && selectedDrive == letter;
+            var isCurrent = currentDrive == letter;
+
+            string token;
+            bool highlight;
+            if (isSelected)
+            {
+                token = $"‹{letter}:›";
+                highlight = true;
+            }
+            else if (isCurrent)
+            {
+                token = $"[{letter}:]";
+                highlight = !isActiveSide;
+            }
+            else
+            {
+                token = $" {letter}: ";
+                highlight = false;
+            }
+
+            view.SetAttribute(highlight ? theme.Cursor : theme.Text);
+            if (slotX >= 0 && slotX + SlotWidth <= available)
+            {
+                view.AddStr(originX + slotX, bounds.Y, token);
+                continue;
+            }
+
+            var clipStart = Math.Max(0, -slotX);
+            var clipLength = Math.Min(SlotWidth, available - slotX) - clipStart;
+            if (clipLength > 0)
+                view.AddStr(originX + slotX + clipStart, bounds.Y, token.Substring(clipStart, clipLength));
+        }
+    }
+}

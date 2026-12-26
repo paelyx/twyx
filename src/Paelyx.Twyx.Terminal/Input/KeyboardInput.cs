@@ -10,6 +10,32 @@ internal static class KeyboardInput
         key is { IsCtrl: true, IsAlt: false, IsShift: false } &&
         KeyGesture.NormalizePhysicalKey(key) == KeyCode.Q;
 
+    public static PaneSide? GetDriveSelectorSide(Key key)
+    {
+        if (!key.IsAlt || key.IsCtrl || key.IsShift)
+            return null;
+
+        return KeyGesture.NormalizePhysicalKey(key) switch
+        {
+            KeyCode.D1 => PaneSide.Left,
+            KeyCode.D2 => PaneSide.Right,
+            _ => null
+        };
+    }
+
+    public static bool IsDriveSelectorGesture(KeyGesture gesture) =>
+        gesture is { Alt: true, Ctrl: false, Shift: false } &&
+        gesture.Key is KeyCode.D1 or KeyCode.D2;
+
+    public static char? GetDriveLetter(Key key)
+    {
+        if (key.IsCtrl || key.IsAlt || key.IsShift)
+            return null;
+
+        var code = (uint)KeyGesture.NormalizePhysicalKey(key);
+        return code is >= 'A' and <= 'Z' ? (char)code : null;
+    }
+
     public static NavigationCommand? GetNavigationCommand(Key key)
     {
         if (key.IsShift || key.IsAlt)
@@ -60,6 +86,9 @@ internal static class KeyboardInput
 
     public static bool IsReserved(KeyGesture gesture)
     {
+        if (IsDriveSelectorGesture(gesture))
+            return true;
+
         if (gesture.Alt || gesture.Shift)
             return false;
 

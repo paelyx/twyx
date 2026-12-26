@@ -39,16 +39,16 @@ public class MainWindowTests : IDisposable
     {
         await Prepare(Listing(90), 293, 69);
 
-        await _session.ExecuteAsync(Up);
-        _window.NeedsDraw.Should().BeFalse();
-        CompareFrame();
-        await Step(Down, new Rectangle(1, 1, 145, 2));
-        await Step(Up, new Rectangle(1, 1, 145, 2));
-        await Step(SwitchPane, new Rectangle(1, 1, 145, 1), new Rectangle(147, 1, 145, 1));
+        await _session.ExecuteAsync(Up); // entry 0 -> [..] (y=2)
+        CompareFrame(new Rectangle(1, 2, 145, 2));
+        await Step(Down, new Rectangle(1, 2, 145, 2)); // [..] -> entry 0 (y=3)
+        await Step(Down, new Rectangle(1, 3, 145, 2)); // entry 0 -> entry 1 (y=4)
+        await Step(Up, new Rectangle(1, 3, 145, 2)); // entry 1 -> entry 0 (y=3)
+        await Step(SwitchPane, new Rectangle(1, 3, 145, 1), new Rectangle(147, 3, 145, 1));
         await Step(End);
-        await Step(SwitchPane, new Rectangle(1, 1, 145, 1), new Rectangle(147, 66, 145, 1));
-        await Step(Down, new Rectangle(1, 1, 145, 2));
-        await Step(Home, new Rectangle(1, 1, 145, 2));
+        await Step(SwitchPane, new Rectangle(1, 3, 145, 1), new Rectangle(147, 66, 145, 1));
+        await Step(Down, new Rectangle(1, 3, 145, 2));
+        await Step(Home, new Rectangle(1, 2, 145, 1), new Rectangle(1, 4, 145, 1));
     }
 
     [Fact]
@@ -102,7 +102,7 @@ public class MainWindowTests : IDisposable
         window.Draw();
 
         await _session.ExecuteAsync(End);
-        _session.Left.Top.Should().Be(90 - 67);
+        _session.Left.Top.Should().Be(90 - 65); // 66 content rows: 1 for [..] + 65 visible entries
         window.SetFooterText("Moving…");
         reference.SetFooterText("Moving…");
 
@@ -148,9 +148,10 @@ public class MainWindowTests : IDisposable
         _reads.Enqueue(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
         await Step(Open);
         CompleteRead();
-        await Step(Up, new Rectangle(1, 0, 38, 1));
+        await Step(Up, new Rectangle(1, 1, 38, 1), new Rectangle(1, 2, 38, 2));
 
         _reads.Enqueue(new DirectoryListing([new("a", false), new("b", false), new("z", false)]));
+        await Step(Down);
         await _session.ExecuteAsync(Open);
         CompleteRead();
         await Step(Down);
@@ -180,11 +181,12 @@ public class MainWindowTests : IDisposable
     public async Task Draw_DistantSelectionsOnOnePageLeaveIntermediateRowsClean()
     {
         await Prepare(Listing(8));
-        var ends = new Rectangle[] { new(1, 1, 38, 1), new(1, 8, 38, 1) };
+        var ends = new Rectangle[] { new(1, 3, 38, 1), new(1, 10, 38, 1) };
         await Step(End, ends);
-        await Step(Home, ends);
+        await Step(Home, new Rectangle(1, 2, 38, 1), new Rectangle(1, 10, 38, 1));
+        await Step(Down, new Rectangle(1, 2, 38, 2));
         await Step(PageDown, ends);
-        await Step(PageUp, ends);
+        await Step(PageUp, new Rectangle(1, 2, 38, 1), new Rectangle(1, 10, 38, 1));
     }
 
     [Fact]
@@ -249,11 +251,11 @@ public class MainWindowTests : IDisposable
         CompleteRead();
 
         // Moving highlight inside expanded tree still touches only old & new rows!
-        await Step(Down, new Rectangle(1, 1, 18, 2));
-        await Step(Up, new Rectangle(1, 1, 18, 2));
+        await Step(Down, new Rectangle(1, 3, 18, 2));
+        await Step(Up, new Rectangle(1, 3, 18, 2));
 
         // Enter nested folder and expand deeper
-        await Step(Expand, new Rectangle(1, 1, 18, 2));
+        await Step(Expand, new Rectangle(1, 3, 18, 2));
         _reads.Enqueue(new DirectoryListing([new("deep-file-👩‍💻.txt", false)]));
         await Step(Expand);
         CompleteRead();
@@ -348,20 +350,20 @@ public class MainWindowTests : IDisposable
     [InlineData(Parent)]
     public async Task Draw_FailedTransitionAfterShrinkingWindowKeepsCursorVisibleAndTabSafe(NavigationCommand transition)
     {
-        await Prepare(Listing(10), width: 80, height: 12); // 10 content rows
-        await Step(End); // Cursor = 9, Top = 0
+        await Prepare(Listing(10), width: 80, height: 12); // 8 content rows (1 [..] + 7 entries)
+        await Step(End); // Cursor = 9, Top = 3
 
         _reads.Enqueue(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
         await Step(transition);
 
-        // Shrink window while directory read is in flight (2 content rows with key hints)
+        // Shrink window while directory read is in flight (1 content row)
         Resize(80, 5);
         CompareFrame();
 
-        // Transition fails -> restores list with cursor clamped into the 2-row viewport
+        // Transition fails -> restores list with cursor clamped into the 1-row viewport
         CompleteRead();
         _session.Left.Cursor.Should().Be(9);
-        _session.Left.Top.Should().Be(8);
+        _session.Left.Top.Should().Be(9);
 
         // Switching pane must draw cleanly without IndexOutOfRangeException
         await Step(SwitchPane);
@@ -401,8 +403,8 @@ public class MainWindowTests : IDisposable
         await Prepare(listing, width: 120, height: 14);
 
         // Cursor movement with all 4 columns still touches ONLY old and new highlight rows
-        await Step(Down, new Rectangle(1, 1, 58, 2));
-        await Step(Up, new Rectangle(1, 1, 58, 2));
+        await Step(Down, new Rectangle(1, 3, 58, 2));
+        await Step(Up, new Rectangle(1, 3, 58, 2));
 
         // Sort changes update header & rows and match full redraw cleanly (including clearing old folder/file values)
         foreach (var sortCommand in new[] { SortBySize, SortBySize, SortByDate, SortByType, SortByName })
@@ -440,22 +442,22 @@ public class MainWindowTests : IDisposable
             new("secret.cs", false, created, 300, IsHidden: true)
         ]);
 
-        // Left pane width = 69, Right pane width = 68 (total 140 = 1 + 69 + 1 + 68 + 1)
-        await Prepare(listing, width: 140, height: 14);
-        var layout = PaneLayout.Create(new Rectangle(0, 0, 140, 14), showKeyHints: true);
+        // Left pane width = 69, Right pane width = 68 (total 140 = 1 + 69 + 1 + 68 + 1); height 15 fits [..] + all 10 entries
+        await Prepare(listing, width: 140, height: 15);
+        var layout = PaneLayout.Create(new Rectangle(0, 0, 140, 15), showKeyHints: true);
         var leftCols = PaneColumnLayout.Create(layout.Left.Width);
         var rightCols = PaneColumnLayout.Create(layout.Right.Width);
         var theme = TerminalTheme.Default;
         var cells = Buffer.Contents!;
 
-        // Active (left) pane row 0: uniform cursor across entire pane width including spaces and empty Type/Size
+        // Active (left) pane entry row 0 (y=3 because y=0 drive bar, y=1 top border, y=2 [..]): uniform cursor across entire pane width
         for (var x = layout.Left.X; x < layout.Left.Right; x++)
-            cells[1, x].Attribute.Should().Be(theme.Cursor, $"active cursor cell ({x}, 1)");
+            cells[3, x].Attribute.Should().Be(theme.Cursor, $"active cursor cell ({x}, 3)");
 
-        // Inactive (right) pane row 0 (".github\"): hidden directory color on name + '\', Date color on date, Text on padding/gaps
-        cells[1, layout.Right.X].Attribute.Should().Be(theme.Text);
-        AssertSpanAttribute(cells, row: 1, startX: layout.Right.X + rightCols.NameX, length: ".github\\".Length, theme.HiddenDirectory);
-        AssertSpanAttribute(cells, row: 1, startX: layout.Right.X + rightCols.DateX, length: 10, theme.Date);
+        // Inactive (right) pane entry row 0 (".github\\"): hidden directory color on name + '\', Date color on date, Text on padding/gaps
+        cells[3, layout.Right.X].Attribute.Should().Be(theme.Text);
+        AssertSpanAttribute(cells, row: 3, startX: layout.Right.X + rightCols.NameX, length: ".github\\".Length, theme.HiddenDirectory);
+        AssertSpanAttribute(cells, row: 3, startX: layout.Right.X + rightCols.DateX, length: 10, theme.Date);
 
         // Verify unselected rows in both panes (sorted Name asc: .github\, build.zip\, Docs\, .gitignore, build.zip, logo.png, Program.cs, README, run.ps1, secret.cs)
         var expectedRows = new (string Name, Attribute NameAttr, string Type, bool HasSize)[]
@@ -474,7 +476,7 @@ public class MainWindowTests : IDisposable
 
         for (var i = 1; i < expectedRows.Length; i++)
         {
-            var y = i + 1;
+            var y = i + 3;
             var (name, nameAttr, type, hasSize) = expectedRows[i];
             foreach (var (paneBounds, cols) in new[] { (layout.Left, leftCols), (layout.Right, rightCols) })
             {
@@ -487,21 +489,21 @@ public class MainWindowTests : IDisposable
             }
         }
 
-        // Moving down touches only rows 0 and 1 and restores all colors on row 0
-        await Step(Down, new Rectangle(layout.Left.X, 1, layout.Left.Width, 2));
-        AssertSpanAttribute(cells, row: 1, startX: layout.Left.X + leftCols.NameX, length: ".github\\".Length, theme.HiddenDirectory);
-        AssertSpanAttribute(cells, row: 1, startX: layout.Left.X + leftCols.DateX, length: 10, theme.Date);
+        // Moving down touches only entry rows 0 and 1 (y=3,4) and restores all colors on row 0
+        await Step(Down, new Rectangle(layout.Left.X, 3, layout.Left.Width, 2));
+        AssertSpanAttribute(cells, row: 3, startX: layout.Left.X + leftCols.NameX, length: ".github\\".Length, theme.HiddenDirectory);
+        AssertSpanAttribute(cells, row: 3, startX: layout.Left.X + leftCols.DateX, length: 10, theme.Date);
         for (var x = layout.Left.X; x < layout.Left.Right; x++)
-            cells[2, x].Attribute.Should().Be(theme.Cursor, $"moved cursor cell ({x}, 2)");
+            cells[4, x].Attribute.Should().Be(theme.Cursor, $"moved cursor cell ({x}, 4)");
 
         // Switching pane restores left row 1 colors and highlights right row 0 across full width
         await Step(SwitchPane,
-            new Rectangle(layout.Left.X, 2, layout.Left.Width, 1),
-            new Rectangle(layout.Right.X, 1, layout.Right.Width, 1));
-        AssertSpanAttribute(cells, row: 2, startX: layout.Left.X + leftCols.NameX, length: "build.zip\\".Length, theme.Directory);
-        AssertSpanAttribute(cells, row: 2, startX: layout.Left.X + leftCols.DateX, length: 10, theme.Date);
+            new Rectangle(layout.Left.X, 4, layout.Left.Width, 1),
+            new Rectangle(layout.Right.X, 3, layout.Right.Width, 1));
+        AssertSpanAttribute(cells, row: 4, startX: layout.Left.X + leftCols.NameX, length: "build.zip\\".Length, theme.Directory);
+        AssertSpanAttribute(cells, row: 4, startX: layout.Left.X + leftCols.DateX, length: 10, theme.Date);
         for (var x = layout.Right.X; x < layout.Right.Right; x++)
-            cells[1, x].Attribute.Should().Be(theme.Cursor, $"right cursor cell ({x}, 1)");
+            cells[3, x].Attribute.Should().Be(theme.Cursor, $"right cursor cell ({x}, 3)");
     }
 
     [Theory]
@@ -546,9 +548,9 @@ public class MainWindowTests : IDisposable
         CompleteRead(); // "▾ Folder-文字-👩‍💻\  Directory is empty" + Date
 
         // Move cursor to row 1 so row 0 renders unselected with marker + wide name + branch label + Date
-        await Step(Down, new Rectangle(layout.Left.X, 1, layout.Left.Width, 2));
+        await Step(Down, new Rectangle(layout.Left.X, 3, layout.Left.Width, 2));
 
-        var y0 = 1;
+        var y0 = 3;
         var nameStartX = layout.Left.X + cols.NameX;
         // "▾ " (2 cols) uses theme.Text
         AssertSpanAttribute(cells, y0, nameStartX, 2, theme.Text);
@@ -572,9 +574,9 @@ public class MainWindowTests : IDisposable
             var currentCells = Buffer.Contents!;
             var currentLayout = PaneLayout.Create(new Rectangle(0, 0, width, 12), showKeyHints: true);
             var currentCols = PaneColumnLayout.Create(currentLayout.Left.Width);
-            // Row 1 is "secret.cs" (row 2 is wide json); row 0 is selected
-            currentCells[2, currentLayout.Left.X + currentCols.NameX].Attribute.Should().Be(theme.Source);
-            currentCells[3, currentLayout.Left.X + currentCols.NameX].Attribute.Should().Be(theme.Configuration);
+            // Entry row 1 (y=4) is "secret.cs" (entry row 2, y=5 is wide json); entry row 0 (y=3) is selected
+            currentCells[4, currentLayout.Left.X + currentCols.NameX].Attribute.Should().Be(theme.Source);
+            currentCells[5, currentLayout.Left.X + currentCols.NameX].Attribute.Should().Be(theme.Configuration);
         }
 
         cells = Buffer.Contents!;
@@ -588,14 +590,14 @@ public class MainWindowTests : IDisposable
         _reads.Enqueue(hiddenRefresh);
         await Step(Refresh);
         CompleteRead();
-        AssertSpanAttribute(cells, row: 2, startX: layout.Left.X + cols.NameX, length: "secret.cs".Length, theme.HiddenSource);
-        AssertSpanAttribute(cells, row: 2, startX: layout.Left.X + cols.TypeX, length: 2, theme.Type);
+        AssertSpanAttribute(cells, row: 4, startX: layout.Left.X + cols.NameX, length: "secret.cs".Length, theme.HiddenSource);
+        AssertSpanAttribute(cells, row: 4, startX: layout.Left.X + cols.TypeX, length: 2, theme.Type);
 
         // Refresh flipping IsHidden back to false restores normal Source color
         _reads.Enqueue(initial);
         await Step(Refresh);
         CompleteRead();
-        AssertSpanAttribute(cells, row: 2, startX: layout.Left.X + cols.NameX, length: "secret.cs".Length, theme.Source);
+        AssertSpanAttribute(cells, row: 4, startX: layout.Left.X + cols.NameX, length: "secret.cs".Length, theme.Source);
     }
 
     [Fact]
@@ -627,9 +629,9 @@ public class MainWindowTests : IDisposable
         var layout = PaneLayout.Create(driver.Screen, showKeyHints: true);
         var rightCols = PaneColumnLayout.Create(layout.Right.Width);
 
-        AssertSpanAttribute(cells, row: 1, startX: layout.Right.X + rightCols.NameX, length: ".github\\".Length, customTheme.HiddenDirectory);
-        AssertSpanAttribute(cells, row: 2, startX: layout.Right.X + rightCols.NameX, length: "src\\".Length, customTheme.Directory);
-        AssertSpanAttribute(cells, row: 3, startX: layout.Right.X + rightCols.NameX, length: "Program.cs".Length, customTheme.Source);
+        AssertSpanAttribute(cells, row: 3, startX: layout.Right.X + rightCols.NameX, length: ".github\\".Length, customTheme.HiddenDirectory);
+        AssertSpanAttribute(cells, row: 4, startX: layout.Right.X + rightCols.NameX, length: "src\\".Length, customTheme.Directory);
+        AssertSpanAttribute(cells, row: 5, startX: layout.Right.X + rightCols.NameX, length: "Program.cs".Length, customTheme.Source);
     }
 
     private static void AssertSpanAttribute(Cell[,] cells, int row, int startX, int length, Attribute expected)

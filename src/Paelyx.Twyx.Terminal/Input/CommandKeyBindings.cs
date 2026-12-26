@@ -190,6 +190,14 @@ public sealed class CommandKeyBindings
             return true;
         }
 
+        if (KeyboardInput.IsDriveSelectorGesture(gesture))
+        {
+            description = gesture.Key == KeyCode.D1
+                ? "selecting a drive for the left pane"
+                : "selecting a drive for the right pane";
+            return true;
+        }
+
         if (KeyboardInput.IsSortGesture(gesture))
         {
             description = gesture.Key switch

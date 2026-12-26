@@ -29,7 +29,7 @@ python benchmarks/latency/measure.py --baseline (Join-Path $baseline 'Paelyx.Twy
 ```
 
 1. Verify that each Twyx run displays all 120 repeats one step at a time, with no gaps, jumps, duplicates or reversals, ending on `entry-146.txt`.
-2. Compare the first press, median and p95 response for single steps and repeats, and intervals between redraws. Check movement and scrolling separately in each Twyx results JSON based on `list_rows`: `latency[25:66]` and `latency[66:145]` for 67 rows (baseline or `showKeyHints: false`), or `latency[25:65]` and `latency[65:145]` for 66 rows (`showKeyHints: true`).
+2. Compare the first press, median and p95 response for single steps and repeats, and intervals between redraws. Check movement and scrolling separately in each Twyx results JSON based on `list_rows`: `latency[25:66]` and `latency[66:145]` for 67 rows (pre-settings baseline or `showKeyHints: false`), `latency[25:65]` and `latency[65:145]` for 66 rows (`showKeyHints: true`, pre-drive-bar), or `latency[25:63]` and `latency[63:145]` for 64 rows (`showKeyHints: true` with drive bar and pinned `[..]` row in the test subfolder).
 3. If the changed interaction falls outside the Down-key scenario, also measure it directly under comparable conditions. For example, time Tab and cursor movement in one pane while the other loads a large directory.
 4. If timings worsen or runs disagree, repeat the paired series under similar load. Investigate slowdowns that persist beyond run-to-run variation. Report before and after values, the recordings directory and any checks that remain unverified.
 
@@ -43,7 +43,7 @@ Run a second paired series when changing colors or ANSI output. Both Twyx builds
 python benchmarks/latency/measure.py --mixed --baseline (Join-Path $baseline 'Paelyx.Twyx.Host.exe')
 ```
 
-This Twyx-only run creates 30 folders and 290 files of varying sizes and types, including dot-prefixed names and files with the Windows Hidden attribute. It sends 40 Down presses at 30 Hz, 20 Tab presses at 10 Hz, then 105 Down presses at 30 Hz. With 66 visible rows, the first 25 presses after Tab still move inside the viewport. Only the final 80 scroll.
+This Twyx-only run creates 30 folders and 290 files of varying sizes and types, including dot-prefixed names and files with the Windows Hidden attribute. It sends 40 Down presses at 30 Hz, 20 Tab presses at 10 Hz, then 105 Down presses at 30 Hz. With 64 visible entry rows (`showKeyHints: true`, drive bar, and pinned `[..]` row), the first 23 presses after Tab still move inside the viewport and the final 82 scroll (the split follows `list_rows`).
 
 The report checks the selected name and pane on every frame and compares the positions, characters and RGB colors written by each run with the first recording. It reports latency, bytes and the number of times the default background is set per frame, grouped by movement, Tab and scrolling. A color or layout change will fail the comparison by design.
 

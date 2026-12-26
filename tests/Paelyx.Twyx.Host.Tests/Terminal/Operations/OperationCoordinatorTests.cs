@@ -110,6 +110,93 @@ public class OperationCoordinatorTests
         other.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(FileCommand.Rename)]
+    [InlineData(FileCommand.Copy)]
+    [InlineData(FileCommand.Move)]
+    [InlineData(FileCommand.Recycle)]
+    [InlineData(FileCommand.DeletePermanently)]
+    public async Task EntryCommands_OnParentRowDoNothingWithoutDialogsOrCalls(FileCommand command)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+
+        var ops = new StubFileOperations();
+        var bin = new StubRecycleBin(FileOperationResult.Success(FileOperationKind.Recycle));
+        using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("doc.txt", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        session.Resize(10);
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+
+        await session.ExecuteAsync(NavigationCommand.Home);
+        session.Active.IsParentSelected.Should().BeTrue();
+        session.Active.SelectedEntry.Should().BeNull();
+
+        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default, ops, bin, posted.Add);
+        coordinator.HandleCommand(command);
+
+        coordinator.IsOperationRunning.Should().BeFalse();
+        posted.Should().BeEmpty();
+        ops.DeleteCalls.Should().BeEmpty();
+        bin.Calls.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(FileCommand.NewFolder, "CreatedDir", true)]
+    [InlineData(FileCommand.NewFile, "created.txt", false)]
+    public async Task CreateCommands_OnParentRowTargetCurrentDirectoryAndSelectCreatedEntry(
+        FileCommand command,
+        string createdName,
+        bool isDirectory)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+
+        var ops = new StubFileOperations();
+        using var session = new NavigationSession(@"C:\Work", (_, _) =>
+        {
+            var created = isDirectory ? ops.CreateDirCalls.Count > 0 : ops.CreateFileCalls.Count > 0;
+            return created
+                ? new DirectoryListing([new("doc.txt", false), new(createdName, isDirectory)])
+                : new DirectoryListing([new("doc.txt", false)]);
+        });
+        using var window = new MainWindow(session, TerminalTheme.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        session.Resize(10);
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+
+        await session.ExecuteAsync(NavigationCommand.Home);
+        session.Active.IsParentSelected.Should().BeTrue();
+        session.Active.SelectedEntry.Should().BeNull();
+
+        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default, ops, null, posted.Add);
+        app.Invoke(() =>
+        {
+            ((NamePromptDialog)app.TopRunnableView!).InputField.Text = createdName;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+        coordinator.HandleCommand(command);
+        CompleteFolderCreation(posted);
+
+        if (isDirectory)
+        {
+            ops.CreateDirCalls.Should().ContainSingle().Which.Should().Be((@"C:\Work", createdName));
+            ops.CreateFileCalls.Should().BeEmpty();
+        }
+        else
+        {
+            ops.CreateFileCalls.Should().ContainSingle().Which.Should().Be((@"C:\Work", createdName));
+            ops.CreateDirCalls.Should().BeEmpty();
+        }
+
+        session.Left.IsParentSelected.Should().BeFalse();
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be(createdName);
+        session.Left.SelectedEntry!.Value.Entry.IsDirectory.Should().Be(isDirectory);
+    }
+
     [Fact]
     public async Task QuitDuringRunningOperation_CancelAndExitCancelsWithoutDeadlock()
     {
@@ -681,11 +768,23 @@ public class OperationCoordinatorTests
         public bool ConflictOnFirstFolder { get; init; }
         public List<DeletionTarget> DeleteCalls { get; } = [];
         public List<(string Parent, string Name)> CreateDirCalls { get; } = [];
+        public List<(string Parent, string Name)> CreateFileCalls { get; } = [];
         public PathProbeKind ProbePath(string path) => PathProbeKind.Missing;
         public FileOperationResult Rename(string sourcePath, string newName, bool isDirectory, CancellationToken token) =>
             FileOperationResult.Success(FileOperationKind.Rename);
-        public FileOperationResult CreateEmptyFile(string parentDirectory, string fileName, CancellationToken token) =>
-            FileOperationResult.Success(FileOperationKind.CreateFile);
+        public FileOperationResult CreateEmptyFile(string parentDirectory, string fileName, CancellationToken token)
+        {
+            CreateFileCalls.Add((parentDirectory, fileName));
+            var target = Path.Combine(parentDirectory, fileName);
+            return FileOperationResult.Success(
+                FileOperationKind.CreateFile,
+                targetPath: target,
+                refreshPlan: new OperationRefreshPlan(
+                    [parentDirectory],
+                    SelectionKind: RefreshSelectionKind.SelectName,
+                    TargetParentPath: parentDirectory,
+                    TargetEntryName: fileName));
+        }
         public FileOperationResult CreateDirectory(string parentDirectory, string folderName, CancellationToken token)
         {
             CreateDirCalls.Add((parentDirectory, folderName));

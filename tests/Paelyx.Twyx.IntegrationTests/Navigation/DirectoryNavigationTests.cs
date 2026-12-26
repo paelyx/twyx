@@ -44,6 +44,8 @@ public sealed class DirectoryNavigationTests : IDisposable
 
         var directoryFirst = pane.EntryAt(0).Entry.IsDirectory;
         await navigation.ExecuteAsync(directoryFirst ? End : Home);
+        if (!directoryFirst && pane.HasParent)
+            await navigation.ExecuteAsync(Down);
         var selectedFile = pane.SelectedEntry!.Value;
 
         var actualFilePath = selectedFile.FullPath;
@@ -58,6 +60,8 @@ public sealed class DirectoryNavigationTests : IDisposable
         actualLoadingAfterOpenFile.Should().BeNull();
 
         await navigation.ExecuteAsync(directoryFirst ? Home : End);
+        if (directoryFirst && pane.HasParent)
+            await navigation.ExecuteAsync(Down);
 
         var actualEmptySelection = pane.SelectedEntry!.Value.FullPath;
         actualEmptySelection.Should().Be(emptyPath);
@@ -75,6 +79,7 @@ public sealed class DirectoryNavigationTests : IDisposable
 
         var actualCursor = pane.Cursor;
         actualCursor.Should().BeNull();
+        pane.IsParentSelected.Should().BeTrue();
 
         var actualCwd = Directory.GetCurrentDirectory();
         actualCwd.Should().Be(originalCwd);
@@ -217,6 +222,8 @@ public sealed class DirectoryNavigationTests : IDisposable
         async Task MoveTo(string name)
         {
             await navigation.ExecuteAsync(Home);
+            if (pane.HasParent)
+                await navigation.ExecuteAsync(Down);
             var target = IndexOf(name);
             for (var i = 0; i < target; i++)
                 await navigation.ExecuteAsync(Down);

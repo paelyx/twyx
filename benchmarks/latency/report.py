@@ -27,15 +27,28 @@ def cpu(samples):
     return 100 * (b - a) / (end - start)
 
 
-def detect_twyx_list_rows(preamble, height):
-    # Terminal.Gui draws the bottom frame border starting with '└' at column 1.
-    matches = re.findall(r"\033\[(\d+);1H(?:\033\[[;0-9]*m)*└", preamble)
-    require(matches, "Could not detect Twyx bottom frame row in initial render")
-    border_row = int(matches[-1])
-    list_rows = border_row - 2
-    require(list_rows in (height - 2, height - 3),
-            f"Unexpected Twyx list height {list_rows} (bottom border row {border_row}, terminal height {height})")
-    return list_rows
+def detect_twyx_layout(preamble, height):
+    # Terminal.Gui draws the top border starting with '┌' and bottom border starting with '└' at column 1.
+    top_matches = re.findall(r"\033\[(\d+);1H(?:\033\[[;0-9]*m)*┌", preamble)
+    require(top_matches, "Could not detect Twyx top frame row in initial render")
+    top_border_row = int(top_matches[-1])
+    require(top_border_row in (1, 2),
+            f"Unexpected Twyx top border row {top_border_row}")
+
+    bottom_matches = re.findall(r"\033\[(\d+);1H(?:\033\[[;0-9]*m)*└", preamble)
+    require(bottom_matches, "Could not detect Twyx bottom frame row in initial render")
+    bottom_border_row = int(bottom_matches[-1])
+
+    first_content_row = top_border_row + 1
+    has_parent = bool(re.search(
+        rf"\033\[{first_content_row};[23]H(?:\033\[[;0-9]*m)* ?\[\.\.\]",
+        preamble))
+    first_entry_row = first_content_row + (1 if has_parent else 0)
+    last_entry_row = bottom_border_row - 1
+    list_rows = last_entry_row - first_entry_row + 1
+    require(list_rows in (height - 2, height - 3, height - 4, height - 5),
+            f"Unexpected Twyx list height {list_rows} (top={top_border_row}, bottom={bottom_border_row}, parent={has_parent}, height={height})")
+    return first_entry_row, last_entry_row, list_rows
 
 
 def recorded_frames(path, markers, expected_list_rows):
@@ -52,9 +65,9 @@ def recorded_frames(path, markers, expected_list_rows):
         bounds.append((stream.index(tag), len(tag)))
     (start, length), (end, _) = bounds
     preamble = stream[:start]
-    list_rows = None
+    list_rows = first_entry_row = last_entry_row = None
     if not yazi:
-        list_rows = detect_twyx_list_rows(preamble, header["height"])
+        first_entry_row, last_entry_row, list_rows = detect_twyx_layout(preamble, header["height"])
         if expected_list_rows is not None:
             require(list_rows == expected_list_rows,
                     f"Twyx list height {list_rows} does not match expected {expected_list_rows}")
@@ -82,13 +95,12 @@ def recorded_frames(path, markers, expected_list_rows):
             when = a + (stamp - t0) * (b - a) / (t1 - t0)
             recorded.append((when, body, len((body + delimiter).encode())))
     require(re.fullmatch(r"(?:\033\[\d+;\d+H)*", pending), "Incomplete frame")
-    return recorded, list_rows
+    return recorded, list_rows, first_entry_row, last_entry_row
 
 
 def frames(path, keys, markers, expected_list_rows=None):
-    recorded, list_rows = recorded_frames(path, markers, expected_list_rows)
+    recorded, list_rows, first_entry_row, last_entry_row = recorded_frames(path, markers, expected_list_rows)
     yazi = path.name.startswith("yazi")
-    last_list_row = None if yazi else list_rows + 1
     pos = 1
     updates = []
     for when, body, size in recorded:
@@ -111,13 +123,40 @@ def frames(path, keys, markers, expected_list_rows=None):
             require(not names or list(map(int, names)) == [pos], "Counter disagrees with selection")
             scroll = bool(re.search(r"\033\[2;(?:48|49|50)H", body))
         else:
-            match = re.findall(r"244;227;161m( entry-)?(\d+)", body)
+            # Restrict cursor search to the name column in the file list so drive-bar
+            # highlights (same color) and metadata digits (size/date) are ignored.
+            row = col = None
+            bg = None
+            match = []
+            for part in re.split(r"(\033\[[0-9;]*[Hm])", body):
+                if not part:
+                    continue
+                if part.startswith("\033[") and part.endswith("H"):
+                    row, col = map(int, part[2:-1].split(";"))
+                elif part.startswith("\033[38;2;"):
+                    continue
+                elif part.startswith("\033[48;2;"):
+                    bg = part[7:-1]
+                elif part.endswith("m") and part.startswith("\033["):
+                    bg = None
+                else:
+                    if bg == "244;227;161" and row is not None and col is not None and first_entry_row <= row <= last_entry_row:
+                        if col == 2:
+                            found = re.match(r"( entry-)(\d+)", part)
+                            if found:
+                                match.append((row, col, found.group(1), found.group(2)))
+                        elif row == last_entry_row and 9 <= col <= 11:
+                            found = re.match(r"(\d+)", part)
+                            if found:
+                                match.append((row, col, "", found.group(1)))
+                    if col is not None:
+                        col += len(part)
             require(len(match) == 1, f"Unknown Twyx update {body[:100]!r}")
-            prefix, digits = match[0]
+            matched_row, matched_col, prefix, digits = match[0]
             if not prefix:
                 # The last row stays selected while the list scrolls.
-                require(f"\033[{last_list_row};{12-len(digits)}H" in body,
-                        f"Unexpected partial selection (expected row {last_list_row})")
+                require(matched_row == last_entry_row and matched_col == 12 - len(digits),
+                        f"Unexpected partial selection (expected row {last_entry_row} col {12-len(digits)}, got row {matched_row} col {matched_col})")
             pos = int(digits if prefix else str(pos)[:-len(digits)] + digits)
             scroll = pos > list_rows
         updates.append((pos - 1, when, size, scroll))
@@ -147,7 +186,7 @@ def mixed_cells(body):
 
 def examine_mixed(path, expected_rows, names, reference):
     data = json.loads(path.with_suffix(".json").read_text())
-    recorded, rows = recorded_frames(path, data["markers"], expected_rows)
+    recorded, rows, first_entry_row, last_entry_row = recorded_frames(path, data["markers"], expected_rows)
     require(data["exit"] == 0 and len(recorded) == len(data["keys"]) == 165, "Incomplete mixed run")
     metrics = defaultdict(list)
     selected = {}
@@ -160,14 +199,15 @@ def examine_mixed(path, expected_rows, names, reference):
         else:
             left_index += 1
         index = 0 if right else left_index
-        row = min(index + 2, rows + 1)
+        row = min(first_entry_row + index, last_entry_row)
         x = 149 if right else 3
         cells = list(mixed_cells(body))
         if i < len(reference):
             require(cells == reference[i], f"{path.stem} frame {i+1} differs from first run")
         else:
             reference.append(cells)
-        cursor = [(y, col, char) for y, col, _, bg, char in cells if bg == "244;227;161"]
+        cursor = [(y, col, char) for y, col, _, bg, char in cells
+                  if bg == "244;227;161" and first_entry_row <= y <= last_entry_row]
         require(cursor and all(y == row and x-1 <= col < x+144 for y, col, _ in cursor),
                 f"Wrong cursor at frame {i+1}")
         for y, col, char in cursor:
