@@ -232,6 +232,11 @@ public class OperationCoordinatorTests
         });
         coordinator.HandleQuitRequest();
 
+        // A new modal at this point could prevent the pending exit from finishing.
+        var opened = false;
+        coordinator.RunModal(() => opened = true);
+        opened.Should().BeFalse();
+
         // Run Terminal.Gui timed events so app.Invoke completion callback executes on UI thread!
         var deadline = DateTime.UtcNow.AddSeconds(5);
         while (coordinator.IsOperationRunning && DateTime.UtcNow < deadline)

@@ -306,7 +306,8 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
     public async Task ShowKeyHintsFalse_RendersDriveBarAndParentRowWithoutHintsRow()
     {
         var noHints = TerminalSettings.Default with { ShowKeyHints = false };
-        using var window = new MainWindow(_session, TerminalTheme.Default, noHints) { App = _app };
+        var available = new HashSet<FileCommand> { FileCommand.GoToPath };
+        using var window = new MainWindow(_session, TerminalTheme.Default, noHints, available) { App = _app };
         using var reference = new MainWindow(_session, TerminalTheme.Default, noHints) { App = _app };
 
         var driver = _app.Driver!;

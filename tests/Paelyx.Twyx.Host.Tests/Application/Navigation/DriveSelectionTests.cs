@@ -376,7 +376,8 @@ public sealed class DriveSelectionTests
             [@"C:\Work"],
             RenamedPath: new PathRename(@"C:\Work\old.txt", @"C:\Work\new.txt")));
         await failTask;
-        Drain(posted);
+        // Applying the failed transition starts a second, asynchronous read of the restored tree.
+        DrainUntil(posted, () => session.Left.VisibleListing == rootListing);
         session.Left.Path.Should().Be(@"C:\Work");
         session.Left.OpenError.Should().Be(DirectoryReadError.ReadFailed);
         session.Left.EntryAt(0).Entry.Name.Should().Be("new.txt");

@@ -9,5 +9,6 @@ public enum FileCommand
     Recycle,
     DeletePermanently,
     NewFile,
-    CancelOperation
+    CancelOperation,
+    GoToPath
 }

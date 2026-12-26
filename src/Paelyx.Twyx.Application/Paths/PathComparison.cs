@@ -2,6 +2,46 @@ namespace Paelyx.Twyx.Application.Paths;
 
 public static class PathComparison
 {
+    private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
+
+    // GetFullPath trims significant dots and spaces in existing Windows directory names.
+    internal static string? ResolveSegments(string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || path.Contains('\0') ||
+            path.StartsWith(@"\\?\", StringComparison.Ordinal) || path.StartsWith(@"\\.\", StringComparison.Ordinal))
+            return null;
+
+        var root = Path.GetPathRoot(path)!;
+        if (root.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            var parts = root[2..].Split('\\');
+            if (parts.Length != 2 || parts.Any(part =>
+                    string.IsNullOrWhiteSpace(part) || part is "." or ".." || part.IndexOfAny(InvalidNameChars) >= 0))
+                return null;
+        }
+
+        var segments = new List<string>();
+        foreach (var segment in path[root.Length..].Split('\\'))
+        {
+            if (segment is "" or ".")
+                continue;
+
+            if (segment == "..")
+            {
+                if (segments.Count > 0)
+                    segments.RemoveAt(segments.Count - 1);
+                continue;
+            }
+
+            if (segment.IndexOfAny(InvalidNameChars) >= 0)
+                return null;
+
+            segments.Add(segment);
+        }
+
+        return Path.Join(root, string.Join('\\', segments));
+    }
+
     public static string Normalize(string path)
     {
         if (string.IsNullOrWhiteSpace(path))

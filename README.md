@@ -17,6 +17,7 @@ Default shortcuts (bound to physical keys across keyboard layouts):
 | `Enter` / `Backspace` | Open directory (or parent when `[..]` is selected) / go to parent directory |
 | `Right` / `Left` | Expand / collapse directory branch inline |
 | `Ctrl+Up` / `Ctrl+Down` | Jump between expanded branches |
+| `Ctrl+L` | Go to a directory or locate a file in the active pane |
 | `Ctrl+R` | Refresh active pane (and retry after refresh error) |
 | `Ctrl+N` | Sort active pane by Name (`Name ↑` A–Z, then `Name ↓` Z–A; folders stay first) |
 | `Ctrl+T` | Sort active pane by Type (`Type ↑` A–Z, then `Type ↓` Z–A; folders at end A–Z) |
@@ -34,7 +35,17 @@ Default shortcuts (bound to physical keys across keyboard layouts):
 
 A horizontal drive bar sits above each pane, highlighting each pane's current open drive (for example `[C:]`) with the cursor color. Press `Alt+1` or `Alt+2` to focus the left or right drive bar (the highlighted selection changes to `‹C:›` while the file cursor is temporarily hidden), use `←` / `→` and `Enter` to open a drive root, or press a drive letter directly to jump immediately—even when reselecting the current drive (for example `C:\Work` → `C:\`). Press `Esc` to cancel without changing directory or canceling an in-flight file operation. Inside subdirectories, a pinned `[..]` row appears at the top of the list for navigating to the parent directory (hidden at drive and UNC share roots).
 
-In dialogs, use `Tab` or `Shift+Tab` to move between controls. When a button has focus, use `Left` or `Right` to cycle through the buttons and `Enter` to activate the highlighted one. In text fields, the arrows move the caret.
+### Go to path
+
+Press `Ctrl+L` to select the active pane's path. Type or paste a drive path, a UNC path, or a relative path such as `..\Docs`. You can paste a path enclosed in double quotes, including one copied with Windows Explorer's **Copy as path**. Relative paths start at the pane's open directory, even when the cursor is inside an expanded branch.
+
+Use `↑` and `↓` to highlight a matching folder. For longer lists, the counter shows your position and `PageUp` / `PageDown` move by one page. `Tab` completes its name and adds a trailing `\` so you can keep typing. For example, if `Projects` is the only match, `C:\Pro` becomes `C:\Projects\`. `Enter` uses the text in the field. For a file, Twyx opens its parent and scrolls the file into view without launching it. If the path is invalid or inaccessible, correct it in place. `Esc` closes the field without changing either pane or cancelling a background operation.
+
+Change `keybindings.goToPath` in `settings.json` to reassign the shortcut, or set it to `null` to disable it. If an older configuration already uses `Ctrl+L` for another command, Twyx keeps that binding and warns that Go to path is unbound.
+
+### Other dialogs and pane settings
+
+In dialogs with buttons, use `Tab` or `Shift+Tab` to move between controls. When a button has focus, use `Left` or `Right` to cycle through the buttons and `Enter` to activate the highlighted one. In text fields, the arrows move the caret.
 
 Each pane displays `Name`, `Type` (file extension after the last dot, preserving case; empty for folders and extensionless files such as `.gitignore`, `README`, or `name.`), `Date` (local creation date formatted as `yyyy-MM-dd`, sorted by full UTC timestamp), and `Size` (decimal units: `B` below 1,000 bytes, `KB` from 1,000, `MB` from 1,000,000 through 1,000,000,000, and `GB` above 1,000,000,000; up to two decimal places without trailing zeros; empty for folders). When a pane narrows, `Type`, then `Date`, then `Size` hide automatically while keeping names and tree indentation visible. Sort order is per pane, starts at `Name ↑`, resets to each column's initial direction when switching columns, toggles on repeat presses, and sorts each expanded branch's immediate children without re-reading disk.
 

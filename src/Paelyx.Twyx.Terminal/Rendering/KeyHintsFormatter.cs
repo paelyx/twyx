@@ -12,7 +12,8 @@ internal static class KeyHintsFormatter
         new(FileCommand.NewFolder, "New folder", "Folder", "Folder"),
         new(FileCommand.Recycle, "Recycle", "Recycle", "Rec"),
         new(FileCommand.DeletePermanently, "Delete", "Delete", "Del"),
-        new(FileCommand.NewFile, "New file", "File", "File")
+        new(FileCommand.NewFile, "New file", "File", "File"),
+        new(FileCommand.GoToPath, "Go to path", "Path", "Path")
     ];
 
     public static string Format(CommandKeyBindings bindings, IReadOnlySet<FileCommand> available, int width)

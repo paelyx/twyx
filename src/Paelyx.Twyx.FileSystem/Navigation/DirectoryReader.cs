@@ -8,6 +8,64 @@ namespace Paelyx.Twyx.FileSystem.Navigation;
 
 public static class DirectoryReader
 {
+    public static PathProbeResult Probe(string path, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            var extended = Win32PathHelper.ToExtendedPath(path);
+            // Windows can reject attribute queries on a share root. Enumeration verifies access.
+            if (extended.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) &&
+                Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(extended)) is null)
+                return new(PathTarget.Directory, path);
+
+            var attributes = File.GetAttributes(extended);
+            var target = (attributes & FileAttributes.Directory) != 0 ? PathTarget.Directory : PathTarget.File;
+            return new(target, GetStoredPath(extended, token));
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or DriveNotFoundException)
+        {
+            return new(PathTarget.NotFound);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or SecurityException)
+        {
+            return new(PathTarget.AccessDenied);
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException)
+        {
+            return new(PathTarget.ReadFailed);
+        }
+    }
+
+    // Query the names of the entries themselves so a junction stays in the displayed path.
+    // A user may have traversal rights without permission to list an ancestor.
+    private static string GetStoredPath(string extended, CancellationToken token)
+    {
+        var root = Path.GetPathRoot(extended)!;
+        var path = root;
+        foreach (var segment in extended[root.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries))
+        {
+            token.ThrowIfCancellationRequested();
+            var candidate = Path.Join(path, segment);
+            var handle = Kernel32.FindFirstFileExW(candidate, Win32Constants.FindExInfoBasic,
+                out var entry, Win32Constants.FindExSearchNameMatch, 0, 0);
+            if (handle == Win32Constants.InvalidHandleValue)
+            {
+                path = candidate;
+                continue;
+            }
+
+            Kernel32.FindClose(handle);
+            var stored = entry.GetFileName();
+            // Correct casing without expanding short aliases that the other pane may also use.
+            path = stored != segment && stored.Equals(segment, StringComparison.OrdinalIgnoreCase)
+                ? Path.Join(path, stored)
+                : candidate;
+        }
+
+        return Win32PathHelper.ToDisplayPath(path);
+    }
+
     public static DirectoryListing Read(string path, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
