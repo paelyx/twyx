@@ -456,6 +456,7 @@ public sealed class DriveSelectionTests
     {
         var fallbackStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var driveStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fallbackCalls = 0;
         using var releaseFallback = new ManualResetEventSlim();
         using var releaseDrive = new ManualResetEventSlim();
         using var posted = new BlockingCollection<Action>();
@@ -465,8 +466,17 @@ public sealed class DriveSelectionTests
             (path, token) => path switch
             {
                 @"C:\Work\Gone" => new DirectoryListing([new("stale.txt", false)]),
-                @"C:\Work" => WaitAndReturn(fallbackStarted, releaseFallback, token, new DirectoryListing([new("work.txt", false)])),
-                @"E:\" => WaitAndReturn(driveStarted, releaseDrive, token, DirectoryListing.Failure(DirectoryReadError.AccessDenied)),
+                @"D:\" => new DirectoryListing([new("drive-d.txt", false)]),
+                @"C:\Work" => WaitAndReturn(
+                    () =>
+                    {
+                        Interlocked.Increment(ref fallbackCalls);
+                        fallbackStarted.TrySetResult();
+                    },
+                    releaseFallback,
+                    token,
+                    new DirectoryListing([new("work.txt", false)])),
+                @"E:\" => WaitAndReturn(() => driveStarted.TrySetResult(), releaseDrive, token, DirectoryListing.Failure(DirectoryReadError.AccessDenied)),
                 _ => DirectoryListing.Failure(DirectoryReadError.ReadFailed)
             },
             _ => ThreeDrives);
@@ -474,50 +484,69 @@ public sealed class DriveSelectionTests
 
         await StartAndWaitForDrivesAsync(session, posted, () => { });
 
-        // Start fallback read to surviving ancestor C:\Work while deleting C:\Work\Gone
-        var fallbackTask = session.RefreshAfterOperationAsync(new OperationRefreshPlan(
-            [@"C:\Work"],
-            DeletedPath: @"C:\Work\Gone"));
-        await fallbackStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-
-        // While fallback is in flight, try opening inaccessible drive E:\ on Left
-        await session.BeginDriveSelectionAsync(PaneSide.Left);
+        // Move Right pane onto D:\ so only Left requests fallback read for C:\Work
+        await session.BeginDriveSelectionAsync(PaneSide.Right);
         Drain(posted);
-        var driveTask = session.ConfirmDriveLetterAsync('E');
-        await driveStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await session.ConfirmDriveLetterAsync('D');
+        Drain(posted);
+        session.Right.Path.Should().Be(@"D:\");
 
-        if (fallbackCompletesFirst)
+        try
+        {
+            // Start fallback read to surviving ancestor C:\Work while deleting C:\Work\Gone
+            var fallbackTask = session.RefreshAfterOperationAsync(new OperationRefreshPlan(
+                [@"C:\Work"],
+                DeletedPath: @"C:\Work\Gone"));
+            await fallbackStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // While fallback is in flight, try opening inaccessible drive E:\ on Left
+            await session.BeginDriveSelectionAsync(PaneSide.Left);
+            Drain(posted);
+            var driveTask = session.ConfirmDriveLetterAsync('E');
+            await driveStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            if (fallbackCompletesFirst)
+            {
+                releaseFallback.Set();
+                await fallbackTask;
+                Drain(posted);
+                // Still loading E:\; fallback completion was deferred rather than cancelled
+                session.Left.LoadingPath.Should().Be(@"E:\");
+
+                releaseDrive.Set();
+                await driveTask;
+                Drain(posted);
+            }
+            else
+            {
+                releaseDrive.Set();
+                await driveTask;
+                Drain(posted);
+
+                releaseFallback.Set();
+                await fallbackTask;
+                Drain(posted);
+            }
+
+            fallbackCalls.Should().Be(1);
+            session.Left.Path.Should().Be(@"C:\Work");
+            session.Left.OpenError.Should().BeNull();
+            session.Left.EntryAt(0).Entry.Name.Should().Be("work.txt");
+            session.Right.Path.Should().Be(@"D:\");
+            session.Right.EntryAt(0).Entry.Name.Should().Be("drive-d.txt");
+        }
+        finally
         {
             releaseFallback.Set();
-            await fallbackTask;
-            Drain(posted);
-            // Still loading E:\; fallback completion was deferred rather than cancelled
-            session.Left.LoadingPath.Should().Be(@"E:\");
-
             releaseDrive.Set();
-            await driveTask;
-            Drain(posted);
         }
-        else
-        {
-            releaseDrive.Set();
-            await driveTask;
-            Drain(posted);
-
-            releaseFallback.Set();
-            await fallbackTask;
-            Drain(posted);
-        }
-
-        session.Left.Path.Should().Be(@"C:\Work");
-        session.Left.OpenError.Should().BeNull();
-        session.Left.EntryAt(0).Entry.Name.Should().Be("work.txt");
     }
 
     [Fact]
     public async Task FallbackAncestorReadInFlight_CancelledWhenDriveOpenSucceeds()
     {
         var fallbackStarted = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fallbackCalls = 0;
         using var releaseFallback = new ManualResetEventSlim();
         using var posted = new BlockingCollection<Action>();
 
@@ -526,7 +555,16 @@ public sealed class DriveSelectionTests
             (path, token) => path switch
             {
                 @"C:\Work\Gone" => new DirectoryListing([new("stale.txt", false)]),
-                @"C:\Work" => WaitWithToken(fallbackStarted, releaseFallback, token, new DirectoryListing([new("work.txt", false)])),
+                @"D:\" => new DirectoryListing([new("drive-d.txt", false)]),
+                @"C:\Work" => WaitWithToken(
+                    t =>
+                    {
+                        Interlocked.Increment(ref fallbackCalls);
+                        fallbackStarted.TrySetResult(t);
+                    },
+                    releaseFallback,
+                    token,
+                    new DirectoryListing([new("work.txt", false)])),
                 @"E:\" => new DirectoryListing([new("drive-e.txt", false)]),
                 _ => DirectoryListing.Failure(DirectoryReadError.ReadFailed)
             },
@@ -535,44 +573,61 @@ public sealed class DriveSelectionTests
 
         await StartAndWaitForDrivesAsync(session, posted, () => { });
 
-        var fallbackTask = session.RefreshAfterOperationAsync(new OperationRefreshPlan(
-            [@"C:\Work"],
-            DeletedPath: @"C:\Work\Gone"));
-        var fallbackToken = await fallbackStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-
-        await session.BeginDriveSelectionAsync(PaneSide.Left);
+        // Move Right pane onto D:\ so only Left requests fallback read for C:\Work
+        await session.BeginDriveSelectionAsync(PaneSide.Right);
         Drain(posted);
-        await session.ConfirmDriveLetterAsync('E');
+        await session.ConfirmDriveLetterAsync('D');
         Drain(posted);
+        session.Right.Path.Should().Be(@"D:\");
 
-        fallbackToken.IsCancellationRequested.Should().BeTrue();
-        releaseFallback.Set();
-        await fallbackTask;
-        Drain(posted);
+        try
+        {
+            var fallbackTask = session.RefreshAfterOperationAsync(new OperationRefreshPlan(
+                [@"C:\Work"],
+                DeletedPath: @"C:\Work\Gone"));
+            var fallbackToken = await fallbackStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        session.Left.Path.Should().Be(@"E:\");
-        session.Left.EntryAt(0).Entry.Name.Should().Be("drive-e.txt");
+            await session.BeginDriveSelectionAsync(PaneSide.Left);
+            Drain(posted);
+            await session.ConfirmDriveLetterAsync('E');
+            Drain(posted);
+
+            fallbackCalls.Should().Be(1);
+            fallbackToken.IsCancellationRequested.Should().BeTrue();
+            releaseFallback.Set();
+            await fallbackTask;
+            Drain(posted);
+
+            session.Left.Path.Should().Be(@"E:\");
+            session.Left.EntryAt(0).Entry.Name.Should().Be("drive-e.txt");
+            session.Right.Path.Should().Be(@"D:\");
+            session.Right.EntryAt(0).Entry.Name.Should().Be("drive-d.txt");
+        }
+        finally
+        {
+            releaseFallback.Set();
+        }
     }
 
     private static DirectoryListing WaitAndReturn(
-        TaskCompletionSource started,
+        Action onStarted,
         ManualResetEventSlim release,
         CancellationToken token,
         DirectoryListing result)
     {
-        started.TrySetResult();
+        onStarted();
         release.Wait(TimeSpan.FromSeconds(5));
         token.ThrowIfCancellationRequested();
         return result;
     }
 
     private static DirectoryListing WaitWithToken(
-        TaskCompletionSource<CancellationToken> started,
+        Action<CancellationToken> onStarted,
         ManualResetEventSlim release,
         CancellationToken token,
         DirectoryListing result)
     {
-        started.TrySetResult(token);
+        onStarted(token);
         release.Wait(TimeSpan.FromSeconds(5));
         token.ThrowIfCancellationRequested();
         return result;
