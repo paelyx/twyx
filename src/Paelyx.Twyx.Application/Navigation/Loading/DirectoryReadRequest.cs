@@ -1,24 +1,39 @@
+using Paelyx.Twyx.Application.Navigation.Sorting;
+
 namespace Paelyx.Twyx.Application.Navigation.Loading;
 
 internal sealed class DirectoryReadRequest
 {
     private readonly Lock _sync = new();
-    private Func<DirectoryReadRequest, DirectoryListing, bool>? _complete;
+    private Func<DirectoryReadRequest, DirectoryListing, PaneSort, bool>? _complete;
     private Action? _cancel;
     private bool _cancelled;
 
-    public DirectoryReadRequest(string path, Func<DirectoryReadRequest, DirectoryListing, bool> complete)
+    public DirectoryReadRequest(
+        string path,
+        PaneSort sort,
+        Func<DirectoryReadRequest, DirectoryListing, PaneSort, bool> complete)
     {
         Path = path;
+        Sort = sort;
         _complete = complete;
     }
 
     public string Path { get; }
+    public PaneSort Sort { get; }
     public bool IsCancelled { get { lock (_sync) return _cancelled; } }
 
     public bool Complete(DirectoryListing listing)
     {
-        Func<DirectoryReadRequest, DirectoryListing, bool>? handler;
+        var sorted = listing.Error is null
+            ? DirectoryEntrySorter.Sort(listing, Sort)
+            : listing;
+        return Complete(sorted, Sort);
+    }
+
+    public bool Complete(DirectoryListing listing, PaneSort sortedWith)
+    {
+        Func<DirectoryReadRequest, DirectoryListing, PaneSort, bool>? handler;
         lock (_sync)
         {
             if (_cancelled)
@@ -29,7 +44,7 @@ internal sealed class DirectoryReadRequest
             _cancel = null;
         }
 
-        return handler?.Invoke(this, listing) ?? false;
+        return handler?.Invoke(this, listing, sortedWith) ?? false;
     }
 
     public void Cancel()

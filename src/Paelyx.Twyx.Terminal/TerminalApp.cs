@@ -68,7 +68,11 @@ public static class TerminalApp
                 return;
             }
 
-            if (KeyboardInput.GetNavigationCommand(key) is { } command)
+            if (KeyboardInput.GetNavigationCommand(key) is { } command &&
+                !(KeyboardInput.IsSortCommand(command) &&
+                  coordinator is not null &&
+                  KeyboardInput.GetFileCommand(key, effectiveSettings.KeyBindings) is { } boundCommand &&
+                  (boundCommand == FileCommand.CancelOperation || availableCommands.Contains(boundCommand))))
             {
                 key.Handled = true;
                 _ = session.ExecuteAsync(command);

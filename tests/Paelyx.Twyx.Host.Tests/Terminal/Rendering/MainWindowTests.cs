@@ -291,8 +291,8 @@ public class MainWindowTests : IDisposable
     public async Task Draw_CollapseThreeLevelDeepBranchAfterScrollingMatchesFullRedraw()
     {
         var root = new DirectoryListing([
-            new("top0", false),
-            new("top1", false),
+            new("0top0", true),
+            new("0top1", true),
             new("A", true),
             new("S", true)
         ]);
@@ -307,7 +307,7 @@ public class MainWindowTests : IDisposable
         // Expand A -> B -> C (3 levels with enough items to scroll)
         await Step(Up); // A
         _reads.Enqueue(new DirectoryListing([
-            new("a0", false), new("a1", false), new("a2", false), new("B", true)
+            new("a0", true), new("a1", true), new("a2", true), new("B", true)
         ]));
         await Step(Expand);
         CompleteRead();
@@ -315,7 +315,7 @@ public class MainWindowTests : IDisposable
         for (var i = 0; i < 4; i++)
             await Step(Down); // B
         _reads.Enqueue(new DirectoryListing([
-            new("b0", false), new("b1", false), new("b2", false), new("C", true)
+            new("b0", true), new("b1", true), new("b2", true), new("C", true)
         ]));
         await Step(Expand);
         CompleteRead();
@@ -338,7 +338,7 @@ public class MainWindowTests : IDisposable
         await Step(Collapse);
 
         _session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("A");
-        _session.Left.EntryCount.Should().Be(5); // top0, top1, A, ▾ S, s-child
+        _session.Left.EntryCount.Should().Be(5); // 0top0, 0top1, A, ▾ S, s-child
     }
 
     [Theory]
@@ -382,6 +382,43 @@ public class MainWindowTests : IDisposable
 
         _session.Left.OpenError.Should().BeNull();
         _session.Left.RefreshError.Should().Be(DirectoryReadError.AccessDenied);
+    }
+
+    [Fact]
+    public async Task Draw_SortSwitchesColumnsAndNarrowingMatchFullRedrawAndKeepTwoRowHighlightMoves()
+    {
+        var created1 = new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.Zero);
+        var created2 = new DateTimeOffset(2026, 12, 26, 15, 30, 0, TimeSpan.Zero);
+        var listing = new DirectoryListing([
+            new("Docs", true, created1, null),
+            new("notes.txt", false, created2, 740),
+            new("archive.tar.gz", false, created1.AddDays(2), 1_500_000_000),
+            new("README", false, created2.AddHours(-1), 2_400),
+            new("отчёт-文字.json", false, created1.AddDays(1), 999_999)
+        ]);
+        await Prepare(listing, width: 120, height: 14);
+
+        // Cursor movement with all 4 columns still touches ONLY old and new highlight rows
+        await Step(Down, new Rectangle(1, 1, 58, 2));
+        await Step(Up, new Rectangle(1, 1, 58, 2));
+
+        // Sort changes update header & rows and match full redraw cleanly (including clearing old folder/file values)
+        foreach (var sortCommand in new[] { SortBySize, SortBySize, SortByDate, SortByType, SortByName })
+        {
+            await _session.ExecuteAsync(sortCommand);
+            CompareFrame(); // immediate header update before background sort completes
+            while (_posted.Count > 0)
+                _posted.Dequeue()();
+            CompareFrame(); // sorted rows + restored selection match full redraw
+        }
+
+        // Resize across column visibility breakpoints and move cursor
+        foreach (var width in new[] { 104, 88, 70, 56, 36, 120 })
+        {
+            Resize(width, 14);
+            CompareFrame();
+            await Step(Down);
+        }
     }
 
     private static DirectoryListing Listing(int count) =>

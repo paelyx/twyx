@@ -131,4 +131,149 @@ public class DirectoryPaneFormatterTests
         Title(navigation.Left, 40).Should().Be("root");
         Status(navigation.Left).Should().Be(expected);
     }
+
+    [Theory]
+    [InlineData(null, "")]
+    [InlineData(0L, "0 B")]
+    [InlineData(1L, "1 B")]
+    [InlineData(740L, "740 B")]
+    [InlineData(999L, "999 B")]
+    [InlineData(1_000L, "1 KB")]
+    [InlineData(1_001L, "1 KB")]
+    [InlineData(1_005L, "1.01 KB")]
+    [InlineData(1_500L, "1.5 KB")]
+    [InlineData(2_400L, "2.4 KB")]
+    [InlineData(999_999L, "1000 KB")]
+    [InlineData(1_000_000L, "1 MB")]
+    [InlineData(1_000_001L, "1 MB")]
+    [InlineData(999_999_999L, "1000 MB")]
+    [InlineData(1_000_000_000L, "1000 MB")]
+    [InlineData(1_000_000_001L, "1 GB")]
+    [InlineData(1_500_000_000L, "1.5 GB")]
+    public void FormatSize_UsesDecimalThresholdsBeforeRoundingAndTrimsTrailingZeros(long? bytes, string expected)
+    {
+        FormatSize(bytes).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("notes.txt", false, "txt")]
+    [InlineData("archive.tar.gz", false, "gz")]
+    [InlineData("Report.PDF", false, "PDF")]
+    [InlineData(".env.local", false, "local")]
+    [InlineData(".gitignore", false, "")]
+    [InlineData("README", false, "")]
+    [InlineData("name.", false, "")]
+    [InlineData("docs.v2", true, "")]
+    public void FormatType_UsesCommonExtensionRuleAndPreservesCase(string name, bool isDirectory, string expected)
+    {
+        FormatType(new DirectoryEntry(name, isDirectory)).Should().Be(expected);
+    }
+
+    [Fact]
+    public void FormatDate_ConvertsUtcTimestampToLocalDate()
+    {
+        var utc = new DateTimeOffset(2026, 12, 26, 22, 30, 0, TimeSpan.Zero);
+        var plusFive = TimeZoneInfo.CreateCustomTimeZone("UTC+5", TimeSpan.FromHours(5), "UTC+5", "UTC+5");
+        var minusFive = TimeZoneInfo.CreateCustomTimeZone("UTC-5", TimeSpan.FromHours(-5), "UTC-5", "UTC-5");
+
+        FormatDate(utc, plusFive).Should().Be("2026-12-27");
+        FormatDate(utc, minusFive).Should().Be("2026-12-26");
+        FormatDate(default, plusFive).Should().Be("");
+    }
+
+    [Fact]
+    public void Entry_AlignsColumnsAcrossWidthsAndHidesTypeThenDateThenSizeOnNarrowPanes()
+    {
+        var utc = TimeZoneInfo.Utc;
+        var created = new DateTimeOffset(2026, 12, 26, 10, 0, 0, TimeSpan.Zero);
+        var file = new PaneEntry(@"D:\Work", new DirectoryEntry("notes.txt", false, created, 740));
+        var dir = new PaneEntry(@"D:\Work", new DirectoryEntry("docs.v2", true, created, null));
+
+        // Wide pane: Name + Type + Date + Size
+        var wideLayout = PaneColumnLayout.Create(56);
+        wideLayout.ShowType.Should().BeTrue();
+        wideLayout.ShowDate.Should().BeTrue();
+        wideLayout.ShowSize.Should().BeTrue();
+
+        var wideFile = Entry(file, 56, selected: true, timeZone: utc);
+        var wideDir = Entry(dir, 56, selected: true, timeZone: utc);
+        TerminalText.MeasureColumns(wideFile).Should().Be(56);
+        TerminalText.MeasureColumns(wideDir).Should().Be(56);
+        wideFile.Substring(wideLayout.TypeX, 3).Should().Be("txt");
+        wideFile.Substring(wideLayout.DateX, 10).Should().Be("2026-12-26");
+        wideFile.Substring(wideLayout.SizeX, wideLayout.SizeWidth).Should().Be("    740 B");
+        wideDir.Substring(wideLayout.TypeX, wideLayout.TypeWidth).Trim().Should().BeEmpty();
+        wideDir.Substring(wideLayout.DateX, 10).Should().Be("2026-12-26");
+        wideDir.Substring(wideLayout.SizeX, wideLayout.SizeWidth).Trim().Should().BeEmpty();
+
+        // Medium pane: Type hidden, Date + Size visible
+        var noType = PaneColumnLayout.Create(46);
+        noType.ShowType.Should().BeFalse();
+        noType.ShowDate.Should().BeTrue();
+        noType.ShowSize.Should().BeTrue();
+        var mediumFile = Entry(file, 46, selected: false, timeZone: utc);
+        mediumFile.Should().Contain("2026-12-26").And.Contain("740 B");
+
+        // Narrower pane: Type & Date hidden, Size visible
+        var sizeOnly = PaneColumnLayout.Create(34);
+        sizeOnly.ShowType.Should().BeFalse();
+        sizeOnly.ShowDate.Should().BeFalse();
+        sizeOnly.ShowSize.Should().BeTrue();
+        var sizeFile = Entry(file, 34, selected: false, timeZone: utc);
+        sizeFile.Should().NotContain("2026-12-26").And.Contain("740 B");
+
+        // Very narrow pane: only Name visible
+        var nameOnly = PaneColumnLayout.Create(24);
+        nameOnly.ShowType.Should().BeFalse();
+        nameOnly.ShowDate.Should().BeFalse();
+        nameOnly.ShowSize.Should().BeFalse();
+        Entry(file, 24, selected: false, timeZone: utc).Should().Be("notes.txt");
+    }
+
+    [Theory]
+    [InlineData(20)]
+    [InlineData(28)]
+    [InlineData(38)]
+    [InlineData(42)]
+    [InlineData(51)]
+    [InlineData(64)]
+    public void Entry_WideUnicodeInNameAndTypeAlignsColumnsWithoutOverflow(int width)
+    {
+        var utc = TimeZoneInfo.Utc;
+        var created = new DateTimeOffset(2026, 12, 26, 10, 0, 0, TimeSpan.Zero);
+        var unicodeFile = new PaneEntry("root", new DirectoryEntry("отчёт-文字-👩‍💻.текст文字", false, created, 1_500_000_000), Depth: 2);
+
+        var unselected = Entry(unicodeFile, width, selected: false, timeZone: utc);
+        var selected = Entry(unicodeFile, width, selected: true, timeZone: utc);
+
+        TerminalText.MeasureColumns(unselected).Should().BeLessThanOrEqualTo(width - 1);
+        TerminalText.MeasureColumns(selected).Should().Be(width);
+    }
+
+    [Fact]
+    public void Header_AlignsWithColumnsShowsSortArrowAndPrioritizesErrors()
+    {
+        var navigation = new DirectoryNavigation(@"D:\Work");
+        navigation.InitialRead.Complete(new DirectoryListing([new("folder", true)]));
+        var pane = navigation.Left;
+
+        var defaultHeader = Header(pane, 60);
+        defaultHeader.Title.Should().Be(@"D:\Work");
+        defaultHeader.Columns.Select(c => c.Text).Should().Equal(" Name ↑ ", " Type ", " Date ", " Size ");
+
+        navigation.Execute(NavigationCommand.SortBySize, 10);
+        var sizeHeader = Header(pane, 60);
+        sizeHeader.Columns.Select(c => c.Text).Should().Equal(" Name ", " Type ", " Date ", " Size ↓ ");
+
+        // On narrow pane where Type is hidden, sorting by Type still surfaces active sort label
+        navigation.Execute(NavigationCommand.SortByType, 10);
+        var narrowTypeHeader = Header(pane, 36);
+        narrowTypeHeader.Columns.Select(c => c.Text).Should().Equal(" Type ↑ ", " Size ");
+
+        // Error takes priority over headers on constrained width
+        navigation.Execute(NavigationCommand.Open, 10)!.Complete(DirectoryListing.Failure(DirectoryReadError.ReadFailed));
+        var errorHeader = Header(pane, 30);
+        errorHeader.Title.Should().Be("Could not read directory");
+        errorHeader.Columns.Should().BeEmpty();
+    }
 }

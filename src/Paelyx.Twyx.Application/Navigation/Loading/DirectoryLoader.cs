@@ -1,3 +1,5 @@
+using Paelyx.Twyx.Application.Navigation.Sorting;
+
 namespace Paelyx.Twyx.Application.Navigation.Loading;
 
 internal sealed class DirectoryLoader(
@@ -28,6 +30,44 @@ internal sealed class DirectoryLoader(
         }
     }
 
+    public Task SortTreeAsync(TreeSortRequest request)
+    {
+        lock (_lifetime)
+        {
+            if (_disposed || request.IsCancelled)
+                return Task.CompletedTask;
+
+            var loaderToken = _cancellation.Token;
+            var linked = CancellationTokenSource.CreateLinkedTokenSource(loaderToken);
+            if (!request.AttachCancel(() => CancelSafely(linked)))
+            {
+                linked.Dispose();
+                return Task.CompletedTask;
+            }
+
+            return Task.Run(() => SortTree(request, linked, loaderToken));
+        }
+    }
+
+    public Task SortListingAsync(ListingSortRequest request)
+    {
+        lock (_lifetime)
+        {
+            if (_disposed || request.IsCancelled)
+                return Task.CompletedTask;
+
+            var loaderToken = _cancellation.Token;
+            var linked = CancellationTokenSource.CreateLinkedTokenSource(loaderToken);
+            if (!request.AttachCancel(() => CancelSafely(linked)))
+            {
+                linked.Dispose();
+                return Task.CompletedTask;
+            }
+
+            return Task.Run(() => SortListing(request, linked, loaderToken));
+        }
+    }
+
     private void Load(DirectoryReadRequest request, CancellationTokenSource linked, CancellationToken loaderToken)
     {
         DirectoryListing listing;
@@ -36,6 +76,8 @@ internal sealed class DirectoryLoader(
         {
             token.ThrowIfCancellationRequested();
             listing = read(request.Path, token);
+            if (listing.Error is null)
+                listing = DirectoryEntrySorter.Sort(listing, request.Sort, token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -63,7 +105,77 @@ internal sealed class DirectoryLoader(
                 if (loaderToken.IsCancellationRequested || request.IsCancelled)
                     return;
 
-                if (request.Complete(listing))
+                if (request.Complete(listing, request.Sort))
+                    onChanged();
+            });
+        }
+    }
+
+    private void SortTree(TreeSortRequest request, CancellationTokenSource linked, CancellationToken loaderToken)
+    {
+        List<NodeSortResult> results;
+        var token = linked.Token;
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            results = DirectoryEntrySorter.SortTree(request.Inputs, request.Sort, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return;
+        }
+        finally
+        {
+            request.DetachCancel();
+            linked.Dispose();
+        }
+
+        lock (_lifetime)
+        {
+            if (_disposed || request.IsCancelled)
+                return;
+
+            post(() =>
+            {
+                if (loaderToken.IsCancellationRequested || request.IsCancelled)
+                    return;
+
+                if (request.Complete(results))
+                    onChanged();
+            });
+        }
+    }
+
+    private void SortListing(ListingSortRequest request, CancellationTokenSource linked, CancellationToken loaderToken)
+    {
+        DirectoryListing sorted;
+        var token = linked.Token;
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            sorted = DirectoryEntrySorter.Sort(request.Listing, request.Sort, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return;
+        }
+        finally
+        {
+            request.DetachCancel();
+            linked.Dispose();
+        }
+
+        lock (_lifetime)
+        {
+            if (_disposed || request.IsCancelled)
+                return;
+
+            post(() =>
+            {
+                if (loaderToken.IsCancellationRequested || request.IsCancelled)
+                    return;
+
+                if (request.Complete(sorted))
                     onChanged();
             });
         }
@@ -77,7 +189,7 @@ internal sealed class DirectoryLoader(
         }
         catch (ObjectDisposedException)
         {
-            // Load already completed and disposed the linked token source.
+            // Work already completed and disposed the linked token source.
         }
     }
 

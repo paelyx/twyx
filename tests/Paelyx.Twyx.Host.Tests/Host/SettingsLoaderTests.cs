@@ -122,6 +122,30 @@ public class SettingsLoaderTests : IDisposable
     }
 
     [Fact]
+    public void Load_LegacySortShortcutConflictPreservesUserBindingAndEmitsNonFatalWarning()
+    {
+        var path = Path.Combine(_tempDir.FullName, "settings.json");
+        const string json = """
+            {
+              "schemaVersion": 1,
+              "keybindings": { "copy": "alt+s", "move": "F9" },
+              "ui": { "showKeyHints": false }
+            }
+            """;
+        File.WriteAllText(path, json);
+
+        var loaded = SettingsLoader.Load(_tempDir.FullName);
+
+        loaded.Warning.Should().NotBeNull();
+        loaded.Warning!.UsedDefaults.Should().BeFalse();
+        loaded.Warning.Reason.Should().Contain("Alt+S").And.Contain("copy");
+        loaded.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("Alt+S");
+        loaded.KeyBindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F9");
+        loaded.ShowKeyHints.Should().BeFalse();
+        File.ReadAllText(path).Should().Be(json);
+    }
+
+    [Fact]
     public void Parse_RejectsUnknownPropertiesDuplicatePropertiesWrongSchemaAndInvalidShortcuts()
     {
         var invalidCases = new[]

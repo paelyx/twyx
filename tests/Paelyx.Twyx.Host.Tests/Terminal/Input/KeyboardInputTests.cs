@@ -68,4 +68,26 @@ public class KeyboardInputTests
         var ruCtrlR = new Key((KeyCode)'к' | KeyCode.CtrlMask) { BaseLayoutKeyCode = (KeyCode)'r' };
         KeyboardInput.GetNavigationCommand(ruCtrlR).Should().Be(NavigationCommand.Refresh);
     }
+
+    [Theory]
+    [InlineData(KeyCode.N, (KeyCode)'т', (KeyCode)'n', NavigationCommand.SortByName)]
+    [InlineData(KeyCode.T, (KeyCode)'е', (KeyCode)'t', NavigationCommand.SortByType)]
+    [InlineData(KeyCode.D, (KeyCode)'в', (KeyCode)'d', NavigationCommand.SortByDate)]
+    [InlineData(KeyCode.S, (KeyCode)'ы', (KeyCode)'s', NavigationCommand.SortBySize)]
+    public void GetNavigationCommand_MapsAltSortKeysAcrossLayoutsAndRejectsOtherModifiers(
+        KeyCode enKey, KeyCode ruChar, KeyCode ruBase, NavigationCommand expected)
+    {
+        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.AltMask)).Should().Be(expected);
+
+        var ruAlt = new Key(ruChar | KeyCode.AltMask) { BaseLayoutKeyCode = ruBase };
+        KeyboardInput.GetNavigationCommand(ruAlt).Should().Be(expected);
+
+        // Unmodified, Ctrl, Shift, Ctrl+Alt, Alt+Shift, Ctrl+Alt+Shift must NOT map to sort
+        KeyboardInput.GetNavigationCommand(new Key(enKey)).Should().BeNull();
+        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.CtrlMask)).Should().BeNull();
+        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.ShiftMask)).Should().BeNull();
+        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.CtrlMask | KeyCode.AltMask)).Should().BeNull();
+        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.AltMask | KeyCode.ShiftMask)).Should().BeNull();
+        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.CtrlMask | KeyCode.AltMask | KeyCode.ShiftMask)).Should().BeNull();
+    }
 }

@@ -17,6 +17,10 @@ Default shortcuts (bound to physical keys across keyboard layouts):
 | `Right` / `Left` | Expand / collapse directory branch inline |
 | `Ctrl+Up` / `Ctrl+Down` | Jump between expanded branches |
 | `Ctrl+R` | Refresh active pane (and retry after refresh error) |
+| `Alt+N` | Sort active pane by Name (`Name ↑` A–Z, then `Name ↓` Z–A; folders stay first) |
+| `Alt+T` | Sort active pane by Type (`Type ↑` A–Z, then `Type ↓` Z–A; folders at end A–Z) |
+| `Alt+D` | Sort active pane by Date (`Date ↓` newest first, then `Date ↑` oldest first; folders with files) |
+| `Alt+S` | Sort active pane by Size (`Size ↓` largest first, then `Size ↑` smallest first; folders at end A–Z) |
 | `F2` | Rename selected file or folder (selects file stem before extension) |
 | `F5` | Copy selected file or folder to the other pane's directory |
 | `F6` | Move selected file or folder (same-volume atomic move or verified cross-volume move) |
@@ -28,6 +32,8 @@ Default shortcuts (bound to physical keys across keyboard layouts):
 | `Q` | Exit Twyx (prompts to stay or cancel if an operation is running) |
 
 In dialogs, use `Tab` or `Shift+Tab` to move between controls. When a button has focus, use `Left` or `Right` to cycle through the buttons and `Enter` to activate the highlighted one. In text fields, the arrows move the caret.
+
+Each pane displays `Name`, `Type` (file extension after the last dot, preserving case; empty for folders and extensionless files such as `.gitignore`, `README`, or `name.`), `Date` (local creation date formatted as `yyyy-MM-dd`, sorted by full UTC timestamp), and `Size` (decimal units: `B` below 1,000 bytes, `KB` from 1,000, `MB` from 1,000,000 through 1,000,000,000, and `GB` above 1,000,000,000; up to two decimal places without trailing zeros; empty for folders). When a pane narrows, `Type`, then `Date`, then `Size` hide automatically while keeping names and tree indentation visible. Sort order is per pane, starts at `Name ↑`, resets to each column's initial direction when switching columns, toggles on repeat presses, and sorts each expanded branch's immediate children without re-reading disk.
 
 In a copy or move dialog, press `F3` to see the full resolved destination. In a rename or creation dialog, `F3` shows the parent folder. Press `Esc` to return to the input field. If a move stops with many originals remaining, use `Tab` to reach the list and the Prev and Next buttons.
 

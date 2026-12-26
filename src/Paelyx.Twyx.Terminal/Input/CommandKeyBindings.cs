@@ -154,6 +154,15 @@ public sealed class CommandKeyBindings
                 continue;
             }
 
+            if (KeyboardInput.IsSortGesture(gesture))
+            {
+                merged[command] = gesture;
+                deferredWarnings ??= [];
+                deferredWarnings.Add(
+                    $"Keybinding '{gesture.Format()}' for '{name}' conflicts with a built-in sort shortcut; keeping the '{name}' binding.");
+                continue;
+            }
+
             merged[command] = gesture;
         }
 

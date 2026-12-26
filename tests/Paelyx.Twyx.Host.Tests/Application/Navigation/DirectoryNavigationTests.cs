@@ -166,20 +166,22 @@ public class DirectoryNavigationTests
         redraws.Should().Be(0);
         pending.Dequeue()();
         await session.ExecuteAsync(Up);
-        await session.ExecuteAsync(Open);
         redraws.Should().Be(1);
         await session.ExecuteAsync(Down);
         await session.ExecuteAsync(Down);
-        redraws.Should().Be(2);
         await session.ExecuteAsync(Open);
+        redraws.Should().Be(2);
+        await session.ExecuteAsync(Up);
         redraws.Should().Be(3);
-        pending.Dequeue()();
+        await session.ExecuteAsync(Open);
         redraws.Should().Be(4);
+        pending.Dequeue()();
+        redraws.Should().Be(5);
         await session.ExecuteAsync(Down);
         session.Active.OpenError.Should().BeNull();
-        redraws.Should().Be(5);
-        await session.ExecuteAsync(SwitchPane);
         redraws.Should().Be(6);
+        await session.ExecuteAsync(SwitchPane);
+        redraws.Should().Be(7);
     }
 
     [Fact]
@@ -188,7 +190,7 @@ public class DirectoryNavigationTests
         var data = new Builder().WithExpectedPosition(1, 1);
         var pending = new Queue<Action>();
         using var session = new NavigationSession(@"C:\child", (_, _) =>
-            new DirectoryListing([new("first", false), new("child", true)]));
+            new DirectoryListing([new("alpha", true), new("child", true)]));
         session.Resize(5);
         await session.StartAsync(pending.Enqueue, () => { });
         pending.Dequeue()();
@@ -429,7 +431,7 @@ public class DirectoryNavigationTests
         request.Path.Should().Be(@"C:\Work");
         navigation.Execute(Parent, 1).Should().BeNull();
         navigation.Execute(SwitchPane, 1);
-        request.Complete(new DirectoryListing([new("other", true), new("child", true)]));
+        request.Complete(new DirectoryListing([new("alpha", true), new("child", true)]));
 
         navigation.Active.Should().BeSameAs(navigation.Right);
         navigation.Right.Path.Should().Be(@"C:\Work\Child\");

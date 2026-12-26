@@ -15,7 +15,11 @@ public static class DirectoryReader
         {
             var items = new FileSystemEnumerable<DirectoryEntry>(
                 Win32PathHelper.ToExtendedPath(path),
-                static (ref FileSystemEntry item) => new DirectoryEntry(item.FileName.ToString(), item.IsDirectory),
+                static (ref FileSystemEntry item) => new DirectoryEntry(
+                    item.FileName.ToString(),
+                    item.IsDirectory,
+                    item.CreationTimeUtc,
+                    item.IsDirectory ? null : item.Length),
                 new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false });
 
             var entries = ImmutableArray.CreateBuilder<DirectoryEntry>();

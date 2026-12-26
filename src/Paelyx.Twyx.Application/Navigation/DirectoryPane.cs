@@ -1,5 +1,6 @@
 using Paelyx.Twyx.Application.Navigation.Loading;
 using Paelyx.Twyx.Application.Navigation.Refresh;
+using Paelyx.Twyx.Application.Navigation.Sorting;
 using Paelyx.Twyx.Application.Navigation.Tree;
 using Paelyx.Twyx.Application.Paths;
 
@@ -11,10 +12,15 @@ public sealed class DirectoryPane
     private readonly List<RefreshScope> _deferredRefreshes = [];
     private readonly PaneViewport _viewport = new();
     private Action<DirectoryReadRequest>? _enqueueFollowUp;
+    private Action<TreeSortRequest>? _enqueueTreeSort;
+    private Action<ListingSortRequest>? _enqueueListingSort;
     private DirectoryReadRequest? _pendingRead;
+    private ListingSortRequest? _pendingReadSort;
     private string? _pendingChild;
     private DirectoryReadRequest? _pendingFallbackRead;
+    private TreeSortRequest? _pendingSort;
     private DirectoryTree? _tree;
+    private PaneSort _appliedSort = PaneSort.Default;
 
     internal DirectoryPane(DirectoryReadRequest initialRead)
     {
@@ -26,6 +32,7 @@ public sealed class DirectoryPane
     public string? LoadingPath => _pendingRead?.Path;
     public DirectoryReadError? OpenError { get; private set; }
     public DirectoryReadError? RefreshError { get; private set; }
+    public PaneSort Sort { get; private set; } = PaneSort.Default;
     public long ContentVersion { get; private set; }
     public long UserNavigationVersion { get; private set; }
 
@@ -60,11 +67,81 @@ public sealed class DirectoryPane
     internal void SetFollowUpEnqueuer(Action<DirectoryReadRequest> enqueueFollowUp) =>
         _enqueueFollowUp = enqueueFollowUp;
 
-    internal bool Complete(DirectoryReadRequest request, DirectoryListing listing)
+    internal void SetBackgroundEnqueuers(
+        Action<DirectoryReadRequest> enqueueFollowUp,
+        Action<TreeSortRequest> enqueueTreeSort,
+        Action<ListingSortRequest> enqueueListingSort)
+    {
+        _enqueueFollowUp = enqueueFollowUp;
+        _enqueueTreeSort = enqueueTreeSort;
+        _enqueueListingSort = enqueueListingSort;
+    }
+
+    internal TreeSortRequest? ChangeSort(PaneSortColumn column)
+    {
+        Sort = Sort.Next(column);
+        CancelPendingSort();
+
+        if (_pendingRead is not null)
+        {
+            if (_pendingReadSort is { } readSort && _enqueueListingSort is not null)
+            {
+                var request = _pendingRead;
+                var listing = readSort.Listing;
+                CancelPendingReadSort();
+                var nextSort = new ListingSortRequest(listing, Sort, (sorted, usedSort) => Complete(request, sorted, usedSort));
+                _pendingReadSort = nextSort;
+                _enqueueListingSort(nextSort);
+            }
+
+            return null;
+        }
+
+        if (_tree is null || _appliedSort == Sort)
+            return null;
+
+        var inputs = _tree.CollectSortInputs();
+        if (inputs.Count == 0)
+        {
+            _appliedSort = Sort;
+            return null;
+        }
+
+        if (_enqueueTreeSort is null)
+        {
+            var results = DirectoryEntrySorter.SortTree(inputs, Sort);
+            ApplyTreeSortCore(results, Sort);
+            return null;
+        }
+
+        var sortRequest = new TreeSortRequest(_tree, ContentVersion, Sort, inputs, ApplyTreeSort);
+        _pendingSort = sortRequest;
+        return sortRequest;
+    }
+
+    internal bool Complete(DirectoryReadRequest request, DirectoryListing listing, PaneSort sortedWith)
     {
         if (_pendingRead != request)
             return false;
 
+        if (listing.Error is null && sortedWith != Sort)
+        {
+            if (_enqueueListingSort is null)
+            {
+                listing = DirectoryEntrySorter.Sort(listing, Sort);
+                sortedWith = Sort;
+            }
+            else
+            {
+                CancelPendingReadSort();
+                var sortRequest = new ListingSortRequest(listing, Sort, (sorted, usedSort) => Complete(request, sorted, usedSort));
+                _pendingReadSort = sortRequest;
+                _enqueueListingSort(sortRequest);
+                return false;
+            }
+        }
+
+        CancelPendingReadSort();
         var child = _pendingChild;
         _pendingChild = null;
         _pendingRead = null;
@@ -79,10 +156,11 @@ public sealed class DirectoryPane
             _deferredCompletions.Clear();
             _viewport.EnsureCursorInView(_viewport.Rows);
             ContentVersion++;
+            EnsureTreeSortScheduled();
             return true;
         }
 
-        ReplaceTree(request.Path, listing);
+        ReplaceTree(request.Path, listing, listing.Error is null ? sortedWith : Sort);
 
         if (child is not null)
             SelectChild(child, _viewport.Rows);
@@ -114,6 +192,7 @@ public sealed class DirectoryPane
         {
             ApplyResolvedSelection(_tree, new OperationRefreshPlan([], RenamedPath: rename), selection, oldCursor, oldTop);
             ContentVersion++;
+            EnsureTreeSortScheduled();
         }
 
         return changed;
@@ -133,8 +212,9 @@ public sealed class DirectoryPane
             if (scope.Plan.RenamedPath is { } rename &&
                 PathComparison.TryRewritePrefix(_pendingRead.Path, rename.OldPath, rename.NewPath, out var redirected))
             {
+                CancelPendingReadSort();
                 _pendingRead.Cancel();
-                _pendingRead = new DirectoryReadRequest(redirected, Complete);
+                _pendingRead = new DirectoryReadRequest(redirected, Sort, Complete);
                 ContentVersion++;
                 return [_pendingRead];
             }
@@ -178,6 +258,22 @@ public sealed class DirectoryPane
     {
         if (rows > 0)
             _viewport.Rows = rows;
+
+        switch (command)
+        {
+            case NavigationCommand.SortByName:
+                ChangeSort(PaneSortColumn.Name);
+                return null;
+            case NavigationCommand.SortByType:
+                ChangeSort(PaneSortColumn.Type);
+                return null;
+            case NavigationCommand.SortByDate:
+                ChangeSort(PaneSortColumn.Date);
+                return null;
+            case NavigationCommand.SortBySize:
+                ChangeSort(PaneSortColumn.Size);
+                return null;
+        }
 
         if (LoadingPath is not null)
             return null;
@@ -229,8 +325,9 @@ public sealed class DirectoryPane
             _viewport.EnsureVisible(tree.Count, rows);
     }
 
-    private void ReplaceTree(string path, DirectoryListing listing, bool clearOpenError = false)
+    private void ReplaceTree(string path, DirectoryListing listing, PaneSort appliedSort, bool clearOpenError = false)
     {
+        CancelPendingSort();
         CancelPendingFallbackRead();
         _tree?.CancelAllPendingReads();
         _deferredCompletions.Clear();
@@ -240,6 +337,7 @@ public sealed class DirectoryPane
 
         Path = path;
         _tree = new DirectoryTree(path, listing, RestartRead);
+        _appliedSort = appliedSort;
         _viewport.Reset(!listing.Entries.IsEmpty);
     }
 
@@ -254,7 +352,8 @@ public sealed class DirectoryPane
                 node.NeedsRefreshAfterLoad = false;
                 node.PendingRead = new DirectoryReadRequest(
                     node.Path,
-                    (req, listing) => CompleteBranch(tree, node, req, listing));
+                    Sort,
+                    (req, listing, sortedWith) => CompleteBranch(tree, node, req, listing, sortedWith));
                 requests.Add(node.PendingRead);
                 continue;
             }
@@ -270,7 +369,8 @@ public sealed class DirectoryPane
     {
         var request = new DirectoryReadRequest(
             node.Path,
-            (req, listing) => CompleteSilentRefresh(tree, node, req, listing, plan));
+            Sort,
+            (req, listing, sortedWith) => CompleteSilentRefresh(tree, node, req, listing, sortedWith, plan));
         node.PendingRefresh = request;
         return request;
     }
@@ -305,7 +405,8 @@ public sealed class DirectoryPane
         CancelPendingFallbackRead();
         var request = new DirectoryReadRequest(
             candidatePath,
-            (req, listing) => CompleteFallbackAncestorRead(expectedTree, req, listing, enqueueFollowUp));
+            Sort,
+            (req, listing, sortedWith) => CompleteFallbackAncestorRead(expectedTree, req, listing, sortedWith, enqueueFollowUp));
         _pendingFallbackRead = request;
         return request;
     }
@@ -314,6 +415,7 @@ public sealed class DirectoryPane
         DirectoryTree expectedTree,
         DirectoryReadRequest request,
         DirectoryListing listing,
+        PaneSort sortedWith,
         Action<DirectoryReadRequest> enqueueFollowUp)
     {
         if (expectedTree != _tree || _pendingFallbackRead != request || request.IsCancelled)
@@ -321,7 +423,18 @@ public sealed class DirectoryPane
 
         if (_pendingRead is not null)
         {
-            _deferredCompletions.Add(() => CompleteFallbackAncestorRead(expectedTree, request, listing, enqueueFollowUp));
+            _deferredCompletions.Add(() => CompleteFallbackAncestorRead(expectedTree, request, listing, sortedWith, enqueueFollowUp));
+            return false;
+        }
+
+        if (!EnsureSortedForRequest(
+                request,
+                listing,
+                sortedWith,
+                (sorted, usedSort) => CompleteFallbackAncestorRead(expectedTree, request, sorted, usedSort, enqueueFollowUp),
+                out listing,
+                out sortedWith))
+        {
             return false;
         }
 
@@ -341,7 +454,7 @@ public sealed class DirectoryPane
             return true;
         }
 
-        ReplaceTree(request.Path, listing, clearOpenError: true);
+        ReplaceTree(request.Path, listing, sortedWith, clearOpenError: true);
         ContentVersion++;
         return true;
     }
@@ -351,6 +464,7 @@ public sealed class DirectoryPane
         BranchNode node,
         DirectoryReadRequest request,
         DirectoryListing listing,
+        PaneSort sortedWith,
         OperationRefreshPlan plan)
     {
         if (tree != _tree || request.IsCancelled || !node.IsCurrentRefresh(request))
@@ -358,7 +472,18 @@ public sealed class DirectoryPane
 
         if (_pendingRead is not null)
         {
-            _deferredCompletions.Add(() => CompleteSilentRefresh(tree, node, request, listing, plan));
+            _deferredCompletions.Add(() => CompleteSilentRefresh(tree, node, request, listing, sortedWith, plan));
+            return false;
+        }
+
+        if (!EnsureSortedForRequest(
+                request,
+                listing,
+                sortedWith,
+                (sorted, usedSort) => CompleteSilentRefresh(tree, node, request, sorted, usedSort, plan),
+                out listing,
+                out _))
+        {
             return false;
         }
 
@@ -383,6 +508,7 @@ public sealed class DirectoryPane
 
         ApplyResolvedSelection(tree, plan, currentEntry, oldCursor, oldTop, node.Path);
         ContentVersion++;
+        EnsureTreeSortScheduled();
         return true;
     }
 
@@ -400,6 +526,117 @@ public sealed class DirectoryPane
             _viewport.EnsureVisible(tree.Count, _viewport.Rows);
     }
 
+    private bool EnsureSortedForRequest(
+        DirectoryReadRequest request,
+        DirectoryListing listing,
+        PaneSort sortedWith,
+        Func<DirectoryListing, PaneSort, bool> onSorted,
+        out DirectoryListing effectiveListing,
+        out PaneSort effectiveSort)
+    {
+        if (listing.Error is not null || sortedWith == Sort)
+        {
+            effectiveListing = listing;
+            effectiveSort = sortedWith;
+            return true;
+        }
+
+        if (_enqueueListingSort is null)
+        {
+            effectiveListing = DirectoryEntrySorter.Sort(listing, Sort);
+            effectiveSort = Sort;
+            return true;
+        }
+
+        var sortRequest = new ListingSortRequest(listing, Sort, onSorted);
+        if (request.AttachCancel(sortRequest.Cancel))
+            _enqueueListingSort(sortRequest);
+
+        effectiveListing = listing;
+        effectiveSort = sortedWith;
+        return false;
+    }
+
+    private void EnsureTreeSortScheduled()
+    {
+        if (_pendingRead is not null || _tree is null || _appliedSort == Sort)
+            return;
+
+        CancelPendingSort();
+        var inputs = _tree.CollectSortInputs();
+        if (inputs.Count == 0)
+        {
+            _appliedSort = Sort;
+            return;
+        }
+
+        if (_enqueueTreeSort is null)
+        {
+            var results = DirectoryEntrySorter.SortTree(inputs, Sort);
+            ApplyTreeSortCore(results, Sort);
+            return;
+        }
+
+        var sortRequest = new TreeSortRequest(_tree, ContentVersion, Sort, inputs, ApplyTreeSort);
+        _pendingSort = sortRequest;
+        _enqueueTreeSort(sortRequest);
+    }
+
+    private bool ApplyTreeSort(TreeSortRequest request, IReadOnlyList<NodeSortResult> results)
+    {
+        if (_pendingSort != request || request.IsCancelled)
+            return false;
+
+        _pendingSort = null;
+
+        if (_pendingRead is not null || _tree != request.Tree || Sort != request.Sort)
+            return false;
+
+        if (ContentVersion != request.ContentVersion)
+        {
+            EnsureTreeSortScheduled();
+            return false;
+        }
+
+        return ApplyTreeSortCore(results, request.Sort);
+    }
+
+    private bool ApplyTreeSortCore(IReadOnlyList<NodeSortResult> results, PaneSort appliedSort)
+    {
+        if (_tree is null)
+            return false;
+
+        var selected = SelectedEntry;
+        var changed = _tree.ApplySort(results);
+        _appliedSort = appliedSort;
+
+        if (!changed)
+            return false;
+
+        if (selected is { } current &&
+            _tree.FindRow(current.ParentPath, current.Entry.Name) is int newRow)
+        {
+            _viewport.MoveToAndEnsureVisible(newRow, _tree.Count, _viewport.Rows);
+        }
+
+        ContentVersion++;
+        return true;
+    }
+
+    private void CancelPendingSort()
+    {
+        var pending = _pendingSort;
+        _pendingSort = null;
+        pending?.Cancel();
+    }
+
+    private void CancelPendingReadSort()
+    {
+        var pending = _pendingReadSort;
+        _pendingReadSort = null;
+        pending?.Cancel();
+    }
+
     private void CancelPendingFallbackRead()
     {
         var pending = _pendingFallbackRead;
@@ -412,7 +649,8 @@ public sealed class DirectoryPane
         if (SelectedEntry is not { Entry.IsDirectory: true } selected)
             return null;
 
-        _pendingRead = new DirectoryReadRequest(selected.FullPath, Complete);
+        CancelPendingSort();
+        _pendingRead = new DirectoryReadRequest(selected.FullPath, Sort, Complete);
         return _pendingRead;
     }
 
@@ -423,8 +661,9 @@ public sealed class DirectoryPane
         if (string.IsNullOrEmpty(parent))
             return null;
 
+        CancelPendingSort();
         _pendingChild = PathComparison.GetEntryName(current);
-        _pendingRead = new DirectoryReadRequest(parent, Complete);
+        _pendingRead = new DirectoryReadRequest(parent, Sort, Complete);
         return _pendingRead;
     }
 
@@ -435,7 +674,7 @@ public sealed class DirectoryPane
 
         var tree = _tree;
         var outcome = tree.Expand(index, node =>
-            new DirectoryReadRequest(node.Path, (request, listing) => CompleteBranch(tree, node, request, listing)));
+            new DirectoryReadRequest(node.Path, Sort, (request, listing, sortedWith) => CompleteBranch(tree, node, request, listing, sortedWith)));
 
         if (outcome.MoveToFirstChild)
         {
@@ -445,7 +684,10 @@ public sealed class DirectoryPane
         }
 
         if (outcome.Request is not null)
+        {
             ContentVersion++;
+            EnsureTreeSortScheduled();
+        }
 
         return outcome.Request;
     }
@@ -460,6 +702,7 @@ public sealed class DirectoryPane
 
         _viewport.MoveToAndEnsureVisible(targetRow, EntryCount, rows);
         ContentVersion++;
+        EnsureTreeSortScheduled();
     }
 
     private void JumpBranch(bool up, int rows)
@@ -484,14 +727,26 @@ public sealed class DirectoryPane
         DirectoryTree tree,
         BranchNode node,
         DirectoryReadRequest request,
-        DirectoryListing listing)
+        DirectoryListing listing,
+        PaneSort sortedWith)
     {
         if (tree != _tree || request.IsCancelled || !node.IsCurrentRequest(request))
             return false;
 
         if (_pendingRead is not null)
         {
-            _deferredCompletions.Add(() => ApplyBranchCompletion(node, request, listing));
+            _deferredCompletions.Add(() => CompleteBranch(tree, node, request, listing, sortedWith));
+            return false;
+        }
+
+        if (!EnsureSortedForRequest(
+                request,
+                listing,
+                sortedWith,
+                (sorted, usedSort) => CompleteBranch(tree, node, request, sorted, usedSort),
+                out listing,
+                out _))
+        {
             return false;
         }
 
@@ -517,6 +772,7 @@ public sealed class DirectoryPane
         }
 
         ContentVersion++;
+        EnsureTreeSortScheduled();
         return true;
     }
 
@@ -534,7 +790,7 @@ public sealed class DirectoryPane
         if (node.PendingRead is { } pending)
         {
             pending.Cancel();
-            node.PendingRead = new DirectoryReadRequest(node.Path, (req, listing) => CompleteBranch(tree, node, req, listing));
+            node.PendingRead = new DirectoryReadRequest(node.Path, Sort, (req, listing, sortedWith) => CompleteBranch(tree, node, req, listing, sortedWith));
             _enqueueFollowUp(node.PendingRead);
         }
 

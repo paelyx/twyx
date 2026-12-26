@@ -356,11 +356,11 @@ public class DirectoryTreeNavigationTests
         using var releaseBranch = new ManualResetEventSlim();
         var pending = new Queue<Action>();
         var data = new Builder()
-            .WithDirectories("slow", "fast")
+            .WithDirectories("a-slow", "z-fast")
             .WithViewport(10);
         using var session = await PrepareSession(data, pending, () => { }, (path, token) =>
         {
-            if (path == Path.Combine("root", "slow"))
+            if (path == Path.Combine("root", "a-slow"))
             {
                 branchStarted.TrySetResult(token);
                 releaseBranch.Wait(TimeSpan.FromSeconds(5));
@@ -371,15 +371,15 @@ public class DirectoryTreeNavigationTests
             return new DirectoryListing([new("inside-fast", false)]);
         });
 
-        var slowTask = session.ExecuteAsync(Expand); // starts 'slow' branch read
+        var slowTask = session.ExecuteAsync(Expand); // starts 'a-slow' branch read
         var slowToken = await branchStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        await session.ExecuteAsync(Down); // move to 'fast'
-        await session.ExecuteAsync(Open); // open 'fast'
-        pending.Dequeue()(); // complete 'fast'
+        await session.ExecuteAsync(Down); // move to 'z-fast'
+        await session.ExecuteAsync(Open); // open 'z-fast'
+        pending.Dequeue()(); // complete 'z-fast'
 
         slowToken.IsCancellationRequested.Should().BeTrue();
-        session.Left.Path.Should().Be(Path.Combine("root", "fast"));
+        session.Left.Path.Should().Be(Path.Combine("root", "z-fast"));
         session.Left.EntryCount.Should().Be(1);
         session.Left.EntryAt(0).Entry.Name.Should().Be("inside-fast");
 
@@ -585,10 +585,10 @@ public class DirectoryTreeNavigationTests
 
         // Return to A and expand 3 nested levels: A -> B -> C -> D
         navigation.Execute(Home, rows);
-        navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("a1", false), new("B", true)]));
+        navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("A1", true), new("B", true)]));
         navigation.Execute(Down, rows);
         navigation.Execute(Down, rows); // B
-        navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("b1", false), new("C", true)]));
+        navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("B1", true), new("C", true)]));
         navigation.Execute(Down, rows);
         navigation.Execute(Down, rows); // C
         navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("c1", false), new("D", false)]));
@@ -626,7 +626,7 @@ public class DirectoryTreeNavigationTests
         pane.EntryAt(2).Entry.Name.Should().Be("s-child");
 
         // Re-expanding A shows B collapsed
-        navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("a1", false), new("B", true)]));
+        navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("A1", true), new("B", true)]));
         pane.EntryAt(2).BranchState.Should().Be(BranchState.Collapsed);
     }
 

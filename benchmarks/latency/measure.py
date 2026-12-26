@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess as sp
 import sys
+import tempfile
 import time
 import uuid
 
@@ -24,46 +25,53 @@ def supports_settings(exe):
 
 def series(baseline):
     folder = ROOT / "artifacts/measurements" / uuid.uuid4().hex[:12]
-    # Keep recordings out of Yazi's parent-directory pane.
-    data = folder / "fixture" / "data"
-    data.mkdir(parents=True)
-    for i in range(1, 321):
-        (data / f"entry-{i:03}.txt").touch()
-    print(folder, flush=True)
-    apps = {}
-    if baseline:
-        apps["baseline"] = str(baseline.resolve(strict=True))
-    apps.update(twyx=str(HOST.resolve(strict=True)), yazi=shutil.which("yazi"))
-    versions = {exe: sp.check_output([exe, "--version"], text=True).strip()
-                for exe in ("wezterm", "yazi", "dotnet", "pwsh")}
-    versions["commit"] = sp.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    versions["terminal_sha256"] = {
-        app: hashlib.sha256(Path(exe).with_name("Paelyx.Twyx.Terminal.dll").read_bytes()).hexdigest()
-        for app, exe in apps.items() if app != "yazi"}
-    versions["expected_list_rows"] = {
-        app: 66 if supports_settings(exe) else 67
-        for app, exe in apps.items() if app != "yazi"}
-    versions["supports_settings"] = {
-        app: supports_settings(exe)
-        for app, exe in apps.items() if app != "yazi"}
-    versions["runs"] = list(apps) * 2
-    versions["apps"] = apps
-    (folder / "versions.json").write_text(json.dumps(versions, indent=2))
-    sp.run(["wezterm", "--config", "initial_cols=293", "--config", "initial_rows=69",
-            "start", "--always-new-process", "--", sys.executable, __file__,
-            "--record", str(folder)], check=True)
+    folder.mkdir(parents=True)
+    # Keep test fixtures out of the repository and Yazi's parent-directory pane.
+    with tempfile.TemporaryDirectory(prefix=f"twyx-bench-{folder.name}-") as tmp:
+        tmp_root = Path(tmp)
+        data = tmp_root / "fixture" / "data"
+        data.mkdir(parents=True)
+        for i in range(1, 321):
+            (data / f"entry-{i:03}.txt").touch()
+        print(folder, flush=True)
+        apps = {}
+        if baseline:
+            apps["baseline"] = str(baseline.resolve(strict=True))
+        apps.update(twyx=str(HOST.resolve(strict=True)), yazi=shutil.which("yazi"))
+        versions = {exe: sp.check_output([exe, "--version"], text=True).strip()
+                    for exe in ("wezterm", "yazi", "dotnet", "pwsh")}
+        versions["commit"] = sp.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        versions["terminal_sha256"] = {
+            app: hashlib.sha256(Path(exe).with_name("Paelyx.Twyx.Terminal.dll").read_bytes()).hexdigest()
+            for app, exe in apps.items() if app != "yazi"}
+        versions["expected_list_rows"] = {
+            app: 66 if supports_settings(exe) else 67
+            for app, exe in apps.items() if app != "yazi"}
+        versions["supports_settings"] = {
+            app: supports_settings(exe)
+            for app, exe in apps.items() if app != "yazi"}
+        versions["runs"] = list(apps) * 2
+        versions["apps"] = apps
+        versions["data_dir"] = str(data)
+        versions["config_root"] = str(tmp_root / "config")
+        (folder / "versions.json").write_text(json.dumps(versions, indent=2))
+        sp.run(["wezterm", "--config", "initial_cols=293", "--config", "initial_rows=69",
+                "start", "--always-new-process", "--", sys.executable, __file__,
+                "--record", str(folder)], check=True)
     sp.run([sys.executable, Path(__file__).with_name("report.py"), folder], check=True)
 
 
 def record(folder):
     versions = json.loads((folder / "versions.json").read_text())
+    data_dir = Path(versions.get("data_dir", folder / "fixture/data"))
+    config_root = Path(versions.get("config_root", folder / "config"))
     for i, app in enumerate(versions["runs"]):
         prefix = folder / f"{app}-{i+1}"
         cmd = ["wezterm", "record", "-o", str(prefix.with_suffix(".cast")),
-               "--cwd", str(folder / "fixture/data"), "--", sys.executable, __file__,
+               "--cwd", str(data_dir), "--", sys.executable, __file__,
                "--feed", str(prefix), versions["apps"][app]]
         if app != "yazi":
-            config_dir = folder / "config" / f"{app}-{i+1}"
+            config_dir = config_root / f"{app}-{i+1}"
             config_dir.mkdir(parents=True, exist_ok=True)
             if versions.get("supports_settings", {}).get(app) and DEFAULT_SETTINGS.exists():
                 shutil.copyfile(DEFAULT_SETTINGS, config_dir / "settings.json")

@@ -1,5 +1,6 @@
 using Paelyx.Twyx.Application.Navigation.Loading;
 using Paelyx.Twyx.Application.Navigation.Refresh;
+using Paelyx.Twyx.Application.Navigation.Sorting;
 using Paelyx.Twyx.Application.Paths;
 
 namespace Paelyx.Twyx.Application.Navigation.Tree;
@@ -164,6 +165,55 @@ internal sealed class DirectoryTree
     public int? FindBranchUp(int row) => _index.FindBranchUp(row, _root);
 
     public int? FindBranchDown(int row) => _index.FindBranchDown(row);
+
+    public List<NodeSortInput> CollectSortInputs()
+    {
+        var inputs = new List<NodeSortInput>();
+        var pending = new Stack<BranchNode>();
+        pending.Push(_root);
+
+        while (pending.TryPop(out var node))
+        {
+            if (node.Listing is { Error: null, Entries.Length: > 1 } listing)
+            {
+                var childIndices = node.Children.Count == 0
+                    ? []
+                    : new int[node.Children.Count];
+                for (var i = 0; i < node.Children.Count; i++)
+                    childIndices[i] = node.Children[i].IndexInParent;
+
+                inputs.Add(new NodeSortInput(node, listing, childIndices));
+            }
+
+            foreach (var child in node.Children)
+                pending.Push(child);
+        }
+
+        return inputs;
+    }
+
+    public bool ApplySort(IReadOnlyList<NodeSortResult> results)
+    {
+        if (results.Count == 0)
+            return false;
+
+        foreach (var result in results)
+        {
+            var node = result.Node;
+            node.Listing = result.Listing;
+
+            if (result.NewChildIndices.Length > 0)
+            {
+                for (var i = 0; i < result.NewChildIndices.Length; i++)
+                    node.Children[i].IndexInParent = result.NewChildIndices[i];
+
+                node.Children.Sort(static (a, b) => a.IndexInParent.CompareTo(b.IndexInParent));
+            }
+        }
+
+        _index.Rebuild(_root);
+        return true;
+    }
 
     public void CancelAllPendingReads()
     {

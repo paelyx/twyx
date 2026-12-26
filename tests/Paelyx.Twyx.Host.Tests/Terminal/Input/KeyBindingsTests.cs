@@ -126,4 +126,22 @@ public class KeyBindingsTests
         migrated!.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F7");
         migrated.GetGesture(FileCommand.NewFolder).Should().BeNull();
     }
+
+    [Theory]
+    [InlineData("Alt+N")]
+    [InlineData("Alt+T")]
+    [InlineData("Alt+D")]
+    [InlineData("Alt+S")]
+    public void TryBuild_PreservesExplicitUserBindingOnSortShortcutWithWarningAndRejectsInStrict(string shortcut)
+    {
+        var overrides = new Dictionary<string, string?> { ["copy"] = shortcut };
+
+        CommandKeyBindings.TryBuild(overrides, out var bindings, out var error, out var warning).Should().BeTrue(error);
+        warning.Should().NotBeNullOrWhiteSpace().And.Contain(shortcut).And.Contain("copy");
+        bindings!.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be(shortcut);
+
+        CommandKeyBindings.TryBuildStrict(overrides, out var strictBindings, out var strictError).Should().BeFalse();
+        strictBindings.Should().BeNull();
+        strictError.Should().Contain(shortcut);
+    }
 }

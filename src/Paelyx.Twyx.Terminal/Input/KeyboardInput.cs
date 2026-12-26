@@ -18,8 +18,23 @@ internal static class KeyboardInput
 
     public static NavigationCommand? GetNavigationCommand(Key key)
     {
-        if (key.IsShift || key.IsAlt)
+        if (key.IsShift)
             return null;
+
+        if (key.IsAlt)
+        {
+            if (key.IsCtrl)
+                return null;
+
+            return KeyGesture.NormalizePhysicalKey(key) switch
+            {
+                KeyCode.N => NavigationCommand.SortByName,
+                KeyCode.T => NavigationCommand.SortByType,
+                KeyCode.D => NavigationCommand.SortByDate,
+                KeyCode.S => NavigationCommand.SortBySize,
+                _ => null
+            };
+        }
 
         if (key.IsCtrl)
         {
@@ -49,6 +64,16 @@ internal static class KeyboardInput
             _ => null
         };
     }
+
+    public static bool IsSortCommand(NavigationCommand command) => command is
+        NavigationCommand.SortByName or
+        NavigationCommand.SortByType or
+        NavigationCommand.SortByDate or
+        NavigationCommand.SortBySize;
+
+    public static bool IsSortGesture(KeyGesture gesture) =>
+        gesture is { Alt: true, Ctrl: false, Shift: false } &&
+        gesture.Key is KeyCode.N or KeyCode.T or KeyCode.D or KeyCode.S;
 
     public static FileCommand? GetFileCommand(Key key, CommandKeyBindings bindings) =>
         bindings.TryGetCommand(key, out var command) ? command : null;

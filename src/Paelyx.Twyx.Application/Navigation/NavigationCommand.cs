@@ -15,5 +15,9 @@ public enum NavigationCommand
     Collapse,
     BranchUp,
     BranchDown,
-    Refresh
+    Refresh,
+    SortByName,
+    SortByType,
+    SortByDate,
+    SortBySize
 }
