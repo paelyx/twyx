@@ -29,7 +29,7 @@ python benchmarks/latency/measure.py --baseline (Join-Path $baseline 'Paelyx.Twy
 ```
 
 1. Verify that each Twyx run displays all 120 repeats one step at a time, with no gaps, jumps, duplicates or reversals, ending on `entry-146.txt`.
-2. Compare the first press, median and p95 response for single steps and repeats, and intervals between redraws. Check movement and scrolling separately using `latency[25:66]` and `latency[66:145]` in each Twyx results JSON.
+2. Compare the first press, median and p95 response for single steps and repeats, and intervals between redraws. Check movement and scrolling separately in each Twyx results JSON based on `list_rows`: `latency[25:66]` and `latency[66:145]` for 67 rows (baseline or `showKeyHints: false`), or `latency[25:65]` and `latency[65:145]` for 66 rows (`showKeyHints: true`).
 3. If the changed interaction falls outside the Down-key scenario, also measure it directly under comparable conditions. For example, time Tab and cursor movement in one pane while the other loads a large directory.
 4. If timings worsen or runs disagree, repeat the paired series under similar load. Investigate slowdowns that persist beyond run-to-run variation. Report before and after values, the recordings directory and any checks that remain unverified.
 
@@ -45,7 +45,7 @@ The parser expects the default Twyx selection color, the fixture names, and Yazi
 
 ## Terminal.Gui compatibility
 
-In 2.6.0, `Application.Create` accepts a time provider. During startup `ApplicationImpl` chooses a built-in component factory by driver name, bypassing `DriverDescriptor.CreateFactory`. The same limitation was present in 2.6.1-develop.39. Twyx keeps 2.6.0 and uses a .NET 10 `UnsafeAccessor` for the internal factory constructor in [TerminalGuiFactory](../../src/Paelyx.Twyx.Terminal/TerminalGuiFactory.cs). This is a version-specific dependency. The dispatcher test exercises the constructor. Recheck it and the ANSI stream on every library upgrade. Replace this binding when public factory injection becomes available.
+In 2.6.0, `Application.Create` accepts a time provider. During startup `ApplicationImpl` chooses a built-in component factory by driver name, bypassing `DriverDescriptor.CreateFactory`. The same limitation was present in 2.6.1-develop.39. Twyx keeps 2.6.0 and uses a .NET 10 `UnsafeAccessor` for the internal factory constructor in [TerminalGuiFactory](../../src/Paelyx.Twyx.Terminal/Runtime/TerminalGuiFactory.cs). This is a version-specific dependency. The dispatcher test exercises the constructor. Recheck it and the ANSI stream on every library upgrade. Replace this binding when public factory injection becomes available.
 
 The Windows console reader waits on the input handle and cancellation, reads through `AnsiInput` and signals the UI after enqueueing. Terminal.Gui still parses keys and runs the window. An auto-reset event retains a wakeup while the UI is busy. The iteration handler waits up to 40 ms for resize and protocol polling, accounting for pending timers. A background Invoke wakes the loop when queued and again after the result is applied because timers run after drawing.
 

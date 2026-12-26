@@ -27,7 +27,18 @@ def cpu(samples):
     return 100 * (b - a) / (end - start)
 
 
-def frames(path, keys, markers):
+def detect_twyx_list_rows(preamble, height):
+    # Terminal.Gui draws the bottom frame border starting with '└' at column 1.
+    matches = re.findall(r"\033\[(\d+);1H(?:\033\[[;0-9]*m)*└", preamble)
+    require(matches, "Could not detect Twyx bottom frame row in initial render")
+    border_row = int(matches[-1])
+    list_rows = border_row - 2
+    require(list_rows in (height - 2, height - 3),
+            f"Unexpected Twyx list height {list_rows} (bottom border row {border_row}, terminal height {height})")
+    return list_rows
+
+
+def frames(path, keys, markers, expected_list_rows=None):
     yazi = path.name.startswith("yazi")
     with path.open(encoding="utf8") as file:
         header = json.loads(next(file))
@@ -40,6 +51,14 @@ def frames(path, keys, markers):
         require(stream.count(tag) == 1, f"Missing or duplicate marker {i}")
         bounds.append((stream.index(tag), len(tag)))
     (start, length), (end, _) = bounds
+    preamble = stream[:start]
+    list_rows = None
+    if not yazi:
+        list_rows = detect_twyx_list_rows(preamble, header["height"])
+        if expected_list_rows is not None:
+            require(list_rows == expected_list_rows,
+                    f"Twyx list height {list_rows} does not match expected {expected_list_rows}")
+        last_list_row = list_rows + 1
     start += length
     offset = 0
     chunks = []
@@ -57,6 +76,7 @@ def frames(path, keys, markers):
     delimiter = "\033[?2026l" if yazi else "\033[?25l"
     pending = ""
     pos = 1
+    updates = []
     for stamp, chunk in chunks:
         pending += chunk
         while delimiter in pending:
@@ -85,23 +105,25 @@ def frames(path, keys, markers):
                 prefix, digits = match[0]
                 if not prefix:
                     # The last row stays selected while the list scrolls.
-                    require(f"\033[68;{12-len(digits)}H" in body, "Unexpected partial selection")
+                    require(f"\033[{last_list_row};{12-len(digits)}H" in body,
+                            f"Unexpected partial selection (expected row {last_list_row})")
                 pos = int(digits if prefix else str(pos)[:-len(digits)] + digits)
-                scroll = pos > header["height"] - 2
+                scroll = pos > list_rows
             when = a + (stamp - t0) * (b - a) / (t1 - t0)
-            yield pos - 1, when, len((body + delimiter).encode()), scroll
+            updates.append((pos - 1, when, len((body + delimiter).encode()), scroll))
     require(re.fullmatch(r"(?:\033\[\d+;\d+H)*", pending), "Incomplete frame")
     require(pos == len(keys) + 1 == 146, f"Wrong final entry {pos}")
+    return updates, list_rows
 
 
-def examine(path):
+def examine(path, expected_list_rows=None):
     data = json.loads(path.with_suffix(".json").read_text())
     keys = data["keys"]
     require(data["exit"] == 0 and len(keys) == 145, "Bad exit or incomplete input")
-    updates = list(frames(path, keys, data["markers"]))
+    updates, list_rows = frames(path, keys, data["markers"], expected_list_rows)
     steps = diff([0] + [i for i, *rest in updates])
     repeats = [(i, t) for i, t, *_ in updates if i > 25]
-    print(path.stem, "repeats", len(repeats), "duplicates", steps.count(0),
+    print(path.stem, "list_rows", list_rows, "repeats", len(repeats), "duplicates", steps.count(0),
           "jumps", sum(d > 1 for d in steps), "missing", sum(max(0, d-1) for d in steps),
           "backwards", sum(d < 0 for d in steps))
     require(all(d >= 0 for d in steps), "Reversed movement")
@@ -127,8 +149,10 @@ def examine(path):
         out.update(before=before[1:25], after=after[1:25],
                    repeat_before=before[25:], repeat_after=after[25:])
     print({k: stats(v) for k, v in out.items()})
-    path.with_suffix(".results.json").write_text(json.dumps(
-        dict(updates=updates, latency=latency, metrics={k: stats(v) for k, v in out.items()})))
+    result_payload = dict(updates=updates, latency=latency, metrics={k: stats(v) for k, v in out.items()})
+    if list_rows is not None:
+        result_payload["list_rows"] = list_rows
+    path.with_suffix(".results.json").write_text(json.dumps(result_payload))
     return out
 
 
@@ -136,13 +160,15 @@ if __name__ == "__main__":
     for directory in sys.argv[1:]:
         totals = defaultdict(lambda: defaultdict(list))
         versions = json.loads((Path(directory) / "versions.json").read_text())
+        expected_rows_map = versions.get("expected_list_rows", {})
         paths = sorted(Path(directory).glob("*.cast"))
         if "runs" in versions:
             expected = [f"{app}-{i+1}" for i, app in enumerate(versions["runs"])]
             require(sorted(expected) == [p.stem for p in paths], "Incomplete series")
         for path in paths:
-            for k, values in examine(path).items():
-                totals[path.stem.split("-")[0]][k].extend(values)
+            app = path.stem.split("-")[0]
+            for k, values in examine(path, expected_rows_map.get(app)).items():
+                totals[app][k].extend(values)
         require(totals, "No recordings")
         for app, series in totals.items():
             print(directory, app, {k: stats(v) for k, v in series.items()})

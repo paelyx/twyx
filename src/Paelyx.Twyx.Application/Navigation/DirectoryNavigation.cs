@@ -1,3 +1,5 @@
+using Paelyx.Twyx.Application.Navigation.Loading;
+
 namespace Paelyx.Twyx.Application.Navigation;
 
 internal sealed class DirectoryNavigation
@@ -5,6 +7,7 @@ internal sealed class DirectoryNavigation
     public DirectoryPane Left { get; }
     public DirectoryPane Right { get; }
     public DirectoryPane Active { get; private set; }
+    public DirectoryPane Inactive => Active == Left ? Right : Left;
     public DirectoryReadRequest InitialRead { get; }
 
     public DirectoryNavigation(string path)

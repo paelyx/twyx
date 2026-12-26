@@ -19,6 +19,8 @@ Give each top-level type its own file named after the type. Reserve nested types
 
 Run `dotnet test Paelyx.Twyx.slnx -c Release`. Use `Paelyx.Twyx.Host.Tests` for unit tests of application and terminal behavior and `Paelyx.Twyx.IntegrationTests` for file system scenarios with temporary directories.
 
+Use English throughout all tests. Use another language only when needed to verify how Twyx handles that language.
+
 ## Terminal behavior
 
 - Use English only for all Twyx UI text, including menus, dialogs, prompts, status messages, and errors, regardless of system language. Preserve file names, paths, and user input in their original language.
@@ -26,3 +28,22 @@ Run `dotnet test Paelyx.Twyx.slnx -c Release`. Use `Paelyx.Twyx.Host.Tests` for 
 - Bind shortcuts to physical keys and modifiers across layouts. Preserve typed characters in text fields.
 - Test UI changes in WezTerm. Check shortcuts across EN/RU layout switches and verify that PowerShell regains its cursor and keyboard input on exit.
 - For any change affecting navigation or the UI, follow the [responsiveness regression check](benchmarks/latency/README.md#checking-for-regressions). Save a Release baseline before editing, compare both builds in the same WezTerm series, and report the results. Fix reproducible slowdowns or lost steps before marking the change complete.
+
+## File system safety
+
+- Never test file operations against real user data.
+- Never use the repository, home directory, Desktop,
+  Documents or Downloads as test data.
+- Every filesystem test must create its own isolated
+  temporary directory using Directory.CreateTempSubdirectory().
+- Generate all test files and directories programmatically.
+- Keep all source and destination paths within the
+  test-specific temporary directory.
+- Never follow symbolic links or junctions during cleanup.
+- Never perform recursive cleanup outside the exact
+  temporary directory created by the test.
+- Never manually test destructive operations outside
+  a disposable test environment.
+- Never disable sandbox restrictions to run tests.
+- If a test requires elevated privileges or unrestricted
+  filesystem access, stop and ask for approval.

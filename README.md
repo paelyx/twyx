@@ -2,17 +2,46 @@
   <img src="./assets/readme-banner.svg" width="640" alt="Twyx — A Paelyx Project. Dual-pane terminal file manager." />
 </p>
 
-Twyx is a dual-pane terminal file manager for Windows inspired by Total Commander.
+Twyx is a dual-pane terminal file manager for Windows inspired by Total Commander and Yazi.
 
-File operations will run in the background, keeping both panes usable. A side status bar will show copy progress.
+File operations run in the background while keeping both panes responsive. Progress and status messages appear on the bottom pane border, above a single configurable key hints bar.
+
+## Keybindings and settings
+
+Default shortcuts (bound to physical keys across keyboard layouts):
+
+| Shortcut | Action |
+| --- | --- |
+| `Tab` | Switch active pane |
+| `Enter` / `Backspace` | Open directory / go to parent directory |
+| `Right` / `Left` | Expand / collapse directory branch inline |
+| `Ctrl+Up` / `Ctrl+Down` | Jump between expanded branches |
+| `Ctrl+R` | Refresh active pane (and retry after refresh error) |
+| `F2` | Rename selected file or folder (selects file stem before extension) |
+| `F5` | Copy selected file or folder to the other pane's directory |
+| `F6` | Move selected file or folder (same-volume atomic move or verified cross-volume move) |
+| `F7` | Create a new empty folder in the active directory or selected item's parent |
+| `Del` | Move selected item to Windows Recycle Bin (with confirmation) |
+| `Shift+Del` | Permanently delete selected item (with explicit confirmation) |
+| `Ctrl+N` | Create a new empty file in the active directory or selected item's parent |
+| `Esc` | Close dialog, or request cancellation of the active background operation |
+| `Q` | Exit Twyx (prompts to stay or cancel if an operation is running) |
+
+In dialogs, use `Tab` or `Shift+Tab` to move between controls. When a button has focus, use `Left` or `Right` to cycle through the buttons and `Enter` to activate the highlighted one. In text fields, the arrows move the caret.
+
+In a copy or move dialog, press `F3` to see the full resolved destination. In a rename or creation dialog, `F3` shows the parent folder. Press `Esc` to return to the input field. If a move stops with many originals remaining, use `Tab` to reach the list and the Prev and Next buttons.
+
+Copy and cross-volume move stop before writing if a folder has alternate data streams. Twyx cannot preserve those folder streams yet.
+
+User settings are stored in UTF-8 JSON at `%APPDATA%\Paelyx\Twyx\settings.json` and created automatically on first launch from [settings.json](src/Paelyx.Twyx.Host/settings.json). Set `TWYX_CONFIG_DIR` to an absolute directory path to isolate configuration for testing or benchmarks. Set any entry under `keybindings` (including `newFolder`) to `null` to disable it and hide its hint, or set `ui.showKeyHints` to `false` to reclaim the bottom row for the file lists. Both `F7` (`newFolder`) and `Ctrl+N` (`newFile`) create inside `SelectedEntry.ParentPath ?? Active.Path`.
 
 ## Architecture
 
 Run Twyx with `./run.ps1` from PowerShell 7. The executable remains in [Host](src/Paelyx.Twyx.Host/Program.cs), which connects the following projects.
 
-- [Application](src/Paelyx.Twyx.Application) owns navigation, pane state, and the contracts for external operations.
-- [FileSystem](src/Paelyx.Twyx.FileSystem) reads directories and translates file system failures into application errors.
-- [Terminal](src/Paelyx.Twyx.Terminal) maps keyboard input to commands and renders both panes with Terminal.Gui.
+- [Application](src/Paelyx.Twyx.Application) owns navigation, pane state, file operation rules, and the contracts for external operations.
+- [FileSystem](src/Paelyx.Twyx.FileSystem) reads directories, implements file operations and Recycle Bin integration via System.IO and Windows APIs, and translates failures into application errors.
+- [Terminal](src/Paelyx.Twyx.Terminal) maps keyboard input to commands, validates keybindings, and renders both panes, dialogs, progress, and key hints with Terminal.Gui.
 
 Both adapters depend on Application. Application has no project or package dependencies.
 

@@ -1,0 +1,174 @@
+using Paelyx.Twyx.Application.Navigation.Loading;
+using Paelyx.Twyx.Application.Navigation.Refresh;
+using Paelyx.Twyx.Application.Paths;
+
+namespace Paelyx.Twyx.Application.Navigation.Tree;
+
+internal sealed class DirectoryTree
+{
+    private readonly BranchNode _root;
+    private readonly TreeRowIndex _index;
+    private readonly Action<BranchNode> _restartRead;
+
+    public DirectoryTree(string rootPath, DirectoryListing listing, Action<BranchNode> restartRead)
+    {
+        _restartRead = restartRead;
+        _root = new BranchNode(parent: null, indexInParent: -1, rootPath, childDepth: 0, restartRead)
+        {
+            Listing = listing,
+            State = BranchState.Expanded
+        };
+        _index = new TreeRowIndex(listing.Entries.Length);
+    }
+
+    public BranchNode Root => _root;
+    public DirectoryListing Listing => _root.Listing!;
+    public int Count => _index.Count;
+    public bool HasExpandedBranches => _index.HasExpandedBranches;
+    private bool IsFlat => _root.Children.Count == 0;
+
+    public PaneEntry EntryAt(int row)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(row);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(row, Count);
+
+        if (IsFlat)
+            return new PaneEntry(_root.Path, Listing.Entries[row]);
+
+        var (owner, entryIndex) = _index.Locate(row, _root);
+        var entry = owner.Listing!.Entries[entryIndex];
+        var branch = owner.FindChild(entryIndex);
+        return branch is null
+            ? new PaneEntry(owner.Path, entry, owner.ChildDepth)
+            : new PaneEntry(owner.Path, entry, owner.ChildDepth, branch.State, branch.Error);
+    }
+
+    public int? FindRow(string parentPath, string entryName) =>
+        _index.FindRow(_root, parentPath, entryName);
+
+    public IEnumerable<BranchNode> FindRefreshTargets(RefreshScope? scope = null) =>
+        BranchReconciler.FindRefreshTargets(_root, scope);
+
+    public bool ApplyPathRename(PathRename rename)
+    {
+        var changed = BranchReconciler.ApplyPathRename(_root, rename, out var structureChanged);
+        if (structureChanged)
+            _index.Rebuild(_root);
+        return changed;
+    }
+
+    public bool TryReconcileNode(BranchNode node, DirectoryListing newListing)
+    {
+        if (!BranchReconciler.TryReconcileNode(_root, node, newListing))
+            return false;
+
+        _index.Rebuild(_root);
+        return true;
+    }
+
+    public ExpandOutcome Expand(int row, Func<BranchNode, DirectoryReadRequest> createRequest)
+    {
+        var (owner, entryIndex) = _index.Locate(row, _root);
+        var entry = owner.Listing!.Entries[entryIndex];
+        if (!entry.IsDirectory)
+            return ExpandOutcome.None;
+
+        var existing = owner.FindChild(entryIndex);
+        if (existing is not null)
+        {
+            switch (existing.State)
+            {
+                case BranchState.Loading:
+                case BranchState.Empty:
+                    return ExpandOutcome.None;
+                case BranchState.Expanded:
+                    return ExpandOutcome.EnterFirstChild;
+                case BranchState.Collapsed:
+                    existing.State = BranchState.Loading;
+                    existing.Error = null;
+                    existing.NeedsRefreshAfterLoad = false;
+                    existing.PendingRead = createRequest(existing);
+                    _index.Rebuild(_root);
+                    return ExpandOutcome.Started(existing.PendingRead);
+            }
+        }
+
+        var child = new BranchNode(
+            owner,
+            entryIndex,
+            Path.Combine(owner.Path, entry.Name),
+            owner.ChildDepth + 1, _restartRead)
+        {
+            State = BranchState.Loading
+        };
+
+        owner.InsertChild(child);
+        child.PendingRead = createRequest(child);
+        _index.Rebuild(_root);
+        return ExpandOutcome.Started(child.PendingRead);
+    }
+
+    public bool TryCollapse(int row, out int targetRow)
+    {
+        var (owner, entryIndex) = _index.Locate(row, _root);
+        var branch = owner.FindChild(entryIndex);
+        var target = branch is { IsExpanded: true }
+            ? branch
+            : owner != _root ? owner : null;
+
+        if (target is null)
+        {
+            targetRow = row;
+            return false;
+        }
+
+        targetRow = target.RowIndex;
+        target.CancelAndDetach();
+        target.Parent!.RemoveChild(target);
+        _index.Rebuild(_root);
+        return true;
+    }
+
+    public bool TryCompleteBranch(
+        BranchNode node,
+        DirectoryReadRequest request,
+        DirectoryListing listing,
+        out int branchRow,
+        out int insertedRows)
+    {
+        if (!node.IsCurrentRequest(request))
+        {
+            branchRow = 0;
+            insertedRows = 0;
+            return false;
+        }
+
+        node.PendingRead = null;
+        branchRow = node.RowIndex;
+
+        if (listing.Error is { } error)
+        {
+            node.MarkFailed(error, cancelChildren: false);
+            insertedRows = 0;
+        }
+        else
+        {
+            node.MarkLoaded(listing);
+            insertedRows = listing.Entries.Length;
+        }
+
+        _index.Rebuild(_root);
+        return true;
+    }
+
+    public int? FindBranchUp(int row) => _index.FindBranchUp(row, _root);
+
+    public int? FindBranchDown(int row) => _index.FindBranchDown(row);
+
+    public void CancelAllPendingReads()
+    {
+        _root.CancelAllRefreshes();
+        _root.CancelChildren();
+        _index.Clear(Listing.Entries.Length);
+    }
+}

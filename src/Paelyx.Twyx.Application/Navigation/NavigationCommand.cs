@@ -14,5 +14,6 @@ public enum NavigationCommand
     Expand,
     Collapse,
     BranchUp,
-    BranchDown
+    BranchDown,
+    Refresh
 }
