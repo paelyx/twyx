@@ -47,7 +47,7 @@ internal static class VerifiedItemDeleter
             return false;
         }
 
-        // 3. Re-verify identity, type, non-reparse, and non-ReadOnly directly on the open handle.
+        // 3. Re-verify identity, type, reparse tag and read-only protection before deletion.
         if (!FileIdentity.TryGetFromHandle(handle, out var actualId) ||
             !FileIdentity.SameId(actualId, item.ExpectedId))
         {
@@ -62,8 +62,7 @@ internal static class VerifiedItemDeleter
             return false;
         }
 
-        if ((actualId.Attributes & Win32Constants.FileAttributeReparsePoint) != 0 &&
-            ReparsePointInspector.Inspect(item.FullPath).IsUnsupportedReparsePoint)
+        if (!DirectoryGuard.IsSupported(item.FullPath, actualId))
         {
             errorCode = FileOperationErrorCode.UnsupportedReparsePoint;
             return false;

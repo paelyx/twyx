@@ -71,6 +71,5 @@ internal static class MoveSnapshotVerifier
         FileIdentity.TryGet(path, out var actual) &&
         FileIdentity.SameId(actual, expected) &&
         ((actual.Attributes & Win32Constants.FileAttributeDirectory) != 0) == directory &&
-        ((actual.Attributes & Win32Constants.FileAttributeReparsePoint) == 0 ||
-         ReparsePointInspector.Inspect(path) is { Exists: true, IsUnsupportedReparsePoint: false });
+        DirectoryGuard.IsSupported(path, actual);
 }

@@ -49,7 +49,7 @@ internal static class VerifiedDirectoryRemover
         if (!FileIdentity.TryGetFromHandle(srcHandle, out var currentSrcId) ||
             !FileIdentity.SameId(currentSrcId, dir.SourceId) ||
             (currentSrcId.Attributes & Win32Constants.FileAttributeDirectory) == 0 ||
-            (currentSrcId.Attributes & Win32Constants.FileAttributeReparsePoint) != 0)
+            !DirectoryGuard.IsSupported(dir.SourcePath, currentSrcId))
         {
             return false;
         }

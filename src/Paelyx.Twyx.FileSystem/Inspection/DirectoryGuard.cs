@@ -51,9 +51,10 @@ internal sealed class DirectoryGuard : IDisposable
         return IsSupported(path, id) ? FileOperationErrorCode.None : FileOperationErrorCode.UnsupportedReparsePoint;
     }
 
+    // A reparse handle requires a positively identified tag, even if a path lookup reports a regular entry.
     public static bool IsSupported(string path, FileObjectId id) =>
         (id.Attributes & Win32Constants.FileAttributeReparsePoint) == 0 ||
-        ReparsePointInspector.Inspect(path) is { Exists: true, IsUnsupportedReparsePoint: false };
+        ReparsePointInspector.Inspect(path) is { Exists: true, ReparseTag: not 0, IsUnsupportedReparsePoint: false };
 
     public string? GetFinalPath()
     {

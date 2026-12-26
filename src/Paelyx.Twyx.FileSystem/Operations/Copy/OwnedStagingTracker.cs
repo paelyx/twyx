@@ -100,7 +100,7 @@ internal sealed class OwnedStagingTracker
     private static bool Matches(OwnedEntry entry, FileObjectId id) =>
         FileIdentity.SameId(entry.Id, id) &&
         ((id.Attributes & Win32Constants.FileAttributeDirectory) != 0) == entry.IsDirectory &&
-        (id.Attributes & Win32Constants.FileAttributeReparsePoint) == 0;
+        DirectoryGuard.IsSupported(entry.FullPath, id);
 
     public FileOperationResult? Publish(FileOperationKind kind, string source, string destination, CancellationToken token)
     {
@@ -164,7 +164,7 @@ internal sealed class OwnedStagingTracker
 
     /// <summary>
     /// Deletes ONLY objects explicitly created by Twyx, in reverse creation order (leaves to root),
-    /// verifying FileObjectId and non-reparse status on an open handle before clearing ReadOnly or deleting.
+    /// verifying FileObjectId, type and reparse tag before clearing ReadOnly or deleting.
     /// Never traverses unknown entries, never follows junctions, and leaves foreign items intact.
     /// </summary>
     public string? CleanupAllOwned()

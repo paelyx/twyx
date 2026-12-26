@@ -1,6 +1,8 @@
 using FluentAssertions;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.FileSystem;
+using Paelyx.Twyx.FileSystem.Inspection;
+using Paelyx.Twyx.FileSystem.Interop;
 using Paelyx.Twyx.FileSystem.Operations.Delete;
 using Paelyx.Twyx.FileSystem.Operations.Move;
 using Paelyx.Twyx.IntegrationTests.Infrastructure;
@@ -12,6 +14,58 @@ public class ReparsePointProtectionTests : IDisposable
 {
     private readonly TempTestDirectory _temp = new();
     private readonly FileSystemOperations _ops = new();
+
+    [Theory]
+    [InlineData(0x9000001Au, true)] // CLOUD
+    [InlineData(0x9000F01Au, true)] // CLOUD_F
+    [InlineData(0x80000017u, true)] // WOF
+    [InlineData(0xA0000003u, false)] // MOUNT_POINT
+    [InlineData(0xA000000Cu, false)] // SYMLINK
+    [InlineData(0u, false)]
+    public void ReparseEntry_RequiresKnownTransparentTag(uint tag, bool supported)
+    {
+        var entry = new Win32FindDataW
+        {
+            dwFileAttributes = Win32Constants.FileAttributeReparsePoint,
+            dwReserved0 = tag
+        };
+
+        ReparsePointInspector.IsUnsupportedReparseEntry(in entry).Should().Be(!supported);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReparseHandle_RejectsMissingPathOrLookupWithoutTag(bool replaceWithDirectory)
+    {
+        var target = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "target")).FullName;
+        var junction = Path.Combine(_temp.RootPath, "junction");
+        _temp.CreateJunction(junction, target);
+        FileIdentity.TryGet(junction, out var id).Should().BeTrue();
+        Directory.Delete(junction);
+        if (replaceWithDirectory)
+            Directory.CreateDirectory(junction);
+
+        DirectoryGuard.IsSupported(junction, id).Should().BeFalse();
+    }
+
+    [Fact]
+    public void VerifiedDelete_RejectsJunctionEvenWhenIdentityMatchesPlan()
+    {
+        var target = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "target")).FullName;
+        var junction = Path.Combine(_temp.RootPath, "junction");
+        _temp.CreateJunction(junction, target);
+        FileIdentity.TryGet(junction, out var id).Should().BeTrue();
+        FileIdentity.TryGet(_temp.RootPath, out var parentId).Should().BeTrue();
+        var item = new DeletePlanItem(junction, _temp.RootPath, true, id, parentId);
+
+        var deleted = VerifiedItemDeleter.TryDelete(item, out var error, out _);
+
+        deleted.Should().BeFalse();
+        error.Should().Be(FileOperationErrorCode.UnsupportedReparsePoint);
+        Directory.Exists(junction).Should().BeTrue();
+        Directory.Exists(target).Should().BeTrue();
+    }
 
     [Fact]
     public void Operations_RejectDirectoryJunctionWithoutTouchingJunctionOrTarget()

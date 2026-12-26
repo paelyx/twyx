@@ -31,6 +31,32 @@ public class RecycleBinTests : IDisposable
         result.ErrorCode.Should().Be(FileOperationErrorCode.RecycleBinUnavailable);
     }
 
+    [Fact]
+    public void Recycle_PropagatesShellFailureFromStaToCallerAndPreservesFile()
+    {
+        var file = Path.Combine(_temp.RootPath, "item.txt");
+        File.WriteAllText(file, "keep");
+        var prepared = _ops.PrepareDeletion(file, false, FileOperationKind.Recycle, CancellationToken.None);
+        prepared.Succeeded.Should().BeTrue();
+        var failure = new InvalidCastException("Shell interface unavailable");
+        var caller = Environment.CurrentManagedThreadId;
+        int? worker = null;
+        ApartmentState? apartment = null;
+
+        Action recycle = () => WindowsRecycleBin.RecycleInternal(
+            prepared.PreparedDeletion!, CancellationToken.None, out _, (_, _, _, _) =>
+            {
+                worker = Environment.CurrentManagedThreadId;
+                apartment = Thread.CurrentThread.GetApartmentState();
+                throw failure;
+            });
+
+        recycle.Should().Throw<InvalidCastException>().Which.Should().BeSameAs(failure);
+        worker.Should().NotBe(caller);
+        apartment.Should().Be(ApartmentState.STA);
+        File.ReadAllText(file).Should().Be("keep");
+    }
+
     [Fact(Skip = "Opt-in host Recycle Bin test; run explicitly in an isolated environment where Recycle Bin is enabled.")]
     public void Recycle_RealHostRecycleBinMovesAndRestoresUniqueTempItems()
     {

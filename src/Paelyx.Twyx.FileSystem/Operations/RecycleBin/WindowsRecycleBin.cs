@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.Application.Paths;
 using Paelyx.Twyx.FileSystem.Interop;
@@ -25,16 +26,11 @@ public sealed class WindowsRecycleBin : IRecycleBin
         var displayTarget = target.Path;
         var parentDir = PathComparison.GetParentPath(displayTarget)!;
         var shellPath = Win32PathHelper.ToShellPath(displayTarget);
-        if (shellInvoker is not null)
-        {
-            var custom = shellInvoker(shellPath, displayTarget, parentDir, target.IsDirectory);
-            recycledHandle = custom.Handle;
-            return custom.Result;
-        }
-
         var (result, handle) = RunOnSta(
             "Twyx.RecycleBin.STA",
-            () => ShellRecycleInterop.RecycleOnSta(shellPath, target, parentDir));
+            () => shellInvoker is null
+                ? ShellRecycleInterop.RecycleOnSta(shellPath, target, parentDir)
+                : shellInvoker(shellPath, displayTarget, parentDir, target.IsDirectory));
 
         recycledHandle = handle;
         return result ?? FileOperationResult.Failure(
@@ -62,7 +58,18 @@ public sealed class WindowsRecycleBin : IRecycleBin
     private static T RunOnSta<T>(string? threadName, Func<T> work)
     {
         T result = default!;
-        var staThread = new Thread(() => result = work())
+        ExceptionDispatchInfo? failure = null;
+        var staThread = new Thread(() =>
+        {
+            try
+            {
+                result = work();
+            }
+            catch (Exception ex)
+            {
+                failure = ExceptionDispatchInfo.Capture(ex);
+            }
+        })
         {
             IsBackground = true,
             Name = threadName
@@ -73,6 +80,7 @@ public sealed class WindowsRecycleBin : IRecycleBin
 
         staThread.Start();
         staThread.Join();
+        failure?.Throw();
         return result;
     }
 }

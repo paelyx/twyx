@@ -113,7 +113,7 @@ internal static class ShellRecycleInterop
         public int ConfirmOverwrite(IShellItem psiSource, IShellItem psiDestParent, string pszName) => CopyEngineEUserCancelled;
         public int ConfirmEncryptLoss(IShellItem psiSource) => CopyEngineEUserCancelled;
 
-        public int FileFailure(IShellItem psi, string? pszItem, int hrError, string? pszRename, uint cchRename)
+        public int FileFailure(IShellItem psi, string? pszItem, int hrError, nint pszRename, uint cchRename)
         {
             LastFailureHr = hrError;
             return CopyEngineEUserCancelled;
@@ -170,7 +170,8 @@ internal static class ShellRecycleInterop
         [PreserveSig] int UpdateTransferState(uint ts);
         [PreserveSig] int ConfirmOverwrite(IShellItem psiSource, IShellItem psiDestParent, [MarshalAs(UnmanagedType.LPWStr)] string pszName);
         [PreserveSig] int ConfirmEncryptLoss(IShellItem psiSource);
-        [PreserveSig] int FileFailure(IShellItem psi, [MarshalAs(UnmanagedType.LPWStr)] string? pszItem, int hrError, [MarshalAs(UnmanagedType.LPWStr)] string? pszRename, uint cchRename);
+        // Shell owns the optional cchRename-character buffer. We cancel without reading or writing it.
+        [PreserveSig] int FileFailure(IShellItem psi, [MarshalAs(UnmanagedType.LPWStr)] string? pszItem, int hrError, nint pszRename, uint cchRename);
         [PreserveSig] int SubStreamFailure(IShellItem psi, [MarshalAs(UnmanagedType.LPWStr)] string pszStreamName, int hrError);
         [PreserveSig] int PropertyFailure(IShellItem psi, nint pkey, int hrError);
     }
