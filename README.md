@@ -27,6 +27,8 @@ Default shortcuts (bound to physical keys across keyboard layouts):
 | `Esc` | Close dialog, or request cancellation of the active background operation |
 | `Q` | Exit Twyx (prompts to stay or cancel if an operation is running) |
 
+In dialogs, use `Tab` or `Shift+Tab` to move between controls. When a button has focus, use `Left` or `Right` to cycle through the buttons and `Enter` to activate the highlighted one. In text fields, the arrows move the caret.
+
 In a copy or move dialog, press `F3` to see the full resolved destination. In a rename or creation dialog, `F3` shows the parent folder. Press `Esc` to return to the input field. If a move stops with many originals remaining, use `Tab` to reach the list and the Prev and Next buttons.
 
 Copy and cross-volume move stop before writing if a folder has alternate data streams. Twyx cannot preserve those folder streams yet.

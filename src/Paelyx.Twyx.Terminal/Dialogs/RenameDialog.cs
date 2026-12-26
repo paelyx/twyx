@@ -1,7 +1,6 @@
 using Paelyx.Twyx.Application.Operations.Validation;
 using Terminal.Gui.App;
 using Terminal.Gui.Drawing;
-using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;
 
 namespace Paelyx.Twyx.Terminal.Dialogs;
@@ -25,9 +24,6 @@ internal sealed class RenameDialog : NamePromptDialog
             parentPath,
             new TextField
             {
-                X = 1,
-                Y = 3,
-                Width = Dim.Fill(1),
                 Text = initialText ?? originalName
             },
             initialError,

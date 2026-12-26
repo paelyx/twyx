@@ -11,7 +11,7 @@ internal sealed class MessageDialog : TwyxDialog
     private MessageDialog(string title, IReadOnlyList<string> wrappedLines, int width, int height)
         : base(title, width, height)
     {
-        var okButton = new Button { Text = "OK", IsDefault = true };
+        var okButton = new Button { Text = "OK" };
         okButton.Accepting += (_, args) =>
         {
             args.Handled = true;
@@ -19,7 +19,7 @@ internal sealed class MessageDialog : TwyxDialog
         };
 
         AddMessage(wrappedLines, height);
-        AddButton(okButton);
+        AddActionButton(okButton);
 
         IsRunningChanged += (_, args) =>
         {
@@ -67,7 +67,7 @@ internal sealed class MessageDialog : TwyxDialog
                     nextPage = target;
                     app.RequestStop();
                 };
-                dialog.AddButton(button);
+                dialog.AddActionButton(button);
             }
         }
     }

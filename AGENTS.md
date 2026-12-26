@@ -19,6 +19,8 @@ Give each top-level type its own file named after the type. Reserve nested types
 
 Run `dotnet test Paelyx.Twyx.slnx -c Release`. Use `Paelyx.Twyx.Host.Tests` for unit tests of application and terminal behavior and `Paelyx.Twyx.IntegrationTests` for file system scenarios with temporary directories.
 
+Use English throughout all tests. Use another language only when needed to verify how Twyx handles that language.
+
 ## Terminal behavior
 
 - Use English only for all Twyx UI text, including menus, dialogs, prompts, status messages, and errors, regardless of system language. Preserve file names, paths, and user input in their original language.

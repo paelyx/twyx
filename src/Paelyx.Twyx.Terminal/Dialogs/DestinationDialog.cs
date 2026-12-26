@@ -16,7 +16,7 @@ internal sealed class DestinationDialog : TwyxDialog
     private readonly string _baseDirectory;
     private readonly Func<string, PathProbeKind> _probe;
     private readonly Action<Action> _post;
-    private readonly int _innerWidth;
+    private readonly int _previewWidth;
     private readonly TextField _input;
     private readonly Label _previewLabel;
     private readonly Label _errorLabel;
@@ -46,43 +46,19 @@ internal sealed class DestinationDialog : TwyxDialog
         _baseDirectory = baseDirectory;
         _probe = probe;
         _post = post;
-        _innerWidth = Math.Max(16, width - 6);
 
         var sourceName = PathComparison.GetEntryName(sourcePath);
         var defaultDest = Path.Combine(PathComparison.Normalize(baseDirectory), sourceName);
 
-        var sourceLabel = new Label
-        {
-            HotKeySpecifier = new System.Text.Rune(0xffff),
-            X = 1,
-            Y = 1,
-            Width = Dim.Fill(1),
-            Text = "From: " + TerminalText.Clip(sourcePath, Math.Max(10, _innerWidth - 6), keepEnd: true)
-        };
+        var sourceLabel = new Label { HotKeySpecifier = new System.Text.Rune(0xffff) };
+        var sourceWidth = AddField("From:", 1, sourceLabel);
+        sourceLabel.Text = TerminalText.Clip(sourcePath, sourceWidth, keepEnd: true);
 
-        var destCaption = new Label
-        {
-            X = 1,
-            Y = 3,
-            Text = "To:"
-        };
+        _input = new TextField { Text = defaultDest };
+        AddField("To:", 3, _input);
 
-        _input = new TextField
-        {
-            X = 5,
-            Y = 3,
-            Width = Dim.Fill(1),
-            Text = defaultDest
-        };
-
-        _previewLabel = new Label
-        {
-            HotKeySpecifier = new System.Text.Rune(0xffff),
-            X = 1,
-            Y = 5,
-            Width = Dim.Fill(1),
-            Text = ""
-        };
+        _previewLabel = new Label { HotKeySpecifier = new System.Text.Rune(0xffff) };
+        _previewWidth = AddField("Destination:", 5, _previewLabel);
 
         _errorLabel = new Label
         {
@@ -93,7 +69,7 @@ internal sealed class DestinationDialog : TwyxDialog
             Text = ""
         };
 
-        var confirmButton = new Button { Text = actionLabel, IsDefault = true };
+        var confirmButton = new Button { Text = actionLabel };
         var cancelButton = new Button { Text = "Cancel" };
 
         confirmButton.Accepting += (_, args) =>
@@ -118,9 +94,9 @@ internal sealed class DestinationDialog : TwyxDialog
             }
         };
 
-        Add(sourceLabel, destCaption, _input, _previewLabel, _errorLabel);
-        AddButton(confirmButton);
-        AddButton(cancelButton);
+        Add(_errorLabel);
+        AddActionButton(confirmButton);
+        AddActionButton(cancelButton);
 
         IsRunningChanged += (_, args) =>
         {
@@ -230,12 +206,12 @@ internal sealed class DestinationDialog : TwyxDialog
 
         FullPathPreview = resolution.ResolvedPath;
         _previewLabel.Text = FullPathPreview is not null
-            ? FormatPathPreview(FullPathPreview, _innerWidth, "Target: ")
-            : "";
+            ? FormatPathPreview(FullPathPreview, _previewWidth)
+            : "—";
 
         _errorLabel.Text = resolution.IsValid
             ? ""
-            : TerminalText.Clip(FormatDestinationError(resolution), _innerWidth);
+            : TerminalText.Clip(FormatDestinationError(resolution), InnerWidth);
 
         SetNeedsDraw();
 
@@ -251,7 +227,7 @@ internal sealed class DestinationDialog : TwyxDialog
 
         if (!string.Equals(inputText, resolution.ResolvedPath, StringComparison.Ordinal))
         {
-            _errorLabel.Text = TerminalText.Clip("Press Enter again to confirm this target.", _innerWidth);
+            _errorLabel.Text = TerminalText.Clip("Press Enter again to confirm this target.", InnerWidth);
             _input.SetFocus();
             SetNeedsDraw();
             return;

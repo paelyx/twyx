@@ -1,5 +1,4 @@
 using Terminal.Gui.App;
-using Terminal.Gui.ViewBase;
 
 namespace Paelyx.Twyx.Terminal.Dialogs;
 
@@ -16,9 +15,6 @@ internal sealed class NewFileDialog : NamePromptDialog
             parentPath,
             new PlaceholderTextField
             {
-                X = 1,
-                Y = 3,
-                Width = Dim.Fill(1),
                 Placeholder = "New file.txt",
                 Text = initialText ?? ""
             },

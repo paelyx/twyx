@@ -1,9 +1,11 @@
 using FluentAssertions;
 using Paelyx.Twyx.Host.Tests.Infrastructure;
 using Paelyx.Twyx.Terminal.Dialogs;
+using Paelyx.Twyx.Terminal.Rendering;
 using Terminal.Gui.App;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
+using Terminal.Gui.Views;
 using Xunit;
 using GuiApplication = Terminal.Gui.App.Application;
 
@@ -12,6 +14,61 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Dialogs;
 [Collection(nameof(HeadlessTerminal))]
 public class NameDialogsTests
 {
+    [Fact]
+    public void NewFolderDialog_ArrowsMoveCaretInFieldAndCycleOnlyBetweenButtons()
+    {
+        using var app = CreateApp();
+        using var dialog = new NewFolderDialog(@"D:\Work", "Draft");
+
+        app.Invoke(() =>
+        {
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorLeft));
+            dialog.InputField.InsertionPoint.Should().Be(4);
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
+            dialog.InputField.InsertionPoint.Should().Be(5);
+            dialog.InputField.HasFocus.Should().BeTrue();
+
+            var buttons = dialog.Buttons;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+            buttons[0].HasFocus.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorLeft));
+            buttons[1].HasFocus.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
+            buttons[0].HasFocus.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+
+        app.Run(dialog);
+        dialog.SubmittedName.Should().BeNull();
+    }
+
+    [Fact]
+    public void NewFolderDialog_UsesPaneColorsForContentBorderAndSelection()
+    {
+        using var app = CreateApp();
+        using var dialog = new NewFolderDialog(@"D:\Work");
+        var theme = TerminalTheme.Default;
+
+        app.Invoke(() =>
+        {
+            dialog.GetScheme().Normal.Should().Be(theme.Text);
+            dialog.SubViews.OfType<Label>().Where(label => label.GetScheme().Normal == theme.Accent)
+                .Select(label => label.Text).Should().Equal("Folder:", "Name:");
+            dialog.Border.GetOrCreateView().GetScheme().Normal.Should().Be(theme.Frame);
+            dialog.InputField.GetScheme().Editable.Should().Be(theme.Text);
+            dialog.InputField.GetScheme().Active.Should().Be(theme.Cursor);
+            foreach (var button in dialog.Buttons)
+            {
+                button.GetScheme().Normal.Should().Be(theme.Text);
+                button.GetScheme().Focus.Should().Be(theme.Cursor);
+            }
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        app.Run(dialog);
+    }
+
     [Fact]
     public void RenameDialog_PreservesStemSelectionOnOpenAndReplacesStemOnTyping()
     {

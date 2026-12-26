@@ -21,6 +21,24 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Operations;
 [Collection(nameof(HeadlessTerminal))]
 public class OperationCoordinatorTests
 {
+    [Theory]
+    [InlineData(KeyCode.CursorRight)]
+    [InlineData(KeyCode.CursorLeft)]
+    public void ConfirmDialog_ArrowSelectsConfirmEvenWithScrollableMessage(KeyCode arrow)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(48, 14);
+
+        app.Invoke(() =>
+        {
+            app.Keyboard.RaiseKeyDownEvent(new Key(arrow));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+
+        ConfirmDialog.Show(app, "Delete?", new string('x', 500), "Delete").Should().BeTrue();
+    }
+
     [Fact]
     public void ConfirmDialog_DefaultsToCancelSoEnterOrDelNeverConfirms()
     {
@@ -140,6 +158,36 @@ public class OperationCoordinatorTests
     }
 
     [Theory]
+    [InlineData(24)]
+    [InlineData(12)]
+    public void MessageDialog_AccentsCaptionsAndPreservesPathColors(int height)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(80, height);
+        var theme = TerminalTheme.Default;
+        app.Invoke(() =>
+        {
+            var dialog = (MessageDialog)app.TopRunnableView!;
+            var message = dialog.SubViews.Single(view => view is Label or ListView);
+            dialog.SetClipToScreen();
+            dialog.Draw();
+            var frame = message.FrameToScreen();
+            var cells = app.Driver.GetOutputBuffer().Contents!;
+            var row = frame.Y + 1;
+            cells[row, frame.X].Grapheme.Should().Be("S");
+            cells[row, frame.X].Attribute.Should().Be(theme.Accent);
+            cells[row, frame.X + 6].Attribute.Should().Be(theme.Accent);
+            cells[row, frame.X + 8].Grapheme.Should().Be("C");
+            cells[row, frame.X + 8].Attribute.Should().Be(theme.Text);
+            cells[row + 1, frame.X].Attribute.Should().Be(theme.Accent);
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        MessageDialog.Show(app, "Copy Failed", "Access denied.\nSource: C:\\file.txt\nDestination: D:\\file.txt\n\nMore details");
+    }
+
+    [Theory]
     [InlineData("2026", @"E:\Backup\2026\a.txt")]
     [InlineData(@"..\out\result.txt", @"E:\out\result.txt")]
     public void DestinationDialog_EarlyEnterRequiresConfirmationOfChangedPreview(string input, string expected)
@@ -154,6 +202,8 @@ public class OperationCoordinatorTests
         {
             posted.TryTake(out var initial, TimeSpan.FromSeconds(5)).Should().BeTrue();
             initial!();
+            dialog.SubViews.OfType<Label>().Where(label => label.GetScheme().Normal == TerminalTheme.Default.Accent)
+                .Select(label => label.Text).Should().Equal("From:", "To:", "Destination:");
             dialog.PreviewText.Should().Contain(@"E:\Backup\a.txt");
 
             dialog.InputField.Text = input;
@@ -170,6 +220,28 @@ public class OperationCoordinatorTests
         app.Run(dialog);
 
         dialog.ResolvedDestination.Should().Be(expected);
+    }
+
+    [Fact]
+    public void DestinationDialog_NarrowPreviewKeepsEndOfPathAndF3Hint()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        using var posted = new BlockingCollection<Action>();
+        using var dialog = new DestinationDialog("Copy", "Copy", @"C:\file.txt", @"E:\Long folder",
+            path => path == @"E:\Long folder" ? PathProbeKind.Directory : PathProbeKind.Missing,
+            posted.Add, width: 32);
+
+        app.Invoke(() =>
+        {
+            posted.TryTake(out var resolve, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            resolve!();
+            dialog.PreviewText.Should().EndWith(".txt [F3]");
+            TerminalText.MeasureColumns("Destination: " + dialog.PreviewText).Should().BeLessThanOrEqualTo(26);
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        app.Run(dialog);
     }
 
     [Fact]
@@ -451,7 +523,7 @@ public class OperationCoordinatorTests
         using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
         app.Keyboard.KeyBindings.Clear();
         app.Driver!.SetScreenSize(80, 24);
-        var paths = Enumerable.Range(1, 65).Select(i => $@"D:\Folder\{i}").ToArray();
+        var paths = Enumerable.Range(1, 129).Select(i => $@"D:\Folder\{i}").ToArray();
         var pages = new List<string>();
         app.Iteration += (_, _) =>
         {
@@ -464,6 +536,15 @@ public class OperationCoordinatorTests
                 app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
                 app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
             }
+            else if (pages.Count == 2)
+            {
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
+                dialog.MostFocused.Should().Be(dialog.Buttons.Single(button => button.Text == "Prev"));
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorLeft));
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorLeft));
+                dialog.MostFocused.Should().Be(dialog.Buttons.Single(button => button.Text == "Next"));
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            }
             else
             {
                 dialog.SubViews.OfType<Label>().Single().Text.Should().Be(paths[^1]);
@@ -472,7 +553,7 @@ public class OperationCoordinatorTests
         };
 
         MessageDialog.Show(app, "Failed", "Summary", paths);
-        pages.Should().Equal("Failed (1/2)", "Failed (2/2)");
+        pages.Should().Equal("Failed (1/3)", "Failed (2/3)", "Failed (3/3)");
     }
 
     [Fact]

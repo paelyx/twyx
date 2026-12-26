@@ -26,14 +26,10 @@ internal abstract class NamePromptDialog : TwyxDialog
         _input = input;
         FullPathPreview = parentPath;
 
-        var pathLabel = new Label
-        {
-            HotKeySpecifier = new System.Text.Rune(0xffff),
-            X = 1,
-            Y = 1,
-            Width = Dim.Fill(1),
-            Text = FormatPathPreview(parentPath, width - 6)
-        };
+        var pathLabel = new Label { HotKeySpecifier = new System.Text.Rune(0xffff) };
+        var pathWidth = AddField("Folder:", 1, pathLabel);
+        pathLabel.Text = FormatPathPreview(parentPath, pathWidth);
+        AddField("Name:", 3, _input);
 
         _errorLabel = new Label
         {
@@ -44,7 +40,7 @@ internal abstract class NamePromptDialog : TwyxDialog
             Text = initialError ?? ""
         };
 
-        var submitButton = new Button { Text = submitLabel, IsDefault = true };
+        var submitButton = new Button { Text = submitLabel };
         var cancelButton = new Button { Text = "Cancel" };
 
         submitButton.Accepting += (_, args) =>
@@ -69,9 +65,9 @@ internal abstract class NamePromptDialog : TwyxDialog
             }
         };
 
-        Add(pathLabel, _input, _errorLabel);
-        AddButton(submitButton);
-        AddButton(cancelButton);
+        Add(_errorLabel);
+        AddActionButton(submitButton);
+        AddActionButton(cancelButton);
 
         IsRunningChanged += (_, args) =>
         {

@@ -18,8 +18,8 @@ internal sealed class ConfirmDialog : TwyxDialog
         int height)
         : base(title, width, height)
     {
-        var confirmButton = new Button { Text = confirmLabel, IsDefault = !defaultToCancel };
-        var cancelButton = new Button { Text = cancelLabel, IsDefault = defaultToCancel };
+        var confirmButton = new Button { Text = confirmLabel };
+        var cancelButton = new Button { Text = cancelLabel };
 
         confirmButton.Accepting += (_, args) =>
         {
@@ -38,13 +38,13 @@ internal sealed class ConfirmDialog : TwyxDialog
         AddMessage(wrappedLines, height);
         if (defaultToCancel)
         {
-            AddButton(cancelButton);
-            AddButton(confirmButton);
+            AddActionButton(cancelButton);
+            AddActionButton(confirmButton);
         }
         else
         {
-            AddButton(confirmButton);
-            AddButton(cancelButton);
+            AddActionButton(confirmButton);
+            AddActionButton(cancelButton);
         }
 
         IsRunningChanged += (_, args) =>
