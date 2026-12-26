@@ -128,7 +128,9 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
         if ((uint)row >= (uint)_canvas.RowCapacity)
             return;
 
-        var parts = DirectoryPaneFormatter.FormatRowParts(pane.EntryAt(index), layout, timeZone, ref cachedUtcMinute, ref cachedDate);
-        _canvas.DrawEntryRow(bounds, row, layout, parts, selected);
+        var entry = pane.EntryAt(index);
+        var parts = DirectoryPaneFormatter.FormatRowParts(entry, layout, timeZone, ref cachedUtcMinute, ref cachedDate);
+        var nameAttribute = selected ? theme.Cursor : theme.GetEntryAttribute(entry.Entry);
+        _canvas.DrawEntryRow(bounds, row, layout, parts, nameAttribute, selected);
     }
 }

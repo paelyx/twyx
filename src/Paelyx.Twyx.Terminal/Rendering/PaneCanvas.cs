@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.Text;
 using Terminal.Gui.ViewBase;
+using Attribute = Terminal.Gui.Drawing.Attribute;
 
 namespace Paelyx.Twyx.Terminal.Rendering;
 
@@ -59,45 +60,78 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
             : new RowState { NameCols = TerminalText.MeasureColumns(text) };
     }
 
-    public void DrawEntryRow(Rectangle bounds, int row, PaneColumnLayout layout, PaneRowParts parts, bool highlighted)
+    public void DrawEntryRow(
+        Rectangle bounds,
+        int row,
+        PaneColumnLayout layout,
+        PaneRowParts parts,
+        Attribute nameAttribute,
+        bool highlighted)
     {
-        if (highlighted || !layout.HasMetadataColumns)
+        if (highlighted)
         {
-            DrawRow(bounds, row, DirectoryPaneFormatter.BuildRow(parts, layout, highlighted), highlighted);
-            return;
-        }
-
-        var nameCols = TerminalText.MeasureColumns(parts.Name);
-        if (nameCols > layout.NameWidth)
-        {
-            // Inline branch label extended past NameWidth into empty Type/Size space.
-            DrawRow(bounds, row, DirectoryPaneFormatter.BuildRow(parts, layout, selected: false), highlighted: false);
-            _rows[row] = new RowState { FullWidth = true };
+            DrawRow(bounds, row, DirectoryPaneFormatter.BuildRow(parts, layout, selected: true), highlighted: true);
             return;
         }
 
         var y = bounds.Y + row + 1;
+        var nameCols = TerminalText.MeasureColumns(parts.Name);
+
+        if (!layout.HasMetadataColumns)
+        {
+            ClearRow(bounds, row);
+            if (parts.Name.Length > 0)
+                DrawNameCell(bounds.X + layout.NameX, y, parts, nameAttribute);
+            _rows[row] = new RowState { NameCols = nameCols };
+            return;
+        }
+
+        if (nameCols > layout.NameWidth)
+        {
+            // Inline branch label extended past NameWidth into empty Type/Size space.
+            ClearRow(bounds, row);
+            if (parts.Name.Length > 0)
+                DrawNameCell(bounds.X + layout.NameX, y, parts, nameAttribute);
+            if (layout.ShowDate && parts.Date.Length > 0)
+            {
+                view.SetAttribute(theme.Date);
+                view.AddStr(bounds.X + layout.DateX, y, parts.Date);
+            }
+
+            _rows[row] = new RowState { FullWidth = true };
+            return;
+        }
+
         ref var state = ref _rows[row];
-        view.SetAttribute(theme.Text);
 
         if (state.FullWidth)
         {
+            view.SetAttribute(theme.Text);
             view.FillRect(new(bounds.X, y, bounds.Width, 1), default(Rune));
             state = default;
         }
 
         if (state.NameCols > 0)
+        {
+            view.SetAttribute(theme.Text);
             view.FillRect(new(bounds.X + layout.NameX, y, state.NameCols, 1), default(Rune));
+        }
+
         if (parts.Name.Length > 0)
-            view.AddStr(bounds.X + layout.NameX, y, parts.Name);
+            DrawNameCell(bounds.X + layout.NameX, y, parts, nameAttribute);
         state.NameCols = nameCols;
 
         if (layout.ShowType && !string.Equals(state.Type, parts.Type, StringComparison.Ordinal))
         {
             if (state.TypeCols > 0)
+            {
+                view.SetAttribute(theme.Text);
                 view.FillRect(new(bounds.X + layout.TypeX, y, state.TypeCols, 1), default(Rune));
+            }
+
             if (parts.Type.Length > 0)
             {
+                view.SetAttribute(theme.Type);
                 view.AddStr(bounds.X + layout.TypeX, y, parts.Type);
                 state.TypeCols = TerminalText.MeasureColumns(parts.Type);
             }
@@ -112,9 +146,15 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
         if (layout.ShowDate && !string.Equals(state.Date, parts.Date, StringComparison.Ordinal))
         {
             if (parts.Date.Length > 0)
+            {
+                view.SetAttribute(theme.Date);
                 view.AddStr(bounds.X + layout.DateX, y, parts.Date);
+            }
             else if (!string.IsNullOrEmpty(state.Date))
+            {
+                view.SetAttribute(theme.Text);
                 view.FillRect(new(bounds.X + layout.DateX, y, layout.DateWidth, 1), default(Rune));
+            }
 
             state.Date = parts.Date;
         }
@@ -122,14 +162,56 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
         if (layout.ShowSize && !string.Equals(state.Size, parts.Size, StringComparison.Ordinal))
         {
             if (!string.IsNullOrEmpty(state.Size))
+            {
+                view.SetAttribute(theme.Text);
                 view.FillRect(new(bounds.X + layout.SizeX, y, layout.SizeWidth, 1), default(Rune));
+            }
+
             if (parts.Size.Length > 0)
             {
                 var sizeCols = TerminalText.MeasureColumns(parts.Size);
+                view.SetAttribute(theme.Size);
                 view.AddStr(bounds.X + layout.SizeX + layout.SizeWidth - sizeCols, y, parts.Size);
             }
 
             state.Size = parts.Size;
+        }
+    }
+
+    private void DrawNameCell(int x, int y, PaneRowParts parts, Attribute nameAttribute)
+    {
+        var nameStart = parts.NameStart;
+        var nameLength = parts.EffectiveNameLength;
+
+        if (nameStart == 0 && nameLength == parts.Name.Length)
+        {
+            view.SetAttribute(nameAttribute);
+            view.AddStr(x, y, parts.Name);
+            return;
+        }
+
+        var offset = 0;
+        if (nameStart > 0)
+        {
+            var prefix = parts.Name[..nameStart];
+            view.SetAttribute(theme.Text);
+            view.AddStr(x, y, prefix);
+            offset += TerminalText.MeasureColumns(prefix);
+        }
+
+        if (nameLength > 0)
+        {
+            var name = parts.Name.Substring(nameStart, nameLength);
+            view.SetAttribute(nameAttribute);
+            view.AddStr(x + offset, y, name);
+            offset += TerminalText.MeasureColumns(name);
+        }
+
+        var tailStart = nameStart + nameLength;
+        if (tailStart < parts.Name.Length)
+        {
+            view.SetAttribute(theme.Text);
+            view.AddStr(x + offset, y, parts.Name[tailStart..]);
         }
     }
 

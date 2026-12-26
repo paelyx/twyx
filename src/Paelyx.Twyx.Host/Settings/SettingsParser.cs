@@ -18,6 +18,20 @@ internal static class SettingsParser
         AllowDuplicateProperties = false
     };
 
+    private static readonly string[] RequiredColorKeys =
+    [
+        "directory",
+        "source",
+        "configuration",
+        "executable",
+        "archive",
+        "media",
+        "default",
+        "type",
+        "date",
+        "size"
+    ];
+
     public static TerminalSettings Parse(
         string json,
         string path,
@@ -26,6 +40,8 @@ internal static class SettingsParser
     {
         Dictionary<string, string?>? rawKeybindings = null;
         var showKeyHints = defaults.ShowKeyHints;
+        var colors = defaults.Colors;
+        var hasColors = false;
         try
         {
             using var document = JsonDocument.Parse(json, strictEmbedded ? EmbeddedOptions : UserOptions);
@@ -55,6 +71,12 @@ internal static class SettingsParser
                             return Fallback(path, uiError, defaults);
                         break;
 
+                    case "colors":
+                        if (!TryReadColors(property.Value, defaults.Colors, strictEmbedded, out colors, out var colorsError))
+                            return Fallback(path, colorsError, defaults);
+                        hasColors = true;
+                        break;
+
                     default:
                         return Fallback(path, $"Unknown property '{property.Name}'.", defaults);
                 }
@@ -70,6 +92,9 @@ internal static class SettingsParser
                     string.Create(CultureInfo.InvariantCulture, $"Unsupported schemaVersion {schemaVersion}. Expected {SupportedSchemaVersion}."),
                     defaults);
             }
+
+            if (strictEmbedded && !hasColors)
+                return Fallback(path, "Missing 'colors' in embedded defaults.", defaults);
         }
         catch (JsonException ex)
         {
@@ -95,7 +120,8 @@ internal static class SettingsParser
         return new TerminalSettings(
             bindings,
             showKeyHints,
-            nonFatalWarning is not null ? new SettingsWarning(path, nonFatalWarning, UsedDefaults: false) : null);
+            nonFatalWarning is not null ? new SettingsWarning(path, nonFatalWarning, UsedDefaults: false) : null,
+            colors);
     }
 
     public static TerminalSettings Fallback(string path, string reason, TerminalSettings defaults) =>
@@ -185,6 +211,87 @@ internal static class SettingsParser
         error = null;
         return true;
     }
+
+    private static bool TryReadColors(
+        JsonElement value,
+        ColorPalette basePalette,
+        bool strictEmbedded,
+        out ColorPalette palette,
+        [NotNullWhen(false)] out string? error)
+    {
+        palette = basePalette;
+        if (value.ValueKind != JsonValueKind.Object)
+        {
+            error = "Property 'colors' must be an object.";
+            return false;
+        }
+
+        HashSet<string>? seenKeys = strictEmbedded ? new HashSet<string>(StringComparer.Ordinal) : null;
+        foreach (var colorProp in value.EnumerateObject())
+        {
+            var key = colorProp.Name;
+            if (!IsKnownColorKey(key))
+            {
+                error = $"Unknown property 'colors.{key}'.";
+                return false;
+            }
+
+            if (colorProp.Value.ValueKind != JsonValueKind.String)
+            {
+                error = $"Property 'colors.{key}' must be a hex RGB string in #RRGGBB format.";
+                return false;
+            }
+
+            if (!RgbColor.TryParse(colorProp.Value.GetString(), out var parsed))
+            {
+                error = $"Invalid color value for 'colors.{key}'. Expected #RRGGBB.";
+                return false;
+            }
+
+            seenKeys?.Add(key);
+            palette = key switch
+            {
+                "directory" => palette with { Directory = parsed },
+                "source" => palette with { Source = parsed },
+                "configuration" => palette with { Configuration = parsed },
+                "executable" => palette with { Executable = parsed },
+                "archive" => palette with { Archive = parsed },
+                "media" => palette with { Media = parsed },
+                "default" => palette with { DefaultName = parsed },
+                "type" => palette with { Type = parsed },
+                "date" => palette with { Date = parsed },
+                "size" => palette with { Size = parsed },
+                _ => palette
+            };
+        }
+
+        if (seenKeys is not null)
+        {
+            foreach (var requiredKey in RequiredColorKeys)
+            {
+                if (!seenKeys.Contains(requiredKey))
+                {
+                    error = $"Missing color '{requiredKey}' in embedded defaults.";
+                    return false;
+                }
+            }
+        }
+
+        error = null;
+        return true;
+    }
+
+    private static bool IsKnownColorKey(string key) => key is
+        "directory" or
+        "source" or
+        "configuration" or
+        "executable" or
+        "archive" or
+        "media" or
+        "default" or
+        "type" or
+        "date" or
+        "size";
 
     private static bool TryBuildKeyBindings(
         Dictionary<string, string?>? rawKeybindings,

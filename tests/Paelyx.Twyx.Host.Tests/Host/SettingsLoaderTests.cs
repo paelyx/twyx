@@ -63,8 +63,137 @@ public class SettingsLoaderTests : IDisposable
 
         minimal.Warning.Should().BeNull();
         minimal.ShowKeyHints.Should().Be(embedded.ShowKeyHints);
+        minimal.Colors.Should().Be(embedded.Colors);
         foreach (var command in Enum.GetValues<FileCommand>())
             minimal.KeyBindings.GetGesture(command).Should().Be(embedded.KeyBindings.GetGesture(command));
+    }
+
+    [Fact]
+    public void DefaultSettings_MatchDocumentedDefaultColorPalette()
+    {
+        var expected = new ColorPalette(
+            Directory: new(0xD6, 0xC9, 0x90),
+            Source: new(0xA6, 0xBF, 0xA1),
+            Configuration: new(0xA3, 0xBB, 0xD8),
+            Executable: new(0xE9, 0xBF, 0x83),
+            Archive: new(0xD5, 0x9B, 0x98),
+            Media: new(0xBD, 0xA6, 0xD6),
+            DefaultName: new(0xE0, 0xE0, 0xE8),
+            Type: new(0x92, 0x96, 0xA6),
+            Date: new(0xA8, 0xAC, 0xBC),
+            Size: new(0xBE, 0xC2, 0xD0));
+
+        ColorPalette.Default.Should().Be(expected);
+        SettingsLoader.DefaultSettings.Colors.Should().Be(expected);
+    }
+
+    [Fact]
+    public void Load_FirstRunWritesColorsAndPartialUserOverridePreservesOtherSettings()
+    {
+        var first = SettingsLoader.Load(_tempDir.FullName);
+        first.Warning.Should().BeNull();
+        first.Colors.Should().Be(ColorPalette.Default);
+
+        var settingsPath = Path.Combine(_tempDir.FullName, "settings.json");
+        File.ReadAllText(settingsPath).Should().Contain("\"colors\"");
+
+        var emptyColors = SettingsLoader.Parse("""{ "schemaVersion": 1, "colors": {} }""", settingsPath);
+        emptyColors.Warning.Should().BeNull();
+        emptyColors.Colors.Should().Be(ColorPalette.Default);
+
+        File.WriteAllText(settingsPath, """
+            {
+              "schemaVersion": 1,
+              "keybindings": { "copy": "F9" },
+              "ui": { "showKeyHints": false },
+              "colors": { "directory": "#80c8FF" }
+            }
+            """);
+
+        var overridden = SettingsLoader.Load(_tempDir.FullName);
+        overridden.Warning.Should().BeNull();
+        overridden.ShowKeyHints.Should().BeFalse();
+        overridden.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F9");
+        overridden.Colors.Should().Be(ColorPalette.Default with { Directory = new(0x80, 0xC8, 0xFF) });
+    }
+
+    [Theory]
+    [InlineData("directory")]
+    [InlineData("source")]
+    [InlineData("configuration")]
+    [InlineData("executable")]
+    [InlineData("archive")]
+    [InlineData("media")]
+    [InlineData("default")]
+    [InlineData("type")]
+    [InlineData("date")]
+    [InlineData("size")]
+    public void Parse_StrictEmbeddedRejectsMissingColorKeyOrColorsSection(string omittedKey)
+    {
+        var embeddedJson = SettingsLoader.ReadEmbeddedDefaults();
+        var missingKeyLine = embeddedJson
+            .Split('\n')
+            .Where(line => !line.Contains($"\"{omittedKey}\":", StringComparison.Ordinal))
+            .ToArray();
+        var withoutOneKey = string.Join('\n', missingKeyLine)
+            .Replace(",\r\n    }\r\n}", "\r\n    }\r\n}")
+            .Replace(",\n    }\n}", "\n    }\n}");
+
+        var missingKeyResult = SettingsParser.Parse(withoutOneKey, "settings.json", TerminalSettings.Default, strictEmbedded: true);
+        missingKeyResult.Warning.Should().NotBeNull();
+        missingKeyResult.Warning!.UsedDefaults.Should().BeTrue();
+        missingKeyResult.Warning.Reason.Should().Contain(omittedKey);
+
+        var withoutSection = """
+            {
+              "schemaVersion": 1,
+              "keybindings": {
+                "rename": "F2",
+                "copy": "F5",
+                "move": "F6",
+                "newFolder": "F7",
+                "recycle": "Del",
+                "deletePermanently": "Shift+Del",
+                "newFile": "Alt+N",
+                "cancelOperation": "Esc"
+              },
+              "ui": { "showKeyHints": true }
+            }
+            """;
+        var missingSectionResult = SettingsParser.Parse(withoutSection, "settings.json", TerminalSettings.Default, strictEmbedded: true);
+        missingSectionResult.Warning.Should().NotBeNull();
+        missingSectionResult.Warning!.UsedDefaults.Should().BeTrue();
+        missingSectionResult.Warning.Reason.Should().Contain("colors");
+    }
+
+    [Theory]
+    [InlineData("""{ "schemaVersion": 1, "colors": null }""")]
+    [InlineData("""{ "schemaVersion": 1, "colors": [] }""")]
+    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": null } }""")]
+    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": 123 } }""")]
+    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": "" } }""")]
+    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": "80C8FF" } }""")]
+    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": "#FFF" } }""")]
+    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": "#80C8FF00" } }""")]
+    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": "#80C8FG" } }""")]
+    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": "# 0C8FF" } }""")]
+    [InlineData("""{ "schemaVersion": 1, "colors": { "folder": "#80C8FF" } }""")]
+    [InlineData("""{ "schemaVersion": 1, "colors": { "Directory": "#80C8FF" } }""")]
+    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": "#80C8FF", "directory": "#112233" } }""")]
+    public void Load_InvalidColorsFallsBackToAllDefaultsWithoutOverwritingFile(string invalidJson)
+    {
+        var settingsPath = Path.Combine(_tempDir.FullName, "settings.json");
+        File.WriteAllText(settingsPath, invalidJson);
+
+        var loaded = SettingsLoader.Load(_tempDir.FullName);
+
+        loaded.Warning.Should().NotBeNull();
+        loaded.Warning!.Path.Should().Be(settingsPath);
+        loaded.Warning.UsedDefaults.Should().BeTrue();
+        loaded.Colors.Should().Be(ColorPalette.Default);
+        loaded.ShowKeyHints.Should().BeTrue();
+        loaded.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F5");
+        File.ReadAllText(settingsPath).Should().Be(invalidJson);
     }
 
     [Fact]

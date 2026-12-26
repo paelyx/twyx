@@ -95,7 +95,7 @@ def record(folder):
             config_dir = config_root / f"{app}-{i+1}"
             config_dir.mkdir(parents=True, exist_ok=True)
             if versions.get("supports_settings", {}).get(app):
-                if ctrl_quit and DEFAULT_SETTINGS.exists():
+                if app == "twyx" and ctrl_quit and DEFAULT_SETTINGS.exists():
                     shutil.copyfile(DEFAULT_SETTINGS, config_dir / "settings.json")
                 else:
                     # Keep older baselines warning-free using their own embedded defaults.

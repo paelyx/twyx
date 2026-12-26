@@ -148,7 +148,10 @@ internal static class DirectoryPaneFormatter
         ref string cachedDate)
     {
         if (!layout.HasMetadataColumns)
-            return new(FormatNameCell(entry, layout.NameWidth), "", "", "");
+        {
+            var (narrowText, narrowStart, narrowLength) = FormatNameCell(entry, layout.NameWidth);
+            return new(narrowText, "", "", "", narrowStart, narrowLength);
+        }
 
         var typeText = layout.ShowType && !entry.Entry.IsDirectory
             ? TerminalText.Clip(FormatType(entry.Entry), layout.TypeWidth)
@@ -186,8 +189,8 @@ internal static class DirectoryPaneFormatter
                 : Math.Max(layout.NameWidth, layout.Width - 1 - layout.NameX);
         }
 
-        var nameText = FormatNameCell(entry, nameBudget);
-        return new(nameText, typeText, dateText, sizeText);
+        var (nameText, nameStart, nameLength) = FormatNameCell(entry, nameBudget);
+        return new(nameText, typeText, dateText, sizeText, nameStart, nameLength);
     }
 
     public static string BuildRow(PaneRowParts parts, PaneColumnLayout layout, bool selected)
@@ -307,12 +310,15 @@ internal static class DirectoryPaneFormatter
         return $" {label} {arrow} ";
     }
 
-    private static string FormatNameCell(PaneEntry entry, int contentWidth)
+    private static (string Text, int NameStart, int NameLength) FormatNameCell(PaneEntry entry, int contentWidth)
     {
         var suffix = entry.Entry.IsDirectory ? "\\" : "";
 
         if (entry.Depth == 0 && !entry.IsExpanded && entry.BranchError is null)
-            return TerminalText.Clip(entry.Entry.Name, contentWidth - suffix.Length) + suffix;
+        {
+            var text = TerminalText.Clip(entry.Entry.Name, contentWidth - suffix.Length) + suffix;
+            return (text, 0, text.Length);
+        }
 
         var indent = Math.Min(entry.Depth * IndentPerDepth, contentWidth / 2);
         var remaining = contentWidth - indent;
@@ -320,22 +326,27 @@ internal static class DirectoryPaneFormatter
         var marker = showMarker ? ExpandedMarker : "";
         remaining -= marker.Length;
 
-        var body = FormatBody(entry.Entry.Name, suffix, BranchLabel(entry), remaining);
-        return indent > 0 || marker.Length > 0
-            ? new string(' ', indent) + marker + body
-            : body;
+        var (body, nameLength) = FormatBody(entry.Entry.Name, suffix, BranchLabel(entry), remaining);
+        if (indent == 0 && marker.Length == 0)
+            return (body, 0, nameLength);
+
+        var prefixLength = indent + marker.Length;
+        return (new string(' ', indent) + marker + body, prefixLength, nameLength);
     }
 
-    private static string FormatBody(string name, string suffix, string? label, int width)
+    private static (string Text, int NameLength) FormatBody(string name, string suffix, string? label, int width)
     {
         if (label is null || width < MinWidthForInlineLabel)
-            return TerminalText.Clip(name, width - suffix.Length) + suffix;
+        {
+            var onlyName = TerminalText.Clip(name, width - suffix.Length) + suffix;
+            return (onlyName, onlyName.Length);
+        }
 
         var fullName = name + suffix;
         var fullNameColumns = TerminalText.MeasureColumns(fullName);
         var labelColumns = TerminalText.MeasureColumns(label);
         if (fullNameColumns + LabelSeparator.Length + labelColumns <= width)
-            return fullName + LabelSeparator + label;
+            return (fullName + LabelSeparator + label, fullName.Length);
 
         var reservedForLabel = Math.Min(labelColumns, width / 2);
         var maxNameColumns = Math.Max(3, width - LabelSeparator.Length - reservedForLabel);
@@ -345,7 +356,9 @@ internal static class DirectoryPaneFormatter
 
         var labelBudget = width - TerminalText.MeasureColumns(namePart) - LabelSeparator.Length;
         var labelPart = TerminalText.Clip(label, labelBudget);
-        return labelPart.Length > 0 ? namePart + LabelSeparator + labelPart : namePart;
+        return labelPart.Length > 0
+            ? (namePart + LabelSeparator + labelPart, namePart.Length)
+            : (namePart, namePart.Length);
     }
 
     private static string? BranchLabel(PaneEntry entry) => entry switch
