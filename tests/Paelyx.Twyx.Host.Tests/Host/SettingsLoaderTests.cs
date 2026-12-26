@@ -172,6 +172,32 @@ public class SettingsLoaderTests : IDisposable
     }
 
     [Fact]
+    public void Parse_GeneratedSettingsWithCopyBoundToAltNPreservesOtherSettingsAndUnbindsNewFile()
+    {
+        var json = SettingsLoader.ReadEmbeddedDefaults()
+            .Replace("\"copy\": \"F5\"", "\"copy\": \"Alt+N\"")
+            .Replace("\"move\": \"F6\"", "\"move\": \"F9\"")
+            .Replace("\"deletePermanently\": \"Shift+Del\"", "\"deletePermanently\": null")
+            .Replace("\"showKeyHints\": true", "\"showKeyHints\": false");
+
+        var parsed = SettingsLoader.Parse(json, @"C:\cfg\settings.json");
+
+        parsed.Warning.Should().NotBeNull();
+        parsed.Warning!.UsedDefaults.Should().BeFalse();
+        parsed.Warning.Reason.Should().Contain("Alt+N").And.Contain("copy").And.Contain("newFile");
+        parsed.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("Alt+N");
+        parsed.KeyBindings.GetGesture(FileCommand.NewFile).Should().BeNull();
+        parsed.KeyBindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F9");
+        parsed.KeyBindings.GetGesture(FileCommand.DeletePermanently).Should().BeNull();
+        parsed.ShowKeyHints.Should().BeFalse();
+
+        // Embedded defaults validation must still reject duplicate Alt+N
+        var strict = SettingsParser.Parse(json, "settings.json", TerminalSettings.Default, strictEmbedded: true);
+        strict.Warning.Should().NotBeNull();
+        strict.Warning!.UsedDefaults.Should().BeTrue();
+    }
+
+    [Fact]
     public void Parse_RejectsUnknownPropertiesDuplicatePropertiesWrongSchemaAndInvalidShortcuts()
     {
         var invalidCases = new[]

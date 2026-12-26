@@ -231,17 +231,23 @@ public sealed class CommandKeyBindings
 
         foreach (var compatCommand in BackwardCompatibleDefaults)
         {
-            if (explicitlySet.Contains(compatCommand) || !merged.TryGetValue(compatCommand, out var defaultGesture))
+            if (!merged.TryGetValue(compatCommand, out var gesture))
                 continue;
 
-            if (TryFindConflictingCommand(merged, compatCommand, defaultGesture, out var owner) &&
+            var allowExplicitDefault = compatCommand == FileCommand.NewFile &&
+                                       FallbackGestures.TryGetValue(compatCommand, out var defaultGesture) &&
+                                       gesture == defaultGesture;
+            if (explicitlySet.Contains(compatCommand) && !allowExplicitDefault)
+                continue;
+
+            if (TryFindConflictingCommand(merged, compatCommand, gesture, out var owner) &&
                 explicitlySet.Contains(owner))
             {
                 merged.Remove(compatCommand);
                 var commandName = GetCommandName(compatCommand);
                 deferredWarnings ??= [];
                 deferredWarnings.Add(
-                    $"Default key '{defaultGesture.Format()}' for '{commandName}' is already assigned to '{GetCommandName(owner)}'; '{commandName}' was left unbound.");
+                    $"Default key '{gesture.Format()}' for '{commandName}' is already assigned to '{GetCommandName(owner)}'; '{commandName}' was left unbound.");
             }
         }
     }

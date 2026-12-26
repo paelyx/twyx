@@ -565,8 +565,18 @@ public class PaneSortingTests
 
         using var cancelledCts = new CancellationTokenSource();
         cancelledCts.Cancel();
-        var act = () => DirectoryEntrySorter.Sort(listing, sort, cancelledCts.Token);
-        act.Should().Throw<OperationCanceledException>();
+        var sortAct = () => DirectoryEntrySorter.Sort(listing, sort, cancelledCts.Token);
+        sortAct.Should().ThrowExactly<OperationCanceledException>()
+            .Which.CancellationToken.Should().Be(cancelledCts.Token);
+
+        // Directly exercise CancellableComparer and InvalidOperationException unwrapping inside Array.Sort
+        var arrayCopy = entries.ToArray();
+        var arrayAct = () => DirectoryEntrySorter.SortArray(
+            arrayCopy,
+            DirectoryEntryComparer.For(sort),
+            cancelledCts.Token);
+        arrayAct.Should().ThrowExactly<OperationCanceledException>()
+            .Which.CancellationToken.Should().Be(cancelledCts.Token);
     }
 
     [Fact]

@@ -75,7 +75,7 @@ internal static class DirectoryEntrySorter
         return true;
     }
 
-    private static void SortArray(
+    internal static void SortArray(
         DirectoryEntry[] entries,
         DirectoryEntryComparer comparer,
         CancellationToken token)

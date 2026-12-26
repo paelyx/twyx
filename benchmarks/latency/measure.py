@@ -24,11 +24,19 @@ def supports_settings(exe):
 
 
 def uses_ctrl_quit(exe):
-    host_dll = Path(exe).with_name("Paelyx.Twyx.Host.dll")
-    return host_dll.exists() and b'"newFile": "Alt+N"' in host_dll.read_bytes()
+    terminal_dll = Path(exe).with_name("Paelyx.Twyx.Terminal.dll")
+    return terminal_dll.exists() and b"IsQuitGesture" in terminal_dll.read_bytes()
 
 
-def series(baseline):
+def resolve_quit_key(mode, exe):
+    if mode == "ctrl+q":
+        return True
+    if mode == "q":
+        return False
+    return uses_ctrl_quit(exe)
+
+
+def series(baseline, quit_key="auto", baseline_quit_key="auto"):
     folder = ROOT / "artifacts/measurements" / uuid.uuid4().hex[:12]
     folder.mkdir(parents=True)
     # Keep test fixtures out of the repository and Yazi's parent-directory pane.
@@ -56,8 +64,12 @@ def series(baseline):
             app: supports_settings(exe)
             for app, exe in apps.items() if app != "yazi"}
         versions["quit_with_ctrl"] = {
-            app: False if app == "yazi" else uses_ctrl_quit(exe)
+            app: False if app == "yazi"
+            else resolve_quit_key(baseline_quit_key if app == "baseline" else quit_key, exe)
             for app, exe in apps.items()}
+        versions["quit_key"] = {
+            app: "ctrl+q" if ctrl else "q"
+            for app, ctrl in versions["quit_with_ctrl"].items()}
         versions["runs"] = list(apps) * 2
         versions["apps"] = apps
         versions["data_dir"] = str(data)
@@ -190,4 +202,9 @@ if __name__ == "__main__":
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("--baseline", type=Path, help="Path to a second Twyx executable")
-        series(parser.parse_args().baseline)
+        parser.add_argument("--quit-key", choices=("auto", "q", "ctrl+q"), default="auto",
+                            help="Quit shortcut for candidate Twyx build (default: auto)")
+        parser.add_argument("--baseline-quit-key", choices=("auto", "q", "ctrl+q"), default="auto",
+                            help="Quit shortcut for baseline Twyx build (default: auto)")
+        args = parser.parse_args()
+        series(args.baseline, args.quit_key, args.baseline_quit_key)
