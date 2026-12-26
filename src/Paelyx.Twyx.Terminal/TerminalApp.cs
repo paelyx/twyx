@@ -7,6 +7,7 @@ using Paelyx.Twyx.Terminal.Rendering;
 using Paelyx.Twyx.Terminal.Runtime;
 using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.Drivers;
+using Terminal.Gui.Input;
 using Terminal.Gui.ViewBase;
 using GuiApplication = Terminal.Gui.App.Application;
 
@@ -58,30 +59,20 @@ public static class TerminalApp
             if (!ReferenceEquals(app.TopRunnableView, window))
                 return;
 
-            if (KeyboardInput.IsQuit(key))
-            {
-                key.Handled = true;
-                if (coordinator is not null)
-                    coordinator.HandleQuitRequest();
-                else
-                    app.RequestStop();
-                return;
-            }
-
-            if (KeyboardInput.GetNavigationCommand(key) is { } command)
-            {
-                key.Handled = true;
-                _ = session.ExecuteAsync(command);
-                return;
-            }
-
-            if (coordinator is not null &&
-                KeyboardInput.GetFileCommand(key, effectiveSettings.KeyBindings) is { } fileCommand &&
-                (fileCommand == FileCommand.CancelOperation || availableCommands.Contains(fileCommand)))
-            {
-                key.Handled = true;
-                coordinator.HandleCommand(fileCommand);
-            }
+            HandleMainWindowKeyDown(
+                key,
+                effectiveSettings.KeyBindings,
+                availableCommands,
+                coordinator is not null,
+                () =>
+                {
+                    if (coordinator is not null)
+                        coordinator.HandleQuitRequest();
+                    else
+                        app.RequestStop();
+                },
+                command => _ = session.ExecuteAsync(command),
+                fileCommand => coordinator?.HandleCommand(fileCommand));
         };
 
         window.DrawComplete += OnFirstDraw;
@@ -123,6 +114,38 @@ public static class TerminalApp
             }
         }
         // ReSharper restore AccessToDisposedClosure
+    }
+
+    internal static void HandleMainWindowKeyDown(
+        Key key,
+        CommandKeyBindings bindings,
+        IReadOnlySet<FileCommand> availableCommands,
+        bool hasCoordinator,
+        Action onQuit,
+        Action<NavigationCommand> onNavigation,
+        Action<FileCommand> onFileCommand)
+    {
+        if (KeyboardInput.IsQuit(key))
+        {
+            key.Handled = true;
+            onQuit();
+            return;
+        }
+
+        if (KeyboardInput.GetNavigationCommand(key) is { } command)
+        {
+            key.Handled = true;
+            onNavigation(command);
+            return;
+        }
+
+        if (hasCoordinator &&
+            KeyboardInput.GetFileCommand(key, bindings) is { } fileCommand &&
+            (fileCommand == FileCommand.CancelOperation || availableCommands.Contains(fileCommand)))
+        {
+            key.Handled = true;
+            onFileCommand(fileCommand);
+        }
     }
 
     private static HashSet<FileCommand> ResolveAvailableCommands(IFileOperations? operations, IRecycleBin? recycleBin)

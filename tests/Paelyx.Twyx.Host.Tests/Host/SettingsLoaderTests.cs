@@ -122,6 +122,82 @@ public class SettingsLoaderTests : IDisposable
     }
 
     [Fact]
+    public void Load_LegacyNewFileCtrlNMigratesToAltNInMemoryWithoutModifyingFile()
+    {
+        var path = Path.Combine(_tempDir.FullName, "settings.json");
+        const string json = """
+            {
+              "schemaVersion": 1,
+              "keybindings": { "newFile": "Ctrl+N", "deletePermanently": null, "move": "F9" },
+              "ui": { "showKeyHints": false }
+            }
+            """;
+        File.WriteAllText(path, json);
+
+        var loaded = SettingsLoader.Load(_tempDir.FullName);
+
+        loaded.Warning.Should().NotBeNull();
+        loaded.Warning!.UsedDefaults.Should().BeFalse();
+        loaded.Warning.Reason.Should().Contain("Ctrl+N").And.Contain("Alt+N").And.Contain("newFile");
+        loaded.KeyBindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Alt+N");
+        loaded.KeyBindings.GetGesture(FileCommand.DeletePermanently).Should().BeNull();
+        loaded.KeyBindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F9");
+        loaded.ShowKeyHints.Should().BeFalse();
+        File.ReadAllText(path).Should().Be(json);
+    }
+
+    [Fact]
+    public void Load_LegacyReservedCtrlShortcutConflictLeavesOnlyConflictingCommandUnbound()
+    {
+        var path = Path.Combine(_tempDir.FullName, "settings.json");
+        const string json = """
+            {
+              "schemaVersion": 1,
+              "keybindings": { "copy": "ctrl+s", "rename": "ctrl+q", "move": "F9" },
+              "ui": { "showKeyHints": false }
+            }
+            """;
+        File.WriteAllText(path, json);
+
+        var loaded = SettingsLoader.Load(_tempDir.FullName);
+
+        loaded.Warning.Should().NotBeNull();
+        loaded.Warning!.UsedDefaults.Should().BeFalse();
+        loaded.Warning.Reason.Should().Contain("Ctrl+S").And.Contain("copy").And.Contain("Ctrl+Q").And.Contain("rename");
+        loaded.KeyBindings.GetGesture(FileCommand.Copy).Should().BeNull();
+        loaded.KeyBindings.GetGesture(FileCommand.Rename).Should().BeNull();
+        loaded.KeyBindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F9");
+        loaded.ShowKeyHints.Should().BeFalse();
+        File.ReadAllText(path).Should().Be(json);
+    }
+
+    [Fact]
+    public void Parse_GeneratedSettingsWithCopyBoundToAltNPreservesOtherSettingsAndUnbindsNewFile()
+    {
+        var json = SettingsLoader.ReadEmbeddedDefaults()
+            .Replace("\"copy\": \"F5\"", "\"copy\": \"Alt+N\"")
+            .Replace("\"move\": \"F6\"", "\"move\": \"F9\"")
+            .Replace("\"deletePermanently\": \"Shift+Del\"", "\"deletePermanently\": null")
+            .Replace("\"showKeyHints\": true", "\"showKeyHints\": false");
+
+        var parsed = SettingsLoader.Parse(json, @"C:\cfg\settings.json");
+
+        parsed.Warning.Should().NotBeNull();
+        parsed.Warning!.UsedDefaults.Should().BeFalse();
+        parsed.Warning.Reason.Should().Contain("Alt+N").And.Contain("copy").And.Contain("newFile");
+        parsed.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("Alt+N");
+        parsed.KeyBindings.GetGesture(FileCommand.NewFile).Should().BeNull();
+        parsed.KeyBindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F9");
+        parsed.KeyBindings.GetGesture(FileCommand.DeletePermanently).Should().BeNull();
+        parsed.ShowKeyHints.Should().BeFalse();
+
+        // Embedded defaults validation must still reject duplicate Alt+N
+        var strict = SettingsParser.Parse(json, "settings.json", TerminalSettings.Default, strictEmbedded: true);
+        strict.Warning.Should().NotBeNull();
+        strict.Warning!.UsedDefaults.Should().BeTrue();
+    }
+
+    [Fact]
     public void Parse_RejectsUnknownPropertiesDuplicatePropertiesWrongSchemaAndInvalidShortcuts()
     {
         var invalidCases = new[]
@@ -133,7 +209,7 @@ public class SettingsLoaderTests : IDisposable
             """{ "schemaVersion": 1, "keybindings": { "copy": "F9", "copy": "F10" } }""",
             """{ "schemaVersion": 1, "keybindings": { "copy": "" } }""",
             """{ "schemaVersion": 1, "keybindings": { "copy": "F6" } }""",
-            """{ "schemaVersion": 1, "keybindings": { "copy": "Q" } }""",
+            """{ "schemaVersion": 1, "keybindings": { "copy": "Tab" } }""",
             """{ "schemaVersion": 1, "keybindings": { "unknown": "F9" } }""",
             """{ not valid json"""
         };

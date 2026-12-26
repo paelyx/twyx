@@ -75,10 +75,15 @@ internal sealed class TreeRowIndex(int initialCount)
             }
         }
 
+        return FindRow(root, owner, entryName);
+    }
+
+    public int? FindRow(BranchNode root, BranchNode owner, string entryName)
+    {
         if (owner.Listing?.FindEntryIndex(entryName) is not int entryIndex)
             return null;
         if (root.Children.Count == 0)
-            return entryIndex;
+            return owner == root ? entryIndex : null;
 
         foreach (var segment in _segments)
         {

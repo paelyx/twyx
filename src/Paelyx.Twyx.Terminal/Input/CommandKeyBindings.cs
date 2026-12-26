@@ -20,6 +20,11 @@ public sealed class CommandKeyBindings
             ["cancelOperation"] = FileCommand.CancelOperation
         }.ToFrozenDictionary(StringComparer.Ordinal);
 
+    private static readonly FrozenDictionary<FileCommand, string> CommandJsonNames =
+        CommandNames.ToFrozenDictionary(pair => pair.Value, pair => pair.Key);
+
+    private static readonly KeyGesture LegacyNewFileGesture = new(KeyCode.N, Ctrl: true);
+
     private static readonly FrozenDictionary<FileCommand, KeyGesture> FallbackGestures =
         new Dictionary<FileCommand, KeyGesture>
         {
@@ -29,15 +34,15 @@ public sealed class CommandKeyBindings
             [FileCommand.NewFolder] = new(KeyCode.F7),
             [FileCommand.Recycle] = new(KeyCode.Delete),
             [FileCommand.DeletePermanently] = new(KeyCode.Delete, Shift: true),
-            [FileCommand.NewFile] = new(KeyCode.N, Ctrl: true),
+            [FileCommand.NewFile] = new(KeyCode.N, Alt: true),
             [FileCommand.CancelOperation] = new(KeyCode.Esc)
         }.ToFrozenDictionary();
 
-    // Commands added after the initial schemaVersion 1 release. If an older user config omits one of these
-    // and already assigned its default key to another command, keep the user's binding, leave the new command
-    // unbound, and emit a warning instead of discarding the entire user config.
+    // Commands added or moved after the initial schemaVersion 1 release. If an older user config omits one
+    // of these and already assigned its default key to another command, keep the user's binding, leave the
+    // command unbound, and emit a warning instead of discarding the entire user config.
     private static readonly FrozenSet<FileCommand> BackwardCompatibleDefaults =
-        new HashSet<FileCommand> { FileCommand.NewFolder }.ToFrozenSet();
+        new HashSet<FileCommand> { FileCommand.NewFolder, FileCommand.NewFile }.ToFrozenSet();
 
     private readonly FrozenDictionary<FileCommand, KeyGesture> _byCommand;
     private readonly FrozenDictionary<KeyGesture, FileCommand> _byGesture;
@@ -68,12 +73,13 @@ public sealed class CommandKeyBindings
         nonFatalWarning = null;
         var merged = new Dictionary<FileCommand, KeyGesture>(baseDefaults?._byCommand ?? FallbackGestures);
         var explicitlySet = new HashSet<FileCommand>();
+        var migratedNewFile = false;
         List<string>? deferredWarnings = null;
 
-        if (overrides is not null && !TryApplyOverrides(overrides, merged, explicitlySet, ref deferredWarnings, out error))
+        if (overrides is not null && !TryApplyOverrides(overrides, merged, explicitlySet, ref migratedNewFile, ref deferredWarnings, out error))
             return false;
 
-        ResolveBackwardCompatibleConflicts(merged, explicitlySet, ref deferredWarnings);
+        ResolveBackwardCompatibleConflicts(merged, explicitlySet, migratedNewFile, ref deferredWarnings);
 
         if (!TryValidateMergedBindings(merged, out error))
             return false;
@@ -121,6 +127,7 @@ public sealed class CommandKeyBindings
         IReadOnlyDictionary<string, string?> overrides,
         Dictionary<FileCommand, KeyGesture> merged,
         HashSet<FileCommand> explicitlySet,
+        ref bool migratedNewFile,
         ref List<string>? deferredWarnings,
         [NotNullWhen(false)] out string? error)
     {
@@ -146,11 +153,19 @@ public sealed class CommandKeyBindings
                 return false;
             }
 
-            if (gesture == new KeyGesture(KeyCode.R, Ctrl: true))
+            if (command == FileCommand.NewFile && gesture == LegacyNewFileGesture)
+            {
+                merged[command] = FallbackGestures[FileCommand.NewFile];
+                migratedNewFile = true;
+                continue;
+            }
+
+            if (TryGetReservedShortcutDescription(gesture, out var reservedDescription))
             {
                 merged.Remove(command);
                 deferredWarnings ??= [];
-                deferredWarnings.Add($"Ctrl+R is reserved for Refresh. The '{name}' command was left unbound.");
+                deferredWarnings.Add(
+                    $"{gesture.Format()} is reserved for {reservedDescription}. The '{name}' command was left unbound.");
                 continue;
             }
 
@@ -161,35 +176,103 @@ public sealed class CommandKeyBindings
         return true;
     }
 
+    private static bool TryGetReservedShortcutDescription(KeyGesture gesture, [NotNullWhen(true)] out string? description)
+    {
+        if (gesture == new KeyGesture(KeyCode.R, Ctrl: true))
+        {
+            description = "Refresh";
+            return true;
+        }
+
+        if (KeyboardInput.IsQuitGesture(gesture))
+        {
+            description = "Quit";
+            return true;
+        }
+
+        if (KeyboardInput.IsSortGesture(gesture))
+        {
+            description = gesture.Key switch
+            {
+                KeyCode.N => "sorting by Name",
+                KeyCode.T => "sorting by Type",
+                KeyCode.D => "sorting by Date",
+                KeyCode.S => "sorting by Size",
+                _ => "sorting"
+            };
+            return true;
+        }
+
+        description = null;
+        return false;
+    }
+
     private static void ResolveBackwardCompatibleConflicts(
         Dictionary<FileCommand, KeyGesture> merged,
         HashSet<FileCommand> explicitlySet,
+        bool migratedNewFile,
         ref List<string>? deferredWarnings)
     {
+        if (migratedNewFile && merged.TryGetValue(FileCommand.NewFile, out var newFileDefault))
+        {
+            deferredWarnings ??= [];
+            if (TryFindConflictingCommand(merged, FileCommand.NewFile, newFileDefault, out var owner))
+            {
+                merged.Remove(FileCommand.NewFile);
+                deferredWarnings.Add(
+                    $"Legacy default 'Ctrl+N' for 'newFile' is now reserved for sorting by Name, and '{newFileDefault.Format()}' is already assigned to '{GetCommandName(owner)}'; 'newFile' was left unbound.");
+            }
+            else
+            {
+                deferredWarnings.Add(
+                    $"Legacy default 'Ctrl+N' for 'newFile' is now reserved for sorting by Name; using '{newFileDefault.Format()}' in memory without modifying the settings file.");
+            }
+        }
+
         foreach (var compatCommand in BackwardCompatibleDefaults)
         {
-            if (explicitlySet.Contains(compatCommand) || !merged.TryGetValue(compatCommand, out var defaultGesture))
+            if (!merged.TryGetValue(compatCommand, out var gesture))
                 continue;
 
-            FileCommand? conflictingUserCommand = null;
-            foreach (var (otherCommand, otherGesture) in merged)
-            {
-                if (otherCommand != compatCommand && explicitlySet.Contains(otherCommand) && otherGesture == defaultGesture)
-                {
-                    conflictingUserCommand = otherCommand;
-                    break;
-                }
-            }
+            var allowExplicitDefault = compatCommand == FileCommand.NewFile &&
+                                       FallbackGestures.TryGetValue(compatCommand, out var defaultGesture) &&
+                                       gesture == defaultGesture;
+            if (explicitlySet.Contains(compatCommand) && !allowExplicitDefault)
+                continue;
 
-            if (conflictingUserCommand is { } owner)
+            if (TryFindConflictingCommand(merged, compatCommand, gesture, out var owner) &&
+                explicitlySet.Contains(owner))
             {
                 merged.Remove(compatCommand);
+                var commandName = GetCommandName(compatCommand);
                 deferredWarnings ??= [];
                 deferredWarnings.Add(
-                    $"Default key '{defaultGesture.Format()}' for '{compatCommand}' is already assigned to '{owner}'; '{compatCommand}' was left unbound.");
+                    $"Default key '{gesture.Format()}' for '{commandName}' is already assigned to '{GetCommandName(owner)}'; '{commandName}' was left unbound.");
             }
         }
     }
+
+    private static bool TryFindConflictingCommand(
+        Dictionary<FileCommand, KeyGesture> merged,
+        FileCommand target,
+        KeyGesture gesture,
+        out FileCommand owner)
+    {
+        foreach (var (otherCommand, otherGesture) in merged)
+        {
+            if (otherCommand != target && otherGesture == gesture)
+            {
+                owner = otherCommand;
+                return true;
+            }
+        }
+
+        owner = default;
+        return false;
+    }
+
+    private static string GetCommandName(FileCommand command) =>
+        CommandJsonNames.TryGetValue(command, out var name) ? name : command.ToString();
 
     private static bool TryValidateMergedBindings(
         Dictionary<FileCommand, KeyGesture> merged,

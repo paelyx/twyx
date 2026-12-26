@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess as sp
 import sys
+import tempfile
 import time
 import uuid
 
@@ -22,52 +23,88 @@ def supports_settings(exe):
     return host_dll.exists() and b"Paelyx.Twyx.Host.settings.json" in host_dll.read_bytes()
 
 
-def series(baseline):
+def uses_ctrl_quit(exe):
+    terminal_dll = Path(exe).with_name("Paelyx.Twyx.Terminal.dll")
+    return terminal_dll.exists() and b"IsQuitGesture" in terminal_dll.read_bytes()
+
+
+def resolve_quit_key(mode, exe):
+    if mode == "ctrl+q":
+        return True
+    if mode == "q":
+        return False
+    return uses_ctrl_quit(exe)
+
+
+def series(baseline, quit_key="auto", baseline_quit_key="auto"):
     folder = ROOT / "artifacts/measurements" / uuid.uuid4().hex[:12]
-    # Keep recordings out of Yazi's parent-directory pane.
-    data = folder / "fixture" / "data"
-    data.mkdir(parents=True)
-    for i in range(1, 321):
-        (data / f"entry-{i:03}.txt").touch()
-    print(folder, flush=True)
-    apps = {}
-    if baseline:
-        apps["baseline"] = str(baseline.resolve(strict=True))
-    apps.update(twyx=str(HOST.resolve(strict=True)), yazi=shutil.which("yazi"))
-    versions = {exe: sp.check_output([exe, "--version"], text=True).strip()
-                for exe in ("wezterm", "yazi", "dotnet", "pwsh")}
-    versions["commit"] = sp.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    versions["terminal_sha256"] = {
-        app: hashlib.sha256(Path(exe).with_name("Paelyx.Twyx.Terminal.dll").read_bytes()).hexdigest()
-        for app, exe in apps.items() if app != "yazi"}
-    versions["expected_list_rows"] = {
-        app: 66 if supports_settings(exe) else 67
-        for app, exe in apps.items() if app != "yazi"}
-    versions["supports_settings"] = {
-        app: supports_settings(exe)
-        for app, exe in apps.items() if app != "yazi"}
-    versions["runs"] = list(apps) * 2
-    versions["apps"] = apps
-    (folder / "versions.json").write_text(json.dumps(versions, indent=2))
-    sp.run(["wezterm", "--config", "initial_cols=293", "--config", "initial_rows=69",
-            "start", "--always-new-process", "--", sys.executable, __file__,
-            "--record", str(folder)], check=True)
+    folder.mkdir(parents=True)
+    # Keep test fixtures out of the repository and Yazi's parent-directory pane.
+    with tempfile.TemporaryDirectory(prefix=f"twyx-bench-{folder.name}-") as tmp:
+        tmp_root = Path(tmp)
+        data = tmp_root / "fixture" / "data"
+        data.mkdir(parents=True)
+        for i in range(1, 321):
+            (data / f"entry-{i:03}.txt").touch()
+        print(folder, flush=True)
+        apps = {}
+        if baseline:
+            apps["baseline"] = str(baseline.resolve(strict=True))
+        apps.update(twyx=str(HOST.resolve(strict=True)), yazi=shutil.which("yazi"))
+        versions = {exe: sp.check_output([exe, "--version"], text=True).strip()
+                    for exe in ("wezterm", "yazi", "dotnet", "pwsh")}
+        versions["commit"] = sp.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        versions["terminal_sha256"] = {
+            app: hashlib.sha256(Path(exe).with_name("Paelyx.Twyx.Terminal.dll").read_bytes()).hexdigest()
+            for app, exe in apps.items() if app != "yazi"}
+        versions["expected_list_rows"] = {
+            app: 66 if supports_settings(exe) else 67
+            for app, exe in apps.items() if app != "yazi"}
+        versions["supports_settings"] = {
+            app: supports_settings(exe)
+            for app, exe in apps.items() if app != "yazi"}
+        versions["quit_with_ctrl"] = {
+            app: False if app == "yazi"
+            else resolve_quit_key(baseline_quit_key if app == "baseline" else quit_key, exe)
+            for app, exe in apps.items()}
+        versions["quit_key"] = {
+            app: "ctrl+q" if ctrl else "q"
+            for app, ctrl in versions["quit_with_ctrl"].items()}
+        versions["runs"] = list(apps) * 2
+        versions["apps"] = apps
+        versions["data_dir"] = str(data)
+        versions["config_root"] = str(tmp_root / "config")
+        (folder / "versions.json").write_text(json.dumps(versions, indent=2))
+        sp.run(["wezterm", "--config", "initial_cols=293", "--config", "initial_rows=69",
+                "start", "--always-new-process", "--", sys.executable, __file__,
+                "--record", str(folder)], check=True)
     sp.run([sys.executable, Path(__file__).with_name("report.py"), folder], check=True)
 
 
 def record(folder):
     versions = json.loads((folder / "versions.json").read_text())
+    data_dir = Path(versions.get("data_dir", folder / "fixture/data"))
+    config_root = Path(versions.get("config_root", folder / "config"))
     for i, app in enumerate(versions["runs"]):
         prefix = folder / f"{app}-{i+1}"
+        ctrl_quit = versions.get("quit_with_ctrl", {}).get(app, False)
         cmd = ["wezterm", "record", "-o", str(prefix.with_suffix(".cast")),
-               "--cwd", str(folder / "fixture/data"), "--", sys.executable, __file__,
+               "--cwd", str(data_dir), "--", sys.executable, __file__,
                "--feed", str(prefix), versions["apps"][app]]
         if app != "yazi":
-            config_dir = folder / "config" / f"{app}-{i+1}"
+            config_dir = config_root / f"{app}-{i+1}"
             config_dir.mkdir(parents=True, exist_ok=True)
-            if versions.get("supports_settings", {}).get(app) and DEFAULT_SETTINGS.exists():
-                shutil.copyfile(DEFAULT_SETTINGS, config_dir / "settings.json")
+            if versions.get("supports_settings", {}).get(app):
+                if ctrl_quit and DEFAULT_SETTINGS.exists():
+                    shutil.copyfile(DEFAULT_SETTINGS, config_dir / "settings.json")
+                else:
+                    # Keep older baselines warning-free using their own embedded defaults.
+                    (config_dir / "settings.json").write_text(
+                        json.dumps({"schemaVersion": 1, "ui": {"showKeyHints": True}}, indent=2) + "\n",
+                        encoding="utf8")
             cmd.append(str(config_dir))
+        if ctrl_quit:
+            cmd.append("--ctrl-quit")
         sp.run(cmd, check=True)
         if not prefix.with_suffix(".json").exists():
             raise RuntimeError(f"No data for {prefix}")
@@ -105,7 +142,7 @@ def until(stamp):
     time.sleep(max(0, stamp - time.perf_counter()))
 
 
-def feed(prefix, exe, config_dir=None):
+def feed(prefix, exe, config_dir=None, ctrl_quit=False):
     env = os.environ.copy()
     if config_dir is not None:
         env["TWYX_CONFIG_DIR"] = str(Path(config_dir).resolve())
@@ -138,7 +175,10 @@ def feed(prefix, exe, config_dir=None):
         steady = [cpu(p)]
         time.sleep(4)
         steady.append(cpu(p))
-        key(81, 16, 113, 0)
+        if ctrl_quit:
+            key(81, 16, 17, 8)  # Ctrl+Q (LEFT_CTRL_PRESSED)
+        else:
+            key(81, 16, 113, 0)  # Q
         p.wait(timeout=4)
     finally:
         if p.poll() is None:
@@ -153,10 +193,18 @@ def feed(prefix, exe, config_dir=None):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--feed"]:
-        feed(Path(sys.argv[2]), sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
+        feed_args = sys.argv[2:]
+        ctrl_quit = "--ctrl-quit" in feed_args
+        positional = [a for a in feed_args if a != "--ctrl-quit"]
+        feed(Path(positional[0]), positional[1], positional[2] if len(positional) > 2 else None, ctrl_quit)
     elif sys.argv[1:2] == ["--record"]:
         record(Path(sys.argv[2]))
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("--baseline", type=Path, help="Path to a second Twyx executable")
-        series(parser.parse_args().baseline)
+        parser.add_argument("--quit-key", choices=("auto", "q", "ctrl+q"), default="auto",
+                            help="Quit shortcut for candidate Twyx build (default: auto)")
+        parser.add_argument("--baseline-quit-key", choices=("auto", "q", "ctrl+q"), default="auto",
+                            help="Quit shortcut for baseline Twyx build (default: auto)")
+        args = parser.parse_args()
+        series(args.baseline, args.quit_key, args.baseline_quit_key)

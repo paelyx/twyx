@@ -7,7 +7,7 @@
         "newFolder": "F7",
         "recycle": "Del",
         "deletePermanently": "Shift+Del",
-        "newFile": "Ctrl+N",
+        "newFile": "Alt+N",
         "cancelOperation": "Esc"
     },
     "ui": {

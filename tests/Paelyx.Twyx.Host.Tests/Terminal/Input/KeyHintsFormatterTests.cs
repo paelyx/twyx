@@ -22,10 +22,10 @@ public class KeyHintsFormatterTests
     public void Format_ShowsFullLabelsOnWideWindowAndCompactFolderFileOn80Columns()
     {
         var wide = KeyHintsFormatter.Format(CommandKeyBindings.Default, AllBarCommands, 120);
-        wide.Should().Be(" F2 Rename   F5 Copy   F6 Move   F7 New folder   Del Recycle   Shift+Del Delete   Ctrl+N New file");
+        wide.Should().Be(" F2 Rename   F5 Copy   F6 Move   F7 New folder   Del Recycle   Shift+Del Delete   Alt+N New file");
 
         var compact80 = KeyHintsFormatter.Format(CommandKeyBindings.Default, AllBarCommands, 80);
-        compact80.Should().Be(" F2 Rename F5 Copy F6 Move F7 Folder Del Recycle Shift+Del Delete Ctrl+N File");
+        compact80.Should().Be(" F2 Rename F5 Copy F6 Move F7 Folder Del Recycle Shift+Del Delete Alt+N File");
         TerminalText.MeasureColumns(compact80).Should().BeLessThanOrEqualTo(80);
     }
 

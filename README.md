@@ -17,23 +17,29 @@ Default shortcuts (bound to physical keys across keyboard layouts):
 | `Right` / `Left` | Expand / collapse directory branch inline |
 | `Ctrl+Up` / `Ctrl+Down` | Jump between expanded branches |
 | `Ctrl+R` | Refresh active pane (and retry after refresh error) |
+| `Ctrl+N` | Sort active pane by Name (`Name ↑` A–Z, then `Name ↓` Z–A; folders stay first) |
+| `Ctrl+T` | Sort active pane by Type (`Type ↑` A–Z, then `Type ↓` Z–A; folders at end A–Z) |
+| `Ctrl+D` | Sort active pane by Date (`Date ↓` newest first, then `Date ↑` oldest first; folders with files) |
+| `Ctrl+S` | Sort active pane by Size (`Size ↓` largest first, then `Size ↑` smallest first; folders at end A–Z) |
 | `F2` | Rename selected file or folder (selects file stem before extension) |
 | `F5` | Copy selected file or folder to the other pane's directory |
 | `F6` | Move selected file or folder (same-volume atomic move or verified cross-volume move) |
 | `F7` | Create a new empty folder in the active directory or selected item's parent |
 | `Del` | Move selected item to Windows Recycle Bin (with confirmation) |
 | `Shift+Del` | Permanently delete selected item (with explicit confirmation) |
-| `Ctrl+N` | Create a new empty file in the active directory or selected item's parent |
+| `Alt+N` | Create a new empty file in the active directory or selected item's parent |
 | `Esc` | Close dialog, or request cancellation of the active background operation |
-| `Q` | Exit Twyx (prompts to stay or cancel if an operation is running) |
+| `Ctrl+Q` | Exit Twyx (prompts to stay or cancel if an operation is running) |
 
 In dialogs, use `Tab` or `Shift+Tab` to move between controls. When a button has focus, use `Left` or `Right` to cycle through the buttons and `Enter` to activate the highlighted one. In text fields, the arrows move the caret.
+
+Each pane displays `Name`, `Type` (file extension after the last dot, preserving case; empty for folders and extensionless files such as `.gitignore`, `README`, or `name.`), `Date` (local creation date formatted as `yyyy-MM-dd`, sorted by full UTC timestamp), and `Size` (decimal units: `B` below 1,000 bytes, `KB` from 1,000, `MB` from 1,000,000 through 1,000,000,000, and `GB` above 1,000,000,000; up to two decimal places without trailing zeros; empty for folders). When a pane narrows, `Type`, then `Date`, then `Size` hide automatically while keeping names and tree indentation visible. Sort order is per pane, starts at `Name ↑`, resets to each column's initial direction when switching columns, toggles on repeat presses, and sorts each expanded branch's immediate children without re-reading disk.
 
 In a copy or move dialog, press `F3` to see the full resolved destination. In a rename or creation dialog, `F3` shows the parent folder. Press `Esc` to return to the input field. If a move stops with many originals remaining, use `Tab` to reach the list and the Prev and Next buttons.
 
 Copy and cross-volume move stop before writing if a folder has alternate data streams. Twyx cannot preserve those folder streams yet.
 
-User settings are stored in UTF-8 JSON at `%APPDATA%\Paelyx\Twyx\settings.json` and created automatically on first launch from [settings.json](src/Paelyx.Twyx.Host/settings.json). Set `TWYX_CONFIG_DIR` to an absolute directory path to isolate configuration for testing or benchmarks. Set any entry under `keybindings` (including `newFolder`) to `null` to disable it and hide its hint, or set `ui.showKeyHints` to `false` to reclaim the bottom row for the file lists. Both `F7` (`newFolder`) and `Ctrl+N` (`newFile`) create inside `SelectedEntry.ParentPath ?? Active.Path`.
+User settings are stored in UTF-8 JSON at `%APPDATA%\Paelyx\Twyx\settings.json` and created automatically on first launch from [settings.json](src/Paelyx.Twyx.Host/settings.json). Set `TWYX_CONFIG_DIR` to an absolute directory path to isolate configuration for testing or benchmarks. Set any entry under `keybindings` (including `newFolder` and `newFile`) to `null` to disable it and hide its hint, or set `ui.showKeyHints` to `false` to reclaim the bottom row for the file lists. Both `F7` (`newFolder`) and `Alt+N` (`newFile`) create inside `SelectedEntry.ParentPath ?? Active.Path`. Existing configs with legacy `"newFile": "Ctrl+N"` are automatically mapped to `Alt+N` in memory with a warning without modifying the file on disk.
 
 ## Architecture
 

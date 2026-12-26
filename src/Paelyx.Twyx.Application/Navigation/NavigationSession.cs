@@ -1,5 +1,6 @@
 using Paelyx.Twyx.Application.Navigation.Loading;
 using Paelyx.Twyx.Application.Navigation.Refresh;
+using Paelyx.Twyx.Application.Navigation.Sorting;
 
 namespace Paelyx.Twyx.Application.Navigation;
 
@@ -25,8 +26,8 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
 
         _onChanged = onChanged;
         _loader = new DirectoryLoader(read, post, onChanged);
-        Left.SetFollowUpEnqueuer(EnqueueFollowUp);
-        Right.SetFollowUpEnqueuer(EnqueueFollowUp);
+        Left.SetBackgroundEnqueuers(EnqueueFollowUp, EnqueueTreeSort, EnqueueListingSort);
+        Right.SetBackgroundEnqueuers(EnqueueFollowUp, EnqueueTreeSort, EnqueueListingSort);
         return _loader.LoadAsync(_navigation.InitialRead);
     }
 
@@ -37,6 +38,9 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
 
         if (command == NavigationCommand.Refresh)
             return RefreshPaneAsync(Active);
+
+        if (TryGetSortColumn(command, out var sortColumn))
+            return SortPaneAsync(Active, sortColumn);
 
         var before = Selection;
         var request = _navigation.Execute(command, _rows);
@@ -76,6 +80,35 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
         return Task.WhenAll(pane.PrepareFullRefresh().Select(_loader.LoadAsync));
     }
 
+    private Task SortPaneAsync(DirectoryPane pane, PaneSortColumn column)
+    {
+        var sortRequest = pane.ChangeSort(column);
+        _onChanged?.Invoke();
+        return sortRequest is null ? Task.CompletedTask : _loader!.SortTreeAsync(sortRequest);
+    }
+
+    private static bool TryGetSortColumn(NavigationCommand command, out PaneSortColumn column)
+    {
+        switch (command)
+        {
+            case NavigationCommand.SortByName:
+                column = PaneSortColumn.Name;
+                return true;
+            case NavigationCommand.SortByType:
+                column = PaneSortColumn.Type;
+                return true;
+            case NavigationCommand.SortByDate:
+                column = PaneSortColumn.Date;
+                return true;
+            case NavigationCommand.SortBySize:
+                column = PaneSortColumn.Size;
+                return true;
+            default:
+                column = default;
+                return false;
+        }
+    }
+
     private void EnqueuePaneRefresh(DirectoryPane pane, RefreshScope scope, DirectoryLoader loader, List<Task> tasks)
     {
         foreach (var request in pane.PrepareSilentRefresh(scope, EnqueueFollowUp))
@@ -88,8 +121,20 @@ public sealed class NavigationSession(string path, ReadDirectory read) : IDispos
             _ = _loader.LoadAsync(followUp);
     }
 
-    private (DirectoryPane Pane, long ContentVersion, int? Cursor, int Top, DirectoryReadError? Error, DirectoryReadError? RefreshError) Selection =>
-        (Active, Active.ContentVersion, Active.Cursor, Active.Top, Active.OpenError, Active.RefreshError);
+    private void EnqueueTreeSort(TreeSortRequest sortRequest)
+    {
+        if (!_disposed && _loader is not null)
+            _ = _loader.SortTreeAsync(sortRequest);
+    }
+
+    private void EnqueueListingSort(ListingSortRequest sortRequest)
+    {
+        if (!_disposed && _loader is not null)
+            _ = _loader.SortListingAsync(sortRequest);
+    }
+
+    private (DirectoryPane Pane, long ContentVersion, int? Cursor, int Top, DirectoryReadError? Error, DirectoryReadError? RefreshError, PaneSort Sort) Selection =>
+        (Active, Active.ContentVersion, Active.Cursor, Active.Top, Active.OpenError, Active.RefreshError, Active.Sort);
 
     public void Resize(int rows)
     {

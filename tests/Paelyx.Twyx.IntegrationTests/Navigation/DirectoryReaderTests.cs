@@ -15,11 +15,15 @@ public sealed class DirectoryReaderTests : IDisposable
     public void Dispose() => _directory.Delete(recursive: true);
 
     [Fact]
-    public void Read_ListsOnlyImmediateChildrenAndDistinguishesDirectories()
+    public void Read_ListsOnlyImmediateChildrenWithCreationTimeAndSizeMetadata()
     {
+        var folderCreatedUtc = new DateTimeOffset(2026, 12, 20, 10, 15, 30, TimeSpan.Zero);
+        var fileCreatedUtc = new DateTimeOffset(2026, 12, 26, 14, 45, 12, TimeSpan.Zero);
+        var emptyCreatedUtc = new DateTimeOffset(2026, 12, 25, 8, 0, 0, TimeSpan.Zero);
         var testData = new Builder()
-            .WithDirectory("folder", nestedFile: "nested.txt")
-            .WithFile("file.txt");
+            .WithDirectory("folder", nestedFile: "nested.txt", nestedContent: "ignored-nested-bytes", createdUtc: folderCreatedUtc)
+            .WithFile("file.txt", content: new byte[740], createdUtc: fileCreatedUtc)
+            .WithFile("empty.txt", content: [], createdUtc: emptyCreatedUtc);
         var path = Prepare(testData);
 
         var listing = DirectoryReader.Read(path, CancellationToken.None);
@@ -32,14 +36,20 @@ public sealed class DirectoryReaderTests : IDisposable
     }
 
     [Fact]
-    public void Read_IncludesHiddenAndSystemEntriesInFileSystemOrder()
+    public void Read_IncludesHiddenAndSystemEntriesWithMetadataInFileSystemOrder()
     {
+        var hiddenCreatedUtc = new DateTimeOffset(2026, 11, 1, 9, 30, 0, TimeSpan.Zero);
+        var systemCreatedUtc = new DateTimeOffset(2026, 11, 2, 18, 45, 0, TimeSpan.Zero);
         var testData = new Builder()
-            .WithDirectory("hidden", FileAttributes.Hidden)
-            .WithFile("system.txt", FileAttributes.System);
+            .WithDirectory("hidden", FileAttributes.Hidden, createdUtc: hiddenCreatedUtc)
+            .WithFile("system.txt", FileAttributes.System, content: new byte[128], createdUtc: systemCreatedUtc);
         var path = Prepare(testData);
         var expectedEntries = _directory.EnumerateFileSystemInfos()
-            .Select(item => new DirectoryEntry(item.Name, item is DirectoryInfo))
+            .Select(item => new DirectoryEntry(
+                item.Name,
+                item is DirectoryInfo,
+                new DateTimeOffset(item.CreationTimeUtc, TimeSpan.Zero),
+                item is FileInfo file ? file.Length : null))
             .ToArray();
 
         var listing = DirectoryReader.Read(path, CancellationToken.None);
@@ -140,16 +150,20 @@ public sealed class DirectoryReaderTests : IDisposable
         foreach (var dir in testData.Directories)
         {
             var created = _directory.CreateSubdirectory(dir.Name);
+            if (dir.NestedFile is not null)
+                File.WriteAllText(Path.Combine(created.FullName, dir.NestedFile), dir.NestedContent ?? "");
+            if (dir.CreatedUtc is { } createdUtc)
+                Directory.SetCreationTimeUtc(created.FullName, createdUtc.UtcDateTime);
             if (dir.Attributes != FileAttributes.Normal)
                 created.Attributes |= dir.Attributes;
-            if (dir.NestedFile is not null)
-                File.WriteAllText(Path.Combine(created.FullName, dir.NestedFile), "");
         }
 
         foreach (var file in testData.Files)
         {
             var filePath = Path.Combine(_directory.FullName, file.Name);
-            File.WriteAllText(filePath, "");
+            File.WriteAllBytes(filePath, file.Content);
+            if (file.CreatedUtc is { } createdUtc)
+                File.SetCreationTimeUtc(filePath, createdUtc.UtcDateTime);
             if (file.Attributes != FileAttributes.Normal)
                 File.SetAttributes(filePath, file.Attributes);
         }
@@ -189,24 +203,34 @@ public sealed class DirectoryReaderTests : IDisposable
 
     private sealed class Builder
     {
-        public List<(string Name, FileAttributes Attributes, string? NestedFile)> Directories { get; } = [];
-        public List<(string Name, FileAttributes Attributes)> Files { get; } = [];
+        public List<(string Name, FileAttributes Attributes, string? NestedFile, string? NestedContent, DateTimeOffset? CreatedUtc)> Directories { get; } = [];
+        public List<(string Name, FileAttributes Attributes, byte[] Content, DateTimeOffset? CreatedUtc)> Files { get; } = [];
         public string? TargetPath { get; private set; }
         public string? MissingDirectoryName { get; private set; }
         public DirectoryReadError? ExpectedError { get; private set; }
         public List<DirectoryEntry> ExpectedEntries { get; } = [];
 
-        public Builder WithDirectory(string name, FileAttributes attributes = FileAttributes.Normal, string? nestedFile = null)
+        public Builder WithDirectory(
+            string name,
+            FileAttributes attributes = FileAttributes.Normal,
+            string? nestedFile = null,
+            string? nestedContent = null,
+            DateTimeOffset? createdUtc = null)
         {
-            Directories.Add((name, attributes, nestedFile));
-            ExpectedEntries.Add(new DirectoryEntry(name, true));
+            Directories.Add((name, attributes, nestedFile, nestedContent, createdUtc));
+            ExpectedEntries.Add(new DirectoryEntry(name, true, createdUtc ?? default, null));
             return this;
         }
 
-        public Builder WithFile(string name, FileAttributes attributes = FileAttributes.Normal)
+        public Builder WithFile(
+            string name,
+            FileAttributes attributes = FileAttributes.Normal,
+            byte[]? content = null,
+            DateTimeOffset? createdUtc = null)
         {
-            Files.Add((name, attributes));
-            ExpectedEntries.Add(new DirectoryEntry(name, false));
+            var bytes = content ?? [];
+            Files.Add((name, attributes, bytes, createdUtc));
+            ExpectedEntries.Add(new DirectoryEntry(name, false, createdUtc ?? default, bytes.Length));
             return this;
         }
 

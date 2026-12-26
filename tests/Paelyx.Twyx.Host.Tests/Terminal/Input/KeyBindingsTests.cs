@@ -19,7 +19,7 @@ public class KeyBindingsTests
         bindings.GetGesture(FileCommand.NewFolder)!.Value.Format().Should().Be("F7");
         bindings.GetGesture(FileCommand.Recycle)!.Value.Format().Should().Be("Del");
         bindings.GetGesture(FileCommand.DeletePermanently)!.Value.Format().Should().Be("Shift+Del");
-        bindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Ctrl+N");
+        bindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Alt+N");
         bindings.GetGesture(FileCommand.CancelOperation)!.Value.Format().Should().Be("Esc");
     }
 
@@ -62,10 +62,15 @@ public class KeyBindingsTests
     {
         var bindings = CommandKeyBindings.Default;
 
-        // Russian layout Ctrl+Т (physical Ctrl+N) with lowercase BaseLayoutKeyCode 'n'
-        var ruCtrlN = new Key((KeyCode)'т' | KeyCode.CtrlMask) { BaseLayoutKeyCode = (KeyCode)'n' };
-        bindings.TryGetCommand(ruCtrlN, out var cmd).Should().BeTrue();
+        // Russian layout Alt+Т (physical Alt+N) with lowercase BaseLayoutKeyCode 'n'
+        var ruAltN = new Key((KeyCode)'т' | KeyCode.AltMask) { BaseLayoutKeyCode = (KeyCode)'n' };
+        bindings.TryGetCommand(ruAltN, out var cmd).Should().BeTrue();
         cmd.Should().Be(FileCommand.NewFile);
+
+        // Ctrl+N and extra modifiers must not trigger NewFile
+        bindings.TryGetCommand(new Key(KeyCode.N | KeyCode.CtrlMask), out _).Should().BeFalse();
+        bindings.TryGetCommand(new Key(KeyCode.N | KeyCode.AltMask | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetCommand(new Key(KeyCode.N | KeyCode.AltMask | KeyCode.CtrlMask), out _).Should().BeFalse();
 
         // Wrong modifiers must never match irreversible command
         bindings.TryGetCommand(new Key(KeyCode.Delete | KeyCode.CtrlMask), out _).Should().BeFalse();
@@ -81,7 +86,6 @@ public class KeyBindingsTests
     [InlineData("copy", "Ctrl+")]
     [InlineData("copy", "Ctrl+Ctrl+N")]
     [InlineData("copy", "NotAKey")]
-    [InlineData("copy", "Q")]
     [InlineData("copy", "Tab")]
     [InlineData("copy", "Enter")]
     [InlineData("copy", "Up")]
@@ -125,5 +129,74 @@ public class KeyBindingsTests
         migWarn.Should().NotBeNullOrWhiteSpace();
         migrated!.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F7");
         migrated.GetGesture(FileCommand.NewFolder).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("Ctrl+N")]
+    [InlineData("Ctrl+T")]
+    [InlineData("Ctrl+D")]
+    [InlineData("Ctrl+S")]
+    [InlineData("Ctrl+Q")]
+    [InlineData("Ctrl+R")]
+    public void TryBuild_LeavesCommandUnboundOnReservedCtrlShortcutsWithWarningAndRejectsInStrict(string shortcut)
+    {
+        var overrides = new Dictionary<string, string?> { ["copy"] = shortcut };
+
+        CommandKeyBindings.TryBuild(overrides, out var bindings, out var error, out var warning).Should().BeTrue(error);
+        warning.Should().NotBeNullOrWhiteSpace().And.Contain(shortcut).And.Contain("copy");
+        bindings!.GetGesture(FileCommand.Copy).Should().BeNull();
+        bindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Alt+N");
+
+        CommandKeyBindings.TryBuildStrict(overrides, out var strictBindings, out var strictError).Should().BeFalse();
+        strictBindings.Should().BeNull();
+        strictError.Should().Contain(shortcut);
+    }
+
+    [Theory]
+    [InlineData("Alt+T")]
+    [InlineData("Alt+D")]
+    [InlineData("Alt+S")]
+    [InlineData("Q")]
+    public void TryBuild_AllowsFormerSortAndQuitShortcutsWithoutWarning(string shortcut)
+    {
+        var overrides = new Dictionary<string, string?> { ["copy"] = shortcut };
+
+        CommandKeyBindings.TryBuild(overrides, out var bindings, out var error, out var warning).Should().BeTrue(error);
+        warning.Should().BeNull();
+        bindings!.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be(shortcut);
+    }
+
+    [Fact]
+    public void TryBuild_MigratesLegacyNewFileCtrlNToAltNAndHandlesConflicts()
+    {
+        var legacy = new Dictionary<string, string?> { ["newFile"] = "ctrl+n" };
+        CommandKeyBindings.TryBuild(legacy, out var migrated, out var err, out var warn).Should().BeTrue(err);
+        warn.Should().NotBeNullOrWhiteSpace().And.Contain("Ctrl+N").And.Contain("Alt+N").And.Contain("newFile");
+        migrated!.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Alt+N");
+
+        // Conflict when another command explicitly occupies Alt+N (both dict orderings)
+        foreach (var conflict in new[]
+        {
+            new Dictionary<string, string?> { ["newFile"] = "Ctrl+N", ["copy"] = "Alt+N" },
+            new Dictionary<string, string?> { ["copy"] = "Alt+N", ["newFile"] = "Ctrl+N" }
+        })
+        {
+            CommandKeyBindings.TryBuild(conflict, out var resolved, out var cErr, out var cWarn).Should().BeTrue(cErr);
+            cWarn.Should().NotBeNullOrWhiteSpace().And.Contain("Alt+N").And.Contain("copy").And.Contain("newFile");
+            resolved!.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("Alt+N");
+            resolved.GetGesture(FileCommand.NewFile).Should().BeNull();
+        }
+
+        // Omitted newFile when another command occupies Alt+N
+        var omitted = new Dictionary<string, string?> { ["copy"] = "Alt+N" };
+        CommandKeyBindings.TryBuild(omitted, out var omResolved, out var oErr, out var oWarn).Should().BeTrue(oErr);
+        oWarn.Should().NotBeNullOrWhiteSpace().And.Contain("Alt+N").And.Contain("copy").And.Contain("newFile");
+        omResolved!.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("Alt+N");
+        omResolved.GetGesture(FileCommand.NewFile).Should().BeNull();
+
+        // Embedded defaults must reject legacy newFile: Ctrl+N
+        CommandKeyBindings.TryBuildStrict(legacy, out var strictBindings, out var strictErr).Should().BeFalse();
+        strictBindings.Should().BeNull();
+        strictErr.Should().Contain("Ctrl+N");
     }
 }

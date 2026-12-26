@@ -12,16 +12,16 @@ internal sealed class DirectoryNavigation
 
     public DirectoryNavigation(string path)
     {
-        InitialRead = new DirectoryReadRequest(path, CompleteInitialRead);
+        InitialRead = new DirectoryReadRequest(path, PaneSort.Default, CompleteInitialRead);
         Left = new DirectoryPane(InitialRead);
         Right = new DirectoryPane(InitialRead);
         Active = Left;
     }
 
-    private bool CompleteInitialRead(DirectoryReadRequest request, DirectoryListing listing)
+    private bool CompleteInitialRead(DirectoryReadRequest request, DirectoryListing listing, PaneSort sortedWith)
     {
-        var leftChanged = Left.Complete(request, listing);
-        var rightChanged = Right.Complete(request, listing);
+        var leftChanged = Left.Complete(request, listing, sortedWith);
+        var rightChanged = Right.Complete(request, listing, sortedWith);
         return leftChanged || rightChanged;
     }
 

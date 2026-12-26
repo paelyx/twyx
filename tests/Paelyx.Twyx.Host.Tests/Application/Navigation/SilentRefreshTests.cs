@@ -95,7 +95,7 @@ public class SilentRefreshTests
     {
         var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
         {
-            [@"D:\Work"] = new([new("b.txt", false), new("Folder", true), new("z.txt", false)]),
+            [@"D:\Work"] = new([new("Beta", true), new("Folder", true), new("z.txt", false)]),
             [@"D:\Work\Folder"] = new([new("child1.txt", false), new("child2.txt", false)])
         };
         var posted = new Queue<Action>();
@@ -109,10 +109,10 @@ public class SilentRefreshTests
         await session.ExecuteAsync(Down); // Folder
         await session.ExecuteAsync(Expand);
         Drain(posted);
-        session.Left.EntryCount.Should().Be(5); // b.txt, ▾ Folder, child1, child2, z.txt
+        session.Left.EntryCount.Should().Be(5); // Beta, ▾ Folder, child1, child2, z.txt
 
-        // Insert a.txt before Folder on disk and start silent refresh
-        fs[@"D:\Work"] = new([new("a.txt", false), new("b.txt", false), new("Folder", true), new("z.txt", false)]);
+        // Insert Alpha before Folder on disk and start silent refresh
+        fs[@"D:\Work"] = new([new("Alpha", true), new("Beta", true), new("Folder", true), new("z.txt", false)]);
         var anchor = session.Left.CaptureAnchor();
         var changesBefore = changes;
 
@@ -121,7 +121,7 @@ public class SilentRefreshTests
             OriginAnchor: anchor,
             SelectionKind: RefreshSelectionKind.SelectName,
             TargetParentPath: @"D:\Work",
-            TargetEntryName: "a.txt"));
+            TargetEntryName: "Alpha"));
         await refreshTask;
 
         // Before UI drains posted callback, old frame is completely untouched!
@@ -130,17 +130,17 @@ public class SilentRefreshTests
         session.Left.EntryCount.Should().Be(5);
         changes.Should().Be(changesBefore);
 
-        // Drain UI callbacks -> both panes updated, Folder still expanded at new index, Left selects a.txt!
+        // Drain UI callbacks -> both panes updated, Folder still expanded at new index, Left selects Alpha!
         Drain(posted);
         session.Left.EntryCount.Should().Be(6);
-        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("a.txt");
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("Alpha");
         session.Left.EntryAt(2).Entry.Name.Should().Be("Folder");
         session.Left.EntryAt(2).IsExpanded.Should().BeTrue();
         session.Left.EntryAt(3).Entry.Name.Should().Be("child1.txt");
         session.Right.EntryCount.Should().Be(4);
         session.Active.Should().BeSameAs(session.Left);
 
-        // Delete a.txt and b.txt before Folder -> Folder shifts back to index 0, still expanded!
+        // Delete Alpha and Beta before Folder -> Folder shifts back to index 0, still expanded!
         fs[@"D:\Work"] = new([new("Folder", true), new("z.txt", false)]);
         var removeAnchor = session.Left.CaptureAnchor();
         await session.RefreshAfterOperationAsync(new OperationRefreshPlan(
@@ -458,8 +458,8 @@ public class SilentRefreshTests
     [Fact]
     public async Task Refresh_MoveAboveCursorPreservesNewSelectionAndScreenRowInBothPanes()
     {
-        var root = new DirectoryListing([new("first", false), new("old", true), new("keep.txt", false),
-            new("second", false), new("third", false), new("last", false)]);
+        var root = new DirectoryListing([new("alpha", true), new("old", true), new("keep.txt", false),
+            new("second.txt", false), new("third.txt", false), new("zlast.txt", false)]);
         var posted = new Queue<Action>();
         using var session = new NavigationSession(@"D:\A", (path, _) => path == @"D:\A" ? root
             : new DirectoryListing([new("a", false), new("b", false), new("c", false)]));
@@ -616,17 +616,17 @@ public class SilentRefreshTests
     }
 
     [Theory]
-    [InlineData("dir", "lower")]
     [InlineData("DIR", "upper")]
+    [InlineData("dir", "lower")]
     [InlineData("Dir", null)]
     public void Refresh_NeverRebindsTwoBranchesToSameSurvivingDirectory(string survivor, string? expectedChild)
     {
         var nav = new DirectoryNavigation(@"D:\root");
-        nav.InitialRead.Complete(new([new("dir", true), new("DIR", true)]));
-        nav.Execute(Expand, 10)!.Complete(new([new("lower", false)]));
-        nav.Execute(Down, 10);
-        nav.Execute(Down, 10);
+        nav.InitialRead.Complete(new([new("DIR", true), new("dir", true)]));
         nav.Execute(Expand, 10)!.Complete(new([new("upper", false)]));
+        nav.Execute(Down, 10);
+        nav.Execute(Down, 10);
+        nav.Execute(Expand, 10)!.Complete(new([new("lower", false)]));
 
         var root = nav.Active.PrepareFullRefresh().Single(request => request.Path == nav.Active.Path);
         root.Complete(new([new(survivor, true)]));
@@ -660,7 +660,7 @@ public class SilentRefreshTests
     public void Refresh_RenameAndCreateKeepCaseDistinctBranchesAndSelectionSeparate()
     {
         var nav = new DirectoryNavigation(@"D:\root");
-        var root = new DirectoryListing([new("dir", true), new("DIR", true)]);
+        var root = new DirectoryListing([new("DIR", true), new("dir", true)]);
         nav.InitialRead.Complete(root);
         var pane = nav.Active;
         var children = new DirectoryListing([new("file", false)]);
@@ -672,21 +672,21 @@ public class SilentRefreshTests
         foreach (var request in pane.PrepareFullRefresh())
             request.Complete(request.Path == pane.Path ? root : children);
 
-        pane.EntryAt(1).FullPath.Should().Be(@"D:\root\dir\file");
-        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\DIR\file");
+        pane.EntryAt(1).FullPath.Should().Be(@"D:\root\DIR\file");
+        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\dir\file");
 
-        var create = new RefreshScope(new([@"D:\root\DIR"], pane.CaptureAnchor(), RefreshSelectionKind.SelectName,
-            @"D:\root\DIR", "NEW"));
+        var create = new RefreshScope(new([@"D:\root\dir"], pane.CaptureAnchor(), RefreshSelectionKind.SelectName,
+            @"D:\root\dir", "NEW"));
         foreach (var request in pane.PrepareSilentRefresh(create, _ => { }))
-            request.Complete(request.Path == @"D:\root\DIR" ? new([new("new", true), new("NEW", true)]) : children);
-        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\DIR\NEW");
+            request.Complete(request.Path == @"D:\root\dir" ? new([new("new", true), new("NEW", true)]) : children);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\dir\NEW");
 
-        var rename = new PathRename(@"D:\root\DIR", @"D:\root\renamed");
+        var rename = new PathRename(@"D:\root\dir", @"D:\root\renamed");
         pane.ApplyPathRewrite(rename);
         var parent = pane.PrepareSilentRefresh(new(new([pane.Path], RenamedPath: rename)), _ => { }).Single();
-        parent.Complete(new([new("renamed", true), new("dir", true)]));
+        parent.Complete(new([new("renamed", true), new("DIR", true)]));
         pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\renamed\NEW");
-        pane.EntryAt(4).FullPath.Should().Be(@"D:\root\dir\file");
+        pane.EntryAt(1).FullPath.Should().Be(@"D:\root\DIR\file");
     }
 
     [Theory]
@@ -704,11 +704,11 @@ public class SilentRefreshTests
         stale.Complete(new([new("other", false)])).Should().BeFalse();
         pane.LoadingPath.Should().Be(rename.NewPath);
         redirected.Path.Should().Be(rename.NewPath);
-        redirected.Complete(new([new("fresh", false), new("child", true)]));
+        redirected.Complete(new([new("alpha", true), new("child", true)]));
 
         pane.Path.Should().Be(rename.NewPath);
-        pane.EntryAt(0).FullPath.Should().Be(@"D:\root\new\fresh");
-        pane.SelectedEntry!.Value.Entry.Name.Should().Be(parent ? "child" : "fresh");
+        pane.EntryAt(0).FullPath.Should().Be(@"D:\root\new\alpha");
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be(parent ? "child" : "alpha");
     }
 
     [Fact]
