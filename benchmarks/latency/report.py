@@ -123,31 +123,40 @@ def frames(path, keys, markers, expected_list_rows=None):
             require(not names or list(map(int, names)) == [pos], "Counter disagrees with selection")
             scroll = bool(re.search(r"\033\[2;(?:48|49|50)H", body))
         else:
-            # Restrict cursor search to the file list region so drive-bar highlights (same color) are ignored.
-            row = None
+            # Restrict cursor search to the name column in the file list so drive-bar
+            # highlights (same color) and metadata digits (size/date) are ignored.
+            row = col = None
             bg = None
             match = []
             for part in re.split(r"(\033\[[0-9;]*[Hm])", body):
                 if not part:
                     continue
                 if part.startswith("\033[") and part.endswith("H"):
-                    row, _ = map(int, part[2:-1].split(";"))
+                    row, col = map(int, part[2:-1].split(";"))
                 elif part.startswith("\033[38;2;"):
                     continue
                 elif part.startswith("\033[48;2;"):
                     bg = part[7:-1]
                 elif part.endswith("m") and part.startswith("\033["):
                     bg = None
-                elif bg == "244;227;161" and row is not None and first_entry_row <= row <= last_entry_row:
-                    found = re.match(r"( entry-)?(\d+)", part)
-                    if found:
-                        match.append((row, found.group(1) or "", found.group(2)))
+                else:
+                    if bg == "244;227;161" and row is not None and col is not None and first_entry_row <= row <= last_entry_row:
+                        if col == 2:
+                            found = re.match(r"( entry-)(\d+)", part)
+                            if found:
+                                match.append((row, col, found.group(1), found.group(2)))
+                        elif row == last_entry_row and 9 <= col <= 11:
+                            found = re.match(r"(\d+)", part)
+                            if found:
+                                match.append((row, col, "", found.group(1)))
+                    if col is not None:
+                        col += len(part)
             require(len(match) == 1, f"Unknown Twyx update {body[:100]!r}")
-            matched_row, prefix, digits = match[0]
+            matched_row, matched_col, prefix, digits = match[0]
             if not prefix:
                 # The last row stays selected while the list scrolls.
-                require(matched_row == last_entry_row and f"\033[{last_entry_row};{12-len(digits)}H" in body,
-                        f"Unexpected partial selection (expected row {last_entry_row}, got {matched_row})")
+                require(matched_row == last_entry_row and matched_col == 12 - len(digits),
+                        f"Unexpected partial selection (expected row {last_entry_row} col {12-len(digits)}, got row {matched_row} col {matched_col})")
             pos = int(digits if prefix else str(pos)[:-len(digits)] + digits)
             scroll = pos > list_rows
         updates.append((pos - 1, when, size, scroll))

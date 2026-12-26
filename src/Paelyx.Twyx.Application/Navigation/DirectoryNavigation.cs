@@ -96,23 +96,23 @@ internal sealed class DirectoryNavigation
         return pane.OpenPath(drive.RootPath);
     }
 
-    public void ApplyDriveListing(DriveListing listing)
+    public bool ApplyDriveListing(DriveListing listing)
     {
+        var prevLoaded = _drivesLoaded;
+        var prevDrives = _drives;
+        var prevSelected = _selectedDriveLetter;
+
         _drivesLoaded = true;
         _drives = listing;
-        if (_driveSelectionSide is not { } side)
-            return;
-
-        if (listing.Failed || listing.Drives.IsEmpty)
+        if (_driveSelectionSide is { } side)
         {
-            _selectedDriveLetter = null;
-            return;
+            if (listing.Failed || listing.Drives.IsEmpty)
+                _selectedDriveLetter = null;
+            else if (_selectedDriveLetter is not char current || !listing.Contains(current))
+                _selectedDriveLetter = ResolveInitialSelection(side);
         }
 
-        if (_selectedDriveLetter is char current && listing.Contains(current))
-            return;
-
-        _selectedDriveLetter = ResolveInitialSelection(side);
+        return !prevLoaded || !listing.SequenceEqual(prevDrives) || prevSelected != _selectedDriveLetter;
     }
 
     private char? ResolveInitialSelection(PaneSide side)

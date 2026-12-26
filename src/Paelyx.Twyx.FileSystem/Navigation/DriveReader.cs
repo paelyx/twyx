@@ -6,12 +6,15 @@ namespace Paelyx.Twyx.FileSystem.Navigation;
 
 public static class DriveReader
 {
-    public static DriveListing Read(CancellationToken token)
+    public static DriveListing Read(CancellationToken token) =>
+        Read(Directory.GetLogicalDrives, token);
+
+    internal static DriveListing Read(Func<string[]> getLogicalDrives, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         try
         {
-            var roots = Directory.GetLogicalDrives();
+            var roots = getLogicalDrives();
             var builder = ImmutableArray.CreateBuilder<DriveEntry>(roots.Length);
             foreach (var root in roots)
             {

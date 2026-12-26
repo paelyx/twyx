@@ -249,6 +249,125 @@ public sealed class ParentRowNavigationTests
         session.Left.Top.Should().Be(0);
     }
 
+    [Fact]
+    public async Task BranchDownFromParentRow_JumpsToFirstExpandedBranchOrFallsBackToFirstEntry()
+    {
+        var posted = new Queue<Action>();
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"C:\Work"] = new([
+                new("a", true),
+                new("b", true),
+                new("c", true),
+                new("d", true),
+                new("e", true),
+                new("f", true)
+            ]),
+            [@"C:\Work\f"] = new([new("child.txt", false)]),
+            [@"C:\Work\a"] = new([new("first.txt", false)])
+        };
+        using var session = new NavigationSession(@"C:\Work", (path, _) => fs[path]);
+        session.Resize(4); // 1 [..] + 3 entry rows
+
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        // No expanded branches: Ctrl+Up stays on [..], Ctrl+Down falls back to entry 0
+        await session.ExecuteAsync(Home);
+        session.Left.IsParentSelected.Should().BeTrue();
+        await session.ExecuteAsync(BranchUp);
+        session.Left.IsParentSelected.Should().BeTrue();
+        await session.ExecuteAsync(BranchDown);
+        session.Left.IsParentSelected.Should().BeFalse();
+        session.Left.Cursor.Should().Be(0);
+
+        // Expand f (index 5), return to [..], then Ctrl+Down jumps directly to f and scrolls it into view
+        await session.ExecuteAsync(End);
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        await session.ExecuteAsync(Home);
+        session.Left.IsParentSelected.Should().BeTrue();
+        session.Left.Top.Should().Be(0);
+
+        await session.ExecuteAsync(BranchDown);
+        session.Left.IsParentSelected.Should().BeFalse();
+        session.Left.Cursor.Should().Be(5);
+        session.Left.Top.Should().Be(3); // EffectiveEntryRows(4, true) == 3 -> first visible is 5 - 3 + 1 = 3
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("f");
+
+        // Expand a (index 0) as well: Ctrl+Down from [..] jumps to the first expanded branch (index 0)
+        await session.ExecuteAsync(Home);
+        await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        await session.ExecuteAsync(Home);
+
+        await session.ExecuteAsync(BranchDown);
+        session.Left.IsParentSelected.Should().BeFalse();
+        session.Left.Cursor.Should().Be(0);
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("a");
+    }
+
+    [Fact]
+    public async Task NestedFolderExit_EnterOnParentRowMatchesBackspaceWithChangedSortAndScroll()
+    {
+        var entries = Enumerable.Range(0, 11)
+            .Select(i => new DirectoryEntry($"dir-{i:00}", true))
+            .Append(new DirectoryEntry("a-sub", true))
+            .ToArray();
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"C:\Work"] = new([.. entries]),
+            [@"C:\Work\a-sub"] = new([new("inside.txt", false)])
+        };
+
+        async Task<DirectoryPane> RunExitAsync(bool useEnterOnParentRow)
+        {
+            var posted = new Queue<Action>();
+            var session = new NavigationSession(@"C:\Work\a-sub", (path, _) => fs[path]);
+            session.Resize(6); // In C:\Work, HasParent == true -> EffectiveEntryRows(6, true) == 5
+
+            await session.StartAsync(posted.Enqueue, () => { });
+            Drain(posted);
+
+            // Switch to Name Descending so "a-sub" sorts last (index 11) and requires scrolling
+            await session.ExecuteAsync(SortByName);
+            Drain(posted);
+            session.Left.Sort.Should().Be(new PaneSort(PaneSortColumn.Name, SortDirection.Descending));
+
+            if (useEnterOnParentRow)
+            {
+                await session.ExecuteAsync(Home);
+                session.Left.IsParentSelected.Should().BeTrue();
+                await session.ExecuteAsync(Open);
+            }
+            else
+            {
+                await session.ExecuteAsync(Parent);
+            }
+
+            Drain(posted);
+            return session.Left;
+        }
+
+        var viaEnter = await RunExitAsync(useEnterOnParentRow: true);
+        var viaBackspace = await RunExitAsync(useEnterOnParentRow: false);
+
+        foreach (var pane in new[] { viaEnter, viaBackspace })
+        {
+            pane.Path.Should().Be(@"C:\Work");
+            pane.HasParent.Should().BeTrue();
+            pane.IsParentSelected.Should().BeFalse();
+            pane.Sort.Should().Be(new PaneSort(PaneSortColumn.Name, SortDirection.Descending));
+            pane.Cursor.Should().Be(11);
+            pane.Top.Should().Be(7); // 12 entries - 5 effective entry rows = 7
+            pane.SelectedEntry!.Value.Entry.Name.Should().Be("a-sub");
+        }
+
+        (viaEnter.Path, viaEnter.HasParent, viaEnter.IsParentSelected, viaEnter.Cursor, viaEnter.Top, viaEnter.Sort, viaEnter.SelectedEntry)
+            .Should().Be((viaBackspace.Path, viaBackspace.HasParent, viaBackspace.IsParentSelected, viaBackspace.Cursor, viaBackspace.Top, viaBackspace.Sort, viaBackspace.SelectedEntry));
+    }
+
     private static void Drain(Queue<Action> posted)
     {
         while (posted.Count > 0)

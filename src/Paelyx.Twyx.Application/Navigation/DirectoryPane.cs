@@ -809,7 +809,13 @@ public sealed class DirectoryPane
 
         if (IsParentSelected)
         {
-            if (!up && EntryCount > 0)
+            if (up || EntryCount <= 0)
+                return;
+
+            var firstBranch = _tree.FindBranchDown(-1);
+            if (firstBranch is int branchRow)
+                _viewport.MoveTo(branchRow, EffectiveEntryRows(rows, HasParent));
+            else
                 _viewport.Move(NavigationCommand.Down, EntryCount, HasParent, rows);
             return;
         }

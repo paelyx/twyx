@@ -124,8 +124,8 @@ public sealed class NavigationSession : IDisposable
         if (_disposed)
             return;
 
-        _navigation.ApplyDriveListing(listing);
-        _onChanged?.Invoke();
+        if (_navigation.ApplyDriveListing(listing))
+            _onChanged?.Invoke();
     }
 
     public Task RefreshAfterOperationAsync(OperationRefreshPlan plan)

@@ -423,6 +423,37 @@ public sealed class DriveSelectionTests
         session.DriveBar.HasLoaded.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task BackgroundDriveRefresh_NotifiesOnlyWhenListingOrSelectionChanges()
+    {
+        var listing = ThreeDrives;
+        var posted = new Queue<Action>();
+        var redraws = 0;
+        using var session = new NavigationSession(
+            @"C:\Work",
+            (_, _) => new DirectoryListing([new("file.txt", false)]),
+            _ => listing);
+        session.Resize(10);
+
+        await session.StartAsync(posted.Enqueue, () => redraws++);
+        Drain(posted);
+
+        // Unchanged drive listing during selection refresh does not emit an extra redraw notification
+        var refreshUnchanged = session.BeginDriveSelectionAsync(PaneSide.Left);
+        var redrawsAfterBegin = redraws;
+        await refreshUnchanged;
+        Drain(posted);
+        redraws.Should().Be(redrawsAfterBegin);
+
+        // Changed drive listing emits a redraw notification
+        listing = new DriveListing([new('C', @"C:\"), new('D', @"D:\"), new('E', @"E:\"), new('F', @"F:\")]);
+        var refreshChanged = session.BeginDriveSelectionAsync(PaneSide.Left);
+        var redrawsBeforeChange = redraws;
+        await refreshChanged;
+        Drain(posted);
+        redraws.Should().Be(redrawsBeforeChange + 1);
+    }
+
     private static void Drain(Queue<Action> posted)
     {
         while (posted.Count > 0)

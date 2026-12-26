@@ -132,7 +132,10 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
 
             var focusX = focusIndex * SlotStride;
             var maxScroll = Math.Max(0, totalWidth - available);
-            startCol = Math.Clamp(Math.Max(0, focusX + SlotWidth - available), 0, maxScroll);
+            var desiredStart = available < SlotWidth
+                ? focusX + 1
+                : Math.Max(0, focusX + SlotWidth - available);
+            startCol = Math.Clamp(desiredStart, 0, maxScroll);
         }
 
         var originX = bounds.X + leftPad;

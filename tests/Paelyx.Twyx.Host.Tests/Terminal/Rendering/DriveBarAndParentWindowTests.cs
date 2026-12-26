@@ -3,6 +3,7 @@ using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Host.Tests.Infrastructure;
 using Paelyx.Twyx.Terminal;
+using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Rendering;
 using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.App;
@@ -183,6 +184,200 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         await _session.ExecuteAsync(Down);
         DrawAndCompare();
         ReadRowText(Buffer.Contents!, 2, layout.Left.X + 1, 4).Should().Be("src\\");
+    }
+
+    [Fact]
+    public async Task DriveBar_SwitchSelectionSideOnTheFly_DirtiesBothBarsAndKeepsPanesClean()
+    {
+        Resize(80, 12);
+        await _session.StartAsync(_posted.Enqueue, _window.NavigationChanged);
+        Drain();
+        DrawAndCompare();
+
+        var theme = TerminalTheme.Default;
+        var layout = PaneLayout.Create(new Rectangle(0, 0, 80, 12), showKeyHints: true);
+        var cells = Buffer.Contents!;
+
+        await _session.BeginDriveSelectionAsync(PaneSide.Left);
+        Drain();
+        DrawAndCompare(
+            layout.LeftDriveBounds,
+            new Rectangle(layout.Left.X, 3, layout.Left.Width, 1));
+        AssertTextAndAttr(cells, 0, layout.Left.X + 1, "‹C:›", theme.Cursor);
+
+        // Switch directly from Left drive bar to Right drive bar: only both drive bars become dirty
+        await _session.BeginDriveSelectionAsync(PaneSide.Right);
+        Drain();
+        DrawAndCompare(layout.LeftDriveBounds, layout.RightDriveBounds);
+        AssertTextAndAttr(cells, 0, layout.Left.X + 1, "[C:]", theme.Cursor);
+        AssertTextAndAttr(cells, 0, layout.Right.X + 1, "‹C:›", theme.Cursor);
+    }
+
+    [Fact]
+    public async Task DriveBar_CancelRestoresHighlightOnParentRow()
+    {
+        Resize(80, 12);
+        await _session.StartAsync(_posted.Enqueue, _window.NavigationChanged);
+        Drain();
+        await _session.ExecuteAsync(Home);
+        DrawAndCompare();
+
+        var theme = TerminalTheme.Default;
+        var layout = PaneLayout.Create(new Rectangle(0, 0, 80, 12), showKeyHints: true);
+        var cells = Buffer.Contents!;
+        AssertTextAndAttr(cells, 2, layout.Left.X + 1, "[..]", theme.Cursor);
+
+        await _session.BeginDriveSelectionAsync(PaneSide.Left);
+        Drain();
+        DrawAndCompare(
+            layout.LeftDriveBounds,
+            new Rectangle(layout.Left.X, 2, layout.Left.Width, 1));
+        AssertTextAndAttr(cells, 2, layout.Left.X + 1, "[..]", theme.Directory);
+
+        _session.CancelDriveSelection();
+        DrawAndCompare(
+            layout.LeftDriveBounds,
+            new Rectangle(layout.Left.X, 2, layout.Left.Width, 1));
+        AssertTextAndAttr(cells, 2, layout.Left.X + 1, "[..]", theme.Cursor);
+    }
+
+    [Fact]
+    public async Task ResizeAcrossVisibilityThresholds_TogglesHintsAndDriveBarAndMatchesFullRedraw()
+    {
+        var commands = Enum.GetValues<FileCommand>().ToHashSet();
+        using var window = new MainWindow(_session, TerminalTheme.Default, TerminalSettings.Default, commands) { App = _app };
+        using var reference = new MainWindow(_session, TerminalTheme.Default, TerminalSettings.Default, commands) { App = _app };
+
+        void ResizePair(int width, int height)
+        {
+            var driver = _app.Driver!;
+            driver.SetScreenSize(width, height);
+            foreach (var w in new[] { window, reference })
+            {
+                w.Frame = driver.Screen;
+                w.Layout();
+            }
+        }
+
+        void DrawPairAndCompare()
+        {
+            var buffer = Buffer;
+            var actual = buffer.Contents!;
+            window.SetClipToScreen();
+            window.Draw();
+
+            buffer.ClearContents();
+            reference.SetNeedsDraw();
+            reference.SetClipToScreen();
+            reference.Draw();
+            var expected = buffer.Contents!;
+            buffer.Contents = actual;
+            for (var y = 0; y < buffer.Rows; y++)
+            for (var x = 0; x < buffer.Cols; x++)
+                (actual[y, x].Grapheme, actual[y, x].Attribute).Should().Be((expected[y, x].Grapheme, expected[y, x].Attribute), $"Cell ({x}, {y})");
+        }
+
+        ResizePair(80, 5);
+        await _session.StartAsync(_posted.Enqueue, window.NavigationChanged);
+        Drain();
+        DrawPairAndCompare();
+        ReadRowText(Buffer.Contents!, 0, 2, 4).Should().Be("[C:]");
+        Buffer.Contents![1, 0].Grapheme.Should().Be("┌");
+        Buffer.Contents![3, 0].Grapheme.Should().Be("└");
+        ReadRowText(Buffer.Contents!, 4, 0, 80).Trim().Should().NotBeEmpty();
+
+        // Height 4: hints hidden, drive bar still shown
+        ResizePair(80, 4);
+        DrawPairAndCompare();
+        ReadRowText(Buffer.Contents!, 0, 2, 4).Should().Be("[C:]");
+        Buffer.Contents![1, 0].Grapheme.Should().Be("┌");
+        Buffer.Contents![3, 0].Grapheme.Should().Be("└");
+
+        // Height 3: both hints and drive bar hidden
+        ResizePair(80, 3);
+        DrawPairAndCompare();
+        Buffer.Contents![0, 0].Grapheme.Should().Be("┌");
+        Buffer.Contents![2, 0].Grapheme.Should().Be("└");
+
+        // Height 5: both drive bar and hints restored
+        ResizePair(80, 5);
+        DrawPairAndCompare();
+        ReadRowText(Buffer.Contents!, 0, 2, 4).Should().Be("[C:]");
+        Buffer.Contents![1, 0].Grapheme.Should().Be("┌");
+        Buffer.Contents![3, 0].Grapheme.Should().Be("└");
+        ReadRowText(Buffer.Contents!, 4, 0, 80).Trim().Should().NotBeEmpty();
+    }
+
+    [Fact]
+    public async Task ShowKeyHintsFalse_RendersDriveBarAndParentRowWithoutHintsRow()
+    {
+        var noHints = TerminalSettings.Default with { ShowKeyHints = false };
+        using var window = new MainWindow(_session, TerminalTheme.Default, noHints) { App = _app };
+        using var reference = new MainWindow(_session, TerminalTheme.Default, noHints) { App = _app };
+
+        var driver = _app.Driver!;
+        driver.SetScreenSize(80, 10);
+        foreach (var w in new[] { window, reference })
+        {
+            w.Frame = driver.Screen;
+            w.Layout();
+        }
+
+        await _session.StartAsync(_posted.Enqueue, window.NavigationChanged);
+        Drain();
+
+        var buffer = Buffer;
+        var actual = buffer.Contents!;
+        window.SetClipToScreen();
+        window.Draw();
+
+        var layout = PaneLayout.Create(new Rectangle(0, 0, 80, 10), showKeyHints: false);
+        layout.ShowDriveBar.Should().BeTrue();
+        layout.ShowKeyHints.Should().BeFalse();
+        ReadRowText(actual, 0, layout.Left.X + 1, 4).Should().Be("[C:]");
+        actual[1, 0].Grapheme.Should().Be("┌");
+        ReadRowText(actual, 2, layout.Left.X + 1, 4).Should().Be("[..]");
+        ReadRowText(actual, 3, layout.Left.X + 1, 4).Should().Be("src\\");
+        actual[9, 0].Grapheme.Should().Be("└");
+
+        buffer.ClearContents();
+        reference.SetNeedsDraw();
+        reference.SetClipToScreen();
+        reference.Draw();
+        var expected = buffer.Contents!;
+        buffer.Contents = actual;
+        for (var y = 0; y < buffer.Rows; y++)
+        for (var x = 0; x < buffer.Cols; x++)
+            (actual[y, x].Grapheme, actual[y, x].Attribute).Should().Be((expected[y, x].Grapheme, expected[y, x].Attribute), $"Cell ({x}, {y})");
+    }
+
+    [Theory]
+    [InlineData(5, "C", "C", "E")]
+    [InlineData(7, "C:", "C:", "E:")]
+    [InlineData(9, "C:]", "C:›", "E:›")]
+    public async Task DriveBar_VeryNarrowPane_PreservesDriveLetter(
+        int viewportWidth,
+        string expectedNormal,
+        string expectedSelectedC,
+        string expectedSelectedE)
+    {
+        Resize(viewportWidth, 10);
+        await _session.StartAsync(_posted.Enqueue, _window.NavigationChanged);
+        Drain();
+        DrawAndCompare();
+
+        var layout = PaneLayout.Create(new Rectangle(0, 0, viewportWidth, 10), showKeyHints: true);
+        ReadRowText(Buffer.Contents!, 0, layout.Left.X, layout.Left.Width).Should().Be(expectedNormal);
+
+        await _session.BeginDriveSelectionAsync(PaneSide.Left);
+        Drain();
+        DrawAndCompare();
+        ReadRowText(Buffer.Contents!, 0, layout.Left.X, layout.Left.Width).Should().Be(expectedSelectedC);
+
+        _session.MoveDriveSelection(1);
+        _session.MoveDriveSelection(1);
+        DrawAndCompare();
+        ReadRowText(Buffer.Contents!, 0, layout.Left.X, layout.Left.Width).Should().Be(expectedSelectedE);
     }
 
     private void Resize(int width, int height)
