@@ -5,6 +5,9 @@ namespace Paelyx.Twyx.Application.Navigation.Sorting;
 
 internal static class DirectoryEntrySorter
 {
+    private const int CancelCheckMask = 0x3FF;
+    private const int CancellableSortThreshold = 1024;
+
     public static DirectoryListing Sort(
         DirectoryListing listing,
         PaneSort sort,
@@ -15,13 +18,13 @@ internal static class DirectoryEntrySorter
             return listing;
 
         var comparer = DirectoryEntryComparer.For(sort);
-        if (IsSorted(listing.Entries, comparer))
+        if (IsSorted(listing.Entries, comparer, token))
             return listing;
 
         token.ThrowIfCancellationRequested();
         var sorted = new DirectoryEntry[listing.Entries.Length];
         listing.Entries.CopyTo(sorted);
-        Array.Sort(sorted, comparer);
+        SortArray(sorted, comparer, token);
         token.ThrowIfCancellationRequested();
 
         return new DirectoryListing(ImmutableCollectionsMarshal.AsImmutableArray(sorted));
@@ -39,12 +42,12 @@ internal static class DirectoryEntrySorter
         {
             token.ThrowIfCancellationRequested();
             var entries = input.Listing.Entries;
-            if (entries.Length <= 1 || IsSorted(entries, comparer))
+            if (entries.Length <= 1 || IsSorted(entries, comparer, token))
                 continue;
 
             var sorted = new DirectoryEntry[entries.Length];
             entries.CopyTo(sorted);
-            Array.Sort(sorted, comparer);
+            SortArray(sorted, comparer, token);
             token.ThrowIfCancellationRequested();
 
             var newChildIndices = RemapChildIndices(entries, sorted, input.ChildIndices, comparer);
@@ -55,15 +58,56 @@ internal static class DirectoryEntrySorter
         return results;
     }
 
-    private static bool IsSorted(ImmutableArray<DirectoryEntry> entries, DirectoryEntryComparer comparer)
+    private static bool IsSorted(
+        ImmutableArray<DirectoryEntry> entries,
+        DirectoryEntryComparer comparer,
+        CancellationToken token)
     {
         for (var i = 1; i < entries.Length; i++)
         {
+            if ((i & CancelCheckMask) == 0)
+                token.ThrowIfCancellationRequested();
+
             if (comparer.Compare(entries[i - 1], entries[i]) > 0)
                 return false;
         }
 
         return true;
+    }
+
+    private static void SortArray(
+        DirectoryEntry[] entries,
+        DirectoryEntryComparer comparer,
+        CancellationToken token)
+    {
+        if (!token.CanBeCanceled || entries.Length < CancellableSortThreshold)
+        {
+            Array.Sort(entries, comparer);
+            return;
+        }
+
+        try
+        {
+            Array.Sort(entries, new CancellableComparer(comparer, token));
+        }
+        catch (InvalidOperationException ex) when (ex.InnerException is OperationCanceledException && token.IsCancellationRequested)
+        {
+            token.ThrowIfCancellationRequested();
+        }
+    }
+
+    private sealed class CancellableComparer(DirectoryEntryComparer inner, CancellationToken token)
+        : IComparer<DirectoryEntry>
+    {
+        private int _comparisons;
+
+        public int Compare(DirectoryEntry x, DirectoryEntry y)
+        {
+            if ((++_comparisons & CancelCheckMask) == 0)
+                token.ThrowIfCancellationRequested();
+
+            return inner.Compare(x, y);
+        }
     }
 
     private static int[] RemapChildIndices(

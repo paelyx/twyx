@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Navigation.Refresh;
+using Paelyx.Twyx.Application.Navigation.Sorting;
 using Paelyx.Twyx.Application.Paths;
 using Xunit;
 using static Paelyx.Twyx.Application.Navigation.NavigationCommand;
@@ -523,14 +524,18 @@ public class PaneSortingTests
         using var harness = await PrepareAsync(data);
         var pane = harness.Session.Left;
 
-        // Start Ctrl+S (Size ↓) on root and hold its completion callback
+        // Expand Docs under Name ↑ and hold its single read completion callback
+        await harness.Session.ExecuteAsync(Expand);
+        var branchRead = harness.DequeuePending();
+
+        // Request Ctrl+S (Size ↓) on root and hold its single tree sort completion callback
         await harness.Session.ExecuteAsync(SortBySize);
         var staleRootSort = harness.DequeuePending();
 
-        // Expand Docs while root sort is still pending: branch loads and publishes in Size ↓ (b.txt, a.txt)
-        await harness.Session.ExecuteAsync(Expand);
-        var branchRead = harness.DequeuePending();
+        // Deliver the branch read while Size ↓ is active: branch re-sorts to Size ↓ (b.txt, a.txt)
         branchRead();
+        var branchResort = await harness.DequeuePendingAsync();
+        branchResort();
 
         // Branch is now in Size ↓ while root is still in Name ↑
         harness.EntryNames(pane).Should().Equal("Docs", "b.txt", "a.txt", "big.bin", "small.bin");
@@ -538,12 +543,30 @@ public class PaneSortingTests
         // Press Ctrl+N to return to Name ↑ while root sort is still pending
         await harness.Session.ExecuteAsync(SortByName);
         staleRootSort();
-        await harness.DrainUntilAsync(() =>
-            pane.EntryCount == 5 &&
-            pane.EntryAt(1).Entry.Name == "a.txt");
+        harness.Drain();
 
         pane.Sort.Should().Be(new PaneSort(PaneSortColumn.Name, SortDirection.Ascending));
         harness.EntryNames(pane).Should().Equal("Docs", "a.txt", "b.txt", "big.bin", "small.bin");
+    }
+
+    [Fact]
+    public void Sort_LargeListingSupportsCancellableToken()
+    {
+        var entries = Enumerable.Range(0, 2_048)
+            .Select(i => FileEntry($"file-{2_048 - i:D4}.bin", 2_048 - i, BaseTime.AddSeconds(i)))
+            .ToArray();
+        var listing = new DirectoryListing([.. entries]);
+        var sort = new PaneSort(PaneSortColumn.Size, SortDirection.Ascending);
+
+        using var liveCts = new CancellationTokenSource();
+        var sorted = DirectoryEntrySorter.Sort(listing, sort, liveCts.Token);
+        sorted.Entries[0].SizeBytes.Should().Be(1);
+        sorted.Entries[^1].SizeBytes.Should().Be(2_048);
+
+        using var cancelledCts = new CancellationTokenSource();
+        cancelledCts.Cancel();
+        var act = () => DirectoryEntrySorter.Sort(listing, sort, cancelledCts.Token);
+        act.Should().Throw<OperationCanceledException>();
     }
 
     [Fact]
@@ -611,6 +634,7 @@ public class PaneSortingTests
     {
         private readonly Queue<Action> _posted = new();
         private readonly Lock _sync = new();
+        private TaskCompletionSource? _postedWaiter;
 
         public Harness(Builder data)
         {
@@ -627,8 +651,15 @@ public class PaneSortingTests
 
         public void Post(Action action)
         {
+            TaskCompletionSource? waiter;
             lock (_sync)
+            {
                 _posted.Enqueue(action);
+                waiter = _postedWaiter;
+                _postedWaiter = null;
+            }
+
+            waiter?.TrySetResult();
         }
 
         public void OnChanged() => Redraws++;
@@ -637,6 +668,24 @@ public class PaneSortingTests
         {
             lock (_sync)
                 return _posted.Dequeue();
+        }
+
+        public async Task<Action> DequeuePendingAsync()
+        {
+            while (true)
+            {
+                Task waitTask;
+                lock (_sync)
+                {
+                    if (_posted.Count > 0)
+                        return _posted.Dequeue();
+
+                    _postedWaiter ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    waitTask = _postedWaiter.Task;
+                }
+
+                await waitTask.WaitAsync(TimeSpan.FromSeconds(5));
+            }
         }
 
         public Action[] DequeueAllPending()

@@ -2,26 +2,16 @@ using Paelyx.Twyx.Application.Navigation.Sorting;
 
 namespace Paelyx.Twyx.Application.Navigation.Loading;
 
-internal sealed class DirectoryReadRequest
+internal sealed class DirectoryReadRequest(
+    string path,
+    PaneSort sort,
+    Func<DirectoryReadRequest, DirectoryListing, PaneSort, bool> complete)
 {
-    private readonly Lock _sync = new();
-    private Func<DirectoryReadRequest, DirectoryListing, PaneSort, bool>? _complete;
-    private Action? _cancel;
-    private bool _cancelled;
+    private readonly RequestLifetime<Func<DirectoryReadRequest, DirectoryListing, PaneSort, bool>> _lifetime = new(complete);
 
-    public DirectoryReadRequest(
-        string path,
-        PaneSort sort,
-        Func<DirectoryReadRequest, DirectoryListing, PaneSort, bool> complete)
-    {
-        Path = path;
-        Sort = sort;
-        _complete = complete;
-    }
-
-    public string Path { get; }
-    public PaneSort Sort { get; }
-    public bool IsCancelled { get { lock (_sync) return _cancelled; } }
+    public string Path { get; } = path;
+    public PaneSort Sort { get; } = sort;
+    public bool IsCancelled => _lifetime.IsCancelled;
 
     public bool Complete(DirectoryListing listing)
     {
@@ -31,54 +21,12 @@ internal sealed class DirectoryReadRequest
         return Complete(sorted, Sort);
     }
 
-    public bool Complete(DirectoryListing listing, PaneSort sortedWith)
-    {
-        Func<DirectoryReadRequest, DirectoryListing, PaneSort, bool>? handler;
-        lock (_sync)
-        {
-            if (_cancelled)
-                return false;
+    public bool Complete(DirectoryListing listing, PaneSort sortedWith) =>
+        _lifetime.TakeCompletion()?.Invoke(this, listing, sortedWith) ?? false;
 
-            handler = _complete;
-            _complete = null;
-            _cancel = null;
-        }
+    public void Cancel() => _lifetime.Cancel();
 
-        return handler?.Invoke(this, listing, sortedWith) ?? false;
-    }
+    public bool AttachCancel(Action cancel) => _lifetime.AttachCancel(cancel);
 
-    public void Cancel()
-    {
-        Action? cancel;
-        lock (_sync)
-        {
-            if (_cancelled)
-                return;
-
-            _cancelled = true;
-            cancel = _cancel;
-            _cancel = null;
-            _complete = null;
-        }
-
-        cancel?.Invoke();
-    }
-
-    public bool AttachCancel(Action cancel)
-    {
-        lock (_sync)
-        {
-            if (_cancelled)
-                return false;
-
-            _cancel = cancel;
-            return true;
-        }
-    }
-
-    public void DetachCancel()
-    {
-        lock (_sync)
-            _cancel = null;
-    }
+    public void DetachCancel() => _lifetime.DetachCancel();
 }

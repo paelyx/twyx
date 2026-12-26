@@ -108,7 +108,19 @@ internal static class DirectoryPaneFormatter
             return oneDecimal;
 
         var whole = string.Create(CultureInfo.InvariantCulture, $"{gb:0} GB");
-        return whole.Length <= maxColumns ? whole : TerminalText.Clip(whole, maxColumns);
+        if (whole.Length <= maxColumns)
+            return whole;
+
+        var scientific = string.Create(CultureInfo.InvariantCulture, $"{gb:0.##e0} GB");
+        if (scientific.Length <= maxColumns)
+            return scientific;
+
+        var compactScientific = string.Create(CultureInfo.InvariantCulture, $"{gb:0.#e0} GB");
+        if (compactScientific.Length <= maxColumns)
+            return compactScientific;
+
+        var coarseScientific = string.Create(CultureInfo.InvariantCulture, $"{gb:0e0} GB");
+        return coarseScientific.Length <= maxColumns ? coarseScientific : TerminalText.Clip(whole, maxColumns);
     }
 
     public static string Entry(DirectoryEntry entry, int width, bool selected, TimeZoneInfo? timeZone = null) =>

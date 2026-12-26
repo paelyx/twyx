@@ -280,6 +280,10 @@ public class DirectoryPaneFormatterTests
     [Theory]
     [InlineData(1_234_560_000_000L, "1234.6 GB")]
     [InlineData(12_345_678_900_000L, " 12346 GB")]
+    [InlineData(999_999_499_999_999L, "999999 GB")]
+    [InlineData(999_999_500_000_000L, "   1e6 GB")]
+    [InlineData(1_234_567_000_000_000L, "1.23e6 GB")]
+    [InlineData(long.MaxValue, "9.22e9 GB")]
     public void Entry_PreservesSizeUnitForTerabyteFilesInWidePane(long sizeBytes, string expectedSizeCell)
     {
         var utc = TimeZoneInfo.Utc;
