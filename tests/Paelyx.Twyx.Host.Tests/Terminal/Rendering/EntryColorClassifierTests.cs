@@ -139,6 +139,24 @@ public class EntryColorClassifierTests
         theme.Size.Should().Be(TerminalTheme.Default.Size);
     }
 
+    [Fact]
+    public void RgbColor_DimPercentAcceptsBothEndpoints()
+    {
+        var color = new RgbColor(255, 100, 1);
+        color.DimPercent(0).Should().Be(new RgbColor(0, 0, 0));
+        color.DimPercent(100).Should().Be(color);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(101)]
+    [InlineData(int.MaxValue)]
+    public void RgbColor_DimPercentRejectsOutOfRangeValues(int percent)
+    {
+        FluentActions.Invoking(() => new RgbColor(255, 100, 1).DimPercent(percent))
+            .Should().Throw<ArgumentOutOfRangeException>().WithParameterName("percent");
+    }
+
     [Theory]
     [InlineData(0, 0, 0, 0, 0, 0)]
     [InlineData(10, 20, 30, 9, 17, 26)]

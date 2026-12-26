@@ -33,6 +33,7 @@ public readonly record struct RgbColor(byte R, byte G, byte B)
     public RgbColor DimPercent(int percent)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(percent);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(percent, 100);
         return new(
             ScaleChannel(R, percent),
             ScaleChannel(G, percent),
@@ -44,5 +45,5 @@ public readonly record struct RgbColor(byte R, byte G, byte B)
     internal Color ToTerminalColor() => new(R, G, B);
 
     private static byte ScaleChannel(byte channel, int percent) =>
-        (byte)Math.Clamp((channel * percent + 50) / 100, 0, 255);
+        (byte)((channel * percent + 50) / 100);
 }

@@ -35,6 +35,18 @@ python benchmarks/latency/measure.py --baseline (Join-Path $baseline 'Paelyx.Twy
 
 Each series gets a new directory under `artifacts/measurements`. It contains the versions, executable paths, Terminal assembly hashes, run order, raw asciicasts, event times, CPU samples and parsed results. The cast headers contain the commands and actual dimensions. To reparse, run `python benchmarks/latency/report.py artifacts/measurements/<series>`.
 
+### Mixed entries and colors
+
+Run a second paired series when changing colors or ANSI output. Both Twyx builds must use the same palette, layout and sorting rules.
+
+```powershell
+python benchmarks/latency/measure.py --mixed --baseline (Join-Path $baseline 'Paelyx.Twyx.Host.exe')
+```
+
+This Twyx-only run creates 30 folders and 290 files of varying sizes and types, including dot-prefixed names and files with the Windows Hidden attribute. It sends 40 Down presses at 30 Hz, 20 Tab presses at 10 Hz, then 105 Down presses at 30 Hz. With 66 visible rows, the first 25 presses after Tab still move inside the viewport. Only the final 80 scroll.
+
+The report checks the selected name and pane on every frame and compares the positions, characters and RGB colors written by each run with the first recording. It reports latency, bytes and the number of times the default background is set per frame, grouped by movement, Tab and scrolling. A color or layout change will fail the comparison by design.
+
 ## Reading the results
 
 Each program runs twice on the same 320 empty files. After 2.5 seconds and a clock marker, the feeder sends 24 Down presses 163 ms apart. At 4.2 seconds from the first press it sends another Down, waits 250 ms and sends 120 more at 30 Hz. The first press is reported separately. The other 24 single steps include the press before the initial repeat delay.
@@ -49,7 +61,7 @@ In 2.6.0, `Application.Create` accepts a time provider. During startup `Applicat
 
 The Windows console reader waits on the input handle and cancellation, reads through `AnsiInput` and signals the UI after enqueueing. Terminal.Gui still parses keys and runs the window. An auto-reset event retains a wakeup while the UI is busy. The iteration handler waits up to 40 ms for resize and protocol polling, accounting for pending timers. A background Invoke wakes the loop when queued and again after the result is applied because timers run after drawing.
 
-The window compares each pane with its last drawn state. Moving the highlight updates the old and new rows. Scrolling redraws one pane and clears only the previously occupied columns of each row. Separate pane clips keep the divider clean when Terminal.Gui marks the cell after a glyph dirty. Resizing or replacing the screen buffer rebuilds the frame. The output adapter filters unchanged cells before ANSI encoding and retries the entire buffer after a failed write. Recorded bytes alone cannot show how many cells the renderer touched. `MainWindowTests` checks the dirty cells before filtering and compares each frame with a full redraw.
+The window compares each pane with its last drawn state. Moving the highlight updates the old and new rows. Scrolling redraws one pane and clears only the previously occupied columns of each row. Separate pane clips keep the divider clean when Terminal.Gui marks the cell after a glyph dirty. Resizing or replacing the screen buffer rebuilds the frame. The output adapter filters unchanged cells before ANSI encoding and retries the entire buffer after a failed write. It skips redundant RGB commands within each UTF-8 write and forgets both colors after style changes. Overriding the driver's attribute writer would disable frame batching in Terminal.Gui 2.6.0. Recorded bytes alone cannot show how many cells the renderer touched. `MainWindowTests` checks the dirty cells before filtering and compares each frame with a full redraw.
 
 ## Windows measurements, 23 December 2026
 

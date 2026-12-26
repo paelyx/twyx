@@ -504,6 +504,25 @@ public class MainWindowTests : IDisposable
             cells[1, x].Attribute.Should().Be(theme.Cursor, $"right cursor cell ({x}, 1)");
     }
 
+    [Theory]
+    [InlineData(50)]
+    [InlineData(110)]
+    public async Task Draw_ScrollingWideChildrenMatchesFullRedraw(int width)
+    {
+        await Prepare(new DirectoryListing([new("folder", true)]), width, height: 8);
+        _reads.Enqueue(new DirectoryListing([.. Enumerable.Range(1, 12).Select(i =>
+            new DirectoryEntry($"{i:00}-文字-👩‍💻-long-name.json", false))]));
+        await Step(Expand);
+        CompleteRead();
+
+        for (var i = 0; i < 12; i++)
+            await Step(Down);
+        _session.Left.Top.Should().BePositive();
+        await Step(SwitchPane);
+        await Step(SwitchPane);
+        await Step(Home);
+    }
+
     [Fact]
     public async Task Draw_BranchLabelWithDateWideNamesColumnHidingAndHiddenRefreshMatchFullRedraw()
     {
@@ -535,9 +554,9 @@ public class MainWindowTests : IDisposable
         AssertSpanAttribute(cells, y0, nameStartX, 2, theme.Text);
         // Folder name + '\' is clipped/measured in columns and uses theme.Directory, followed by "  " + label in theme.Text
         var parts = DirectoryPaneFormatter.FormatRowParts(_session.Left.EntryAt(0), cols, TimeZoneInfo.Local);
-        var prefixCols = TerminalText.MeasureColumns(parts.Name[..parts.NameStart]);
-        var dirNameCols = TerminalText.MeasureColumns(parts.Name.Substring(parts.NameStart, parts.EffectiveNameLength));
-        var tailCols = TerminalText.MeasureColumns(parts.Name[(parts.NameStart + parts.EffectiveNameLength)..]);
+        var prefixCols = TerminalText.MeasureColumns(parts.Prefix);
+        var dirNameCols = TerminalText.MeasureColumns(parts.Name);
+        var tailCols = TerminalText.MeasureColumns(parts.Label);
         tailCols.Should().BeGreaterThan(0);
         AssertSpanAttribute(cells, y0, nameStartX + prefixCols, dirNameCols, theme.Directory);
         AssertSpanAttribute(cells, y0, nameStartX + prefixCols + dirNameCols, tailCols, theme.Text);

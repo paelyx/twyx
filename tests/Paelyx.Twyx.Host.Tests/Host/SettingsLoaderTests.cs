@@ -117,6 +117,27 @@ public class SettingsLoaderTests : IDisposable
         overridden.Colors.Should().Be(ColorPalette.Default with { Directory = new(0x80, 0xC8, 0xFF) });
     }
 
+    [Fact]
+    public void Parse_AppliesEveryColorOverrideToItsOwnField()
+    {
+        var parsed = SettingsLoader.Parse("""
+            {
+              "schemaVersion": 1,
+              "colors": {
+                "directory": "#010203", "source": "#040506", "configuration": "#070809",
+                "executable": "#0A0B0C", "archive": "#0D0E0F", "media": "#101112",
+                "default": "#131415", "type": "#161718", "date": "#191A1B", "size": "#1C1D1E"
+              }
+            }
+            """, "settings.json");
+
+        parsed.Warning.Should().BeNull();
+        parsed.Colors.Should().Be(new ColorPalette(
+            Directory: new(1, 2, 3), Source: new(4, 5, 6), Configuration: new(7, 8, 9),
+            Executable: new(10, 11, 12), Archive: new(13, 14, 15), Media: new(16, 17, 18),
+            DefaultName: new(19, 20, 21), Type: new(22, 23, 24), Date: new(25, 26, 27), Size: new(28, 29, 30)));
+    }
+
     [Theory]
     [InlineData("directory")]
     [InlineData("source")]
@@ -180,6 +201,14 @@ public class SettingsLoaderTests : IDisposable
     [InlineData("""{ "schemaVersion": 1, "colors": { "folder": "#80C8FF" } }""")]
     [InlineData("""{ "schemaVersion": 1, "colors": { "Directory": "#80C8FF" } }""")]
     [InlineData("""{ "schemaVersion": 1, "colors": { "directory": "#80C8FF", "directory": "#112233" } }""")]
+    [InlineData("""
+        {
+          "schemaVersion": 1,
+          "keybindings": { "copy": "F9" },
+          "ui": { "showKeyHints": false },
+          "colors": { "directory": "#80C8FF", "source": "#XYZ" }
+        }
+        """)]
     public void Load_InvalidColorsFallsBackToAllDefaultsWithoutOverwritingFile(string invalidJson)
     {
         var settingsPath = Path.Combine(_tempDir.FullName, "settings.json");

@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
+using System.Text;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Host.Tests.Infrastructure;
 using Paelyx.Twyx.Terminal.Input;
+using Paelyx.Twyx.Terminal.Rendering;
 using Paelyx.Twyx.Terminal.Runtime;
 using Terminal.Gui.Drivers;
 using Xunit;
@@ -142,11 +144,55 @@ public class TerminalLoopTests
     }
 
     [Fact]
+    public void Write_ChangesOnlyTheRequiredColorsAndRestoresBothAfterTheCursor()
+    {
+        using var output = HeadlessTerminal.Create(() => new PaneOutput());
+        var buffer = new OutputBufferImpl();
+        buffer.SetSize(4, 1);
+        var theme = TerminalTheme.Default;
+        buffer.CurrentAttribute = theme.Source;
+        buffer.AddStr("a");
+        buffer.CurrentAttribute = theme.Type;
+        buffer.AddStr("b");
+        buffer.CurrentAttribute = theme.Cursor;
+        buffer.AddStr("c");
+        buffer.CurrentAttribute = theme.Source;
+        buffer.AddStr("d");
+
+        output.Write(buffer);
+
+        output.GetLastOutput().Should().Be(
+            "\e[38;2;166;191;161m\e[48;2;16;19;26ma\e[38;2;146;150;166mb" +
+            "\e[38;2;16;19;26m\e[48;2;244;227;161mc\e[38;2;166;191;161m\e[48;2;16;19;26md");
+    }
+
+    [Theory]
+    [InlineData("\e[0m")]
+    [InlineData("\e[m")]
+    [InlineData("\e[49m")]
+    [InlineData("\e[1;22m")]
+    public void CompactColors_RepeatsBothComponentsAfterStyleChanges(string reset)
+    {
+        const string foreground = "\e[38;2;1;2;3m";
+        const string background = "\e[48;2;4;5;6m";
+        const string other = "\e[48;2;7;8;9m";
+        const string prefix = foreground + background + "a\e[2;3H";
+        var suffix = other + "b" + reset + foreground + other + "c";
+        var input = Encoding.UTF8.GetBytes(prefix + foreground + suffix);
+        var destination = new byte[input.Length];
+
+        var length = PaneOutput.CompactColors(input, destination);
+
+        Encoding.UTF8.GetString(destination, 0, length).Should().Be(prefix + suffix);
+    }
+
+    [Fact]
     public void Write_RetriesTheWholeBufferAfterAnOutputFailure()
     {
         using var output = HeadlessTerminal.Create(() => new PaneOutput());
         var buffer = new FailingBuffer();
         buffer.SetSize(5, 1);
+        buffer.CurrentAttribute = TerminalTheme.Default.Source;
         buffer.AddStr("abcde");
         output.Write(buffer);
 
@@ -156,7 +202,7 @@ public class TerminalLoopTests
         FluentActions.Invoking(() => output.Write(buffer)).Should().Throw<IOException>();
 
         output.Write(buffer);
-        output.GetLastOutput().Should().Contain("abXde");
+        output.GetLastOutput().Should().Contain("\e[38;2;166;191;161m\e[48;2;16;19;26mabXde");
     }
 
     private sealed class FailingBuffer : OutputBufferImpl, IOutputBuffer

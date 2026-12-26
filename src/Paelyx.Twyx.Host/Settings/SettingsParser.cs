@@ -230,26 +230,9 @@ internal static class SettingsParser
         foreach (var colorProp in value.EnumerateObject())
         {
             var key = colorProp.Name;
-            if (!IsKnownColorKey(key))
-            {
-                error = $"Unknown property 'colors.{key}'.";
-                return false;
-            }
-
-            if (colorProp.Value.ValueKind != JsonValueKind.String)
-            {
-                error = $"Property 'colors.{key}' must be a hex RGB string in #RRGGBB format.";
-                return false;
-            }
-
-            if (!RgbColor.TryParse(colorProp.Value.GetString(), out var parsed))
-            {
-                error = $"Invalid color value for 'colors.{key}'. Expected #RRGGBB.";
-                return false;
-            }
-
-            seenKeys?.Add(key);
-            palette = key switch
+            var text = colorProp.Value.ValueKind == JsonValueKind.String ? colorProp.Value.GetString() : null;
+            var valid = RgbColor.TryParse(text, out var parsed);
+            var updated = key switch
             {
                 "directory" => palette with { Directory = parsed },
                 "source" => palette with { Source = parsed },
@@ -261,8 +244,24 @@ internal static class SettingsParser
                 "type" => palette with { Type = parsed },
                 "date" => palette with { Date = parsed },
                 "size" => palette with { Size = parsed },
-                _ => palette
+                _ => null
             };
+            if (updated is null)
+            {
+                error = $"Unknown property 'colors.{key}'.";
+                return false;
+            }
+
+            if (!valid)
+            {
+                error = text is null
+                    ? $"Property 'colors.{key}' must be a hex RGB string in #RRGGBB format."
+                    : $"Invalid color value for 'colors.{key}'. Expected #RRGGBB.";
+                return false;
+            }
+
+            palette = updated;
+            seenKeys?.Add(key);
         }
 
         if (seenKeys is not null)
@@ -280,18 +279,6 @@ internal static class SettingsParser
         error = null;
         return true;
     }
-
-    private static bool IsKnownColorKey(string key) => key is
-        "directory" or
-        "source" or
-        "configuration" or
-        "executable" or
-        "archive" or
-        "media" or
-        "default" or
-        "type" or
-        "date" or
-        "size";
 
     private static bool TryBuildKeyBindings(
         Dictionary<string, string?>? rawKeybindings,

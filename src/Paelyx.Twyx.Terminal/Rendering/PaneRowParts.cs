@@ -1,12 +1,14 @@
 namespace Paelyx.Twyx.Terminal.Rendering;
 
 internal readonly record struct PaneRowParts(
+    string Prefix,
     string Name,
+    string Label,
     string Type,
     string Date,
-    string Size,
-    int NameStart = 0,
-    int NameLength = -1)
+    string Size)
 {
-    public int EffectiveNameLength => NameLength < 0 ? Name.Length - NameStart : NameLength;
+    // Prefix contains only spaces and the single-column tree marker.
+    public int NameCellWidth => Prefix.Length + TerminalText.MeasureColumns(Name) +
+        (Label.Length == 0 ? 0 : TerminalText.MeasureColumns(Label));
 }
