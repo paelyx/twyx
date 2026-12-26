@@ -276,4 +276,24 @@ public class DirectoryPaneFormatterTests
         errorHeader.Title.Should().Be("Could not read directory");
         errorHeader.Columns.Should().BeEmpty();
     }
+
+    [Theory]
+    [InlineData(1_234_560_000_000L, "1234.6 GB")]
+    [InlineData(12_345_678_900_000L, " 12346 GB")]
+    public void Entry_PreservesSizeUnitForTerabyteFilesInWidePane(long sizeBytes, string expectedSizeCell)
+    {
+        var utc = TimeZoneInfo.Utc;
+        var created = new DateTimeOffset(2026, 12, 26, 10, 0, 0, TimeSpan.Zero);
+        var entry = new PaneEntry(@"D:\Images", new DirectoryEntry("disk.img", false, created, sizeBytes));
+        var layout = PaneColumnLayout.Create(90);
+
+        var selected = Entry(entry, 90, selected: true, timeZone: utc);
+        var unselected = Entry(entry, 90, selected: false, timeZone: utc);
+
+        TerminalText.MeasureColumns(selected).Should().Be(90);
+        TerminalText.MeasureColumns(unselected).Should().BeLessThanOrEqualTo(89);
+        selected.Substring(layout.SizeX, layout.SizeWidth).Should().Be(expectedSizeCell);
+        unselected.Should().EndWith(expectedSizeCell.TrimStart());
+        unselected.Should().NotContain("…");
+    }
 }

@@ -20,7 +20,7 @@ public sealed class DirectoryPane
     private DirectoryReadRequest? _pendingFallbackRead;
     private TreeSortRequest? _pendingSort;
     private DirectoryTree? _tree;
-    private PaneSort _appliedSort = PaneSort.Default;
+    private PaneSort? _appliedSort = PaneSort.Default;
 
     internal DirectoryPane(DirectoryReadRequest initialRead)
     {
@@ -482,7 +482,7 @@ public sealed class DirectoryPane
                 sortedWith,
                 (sorted, usedSort) => CompleteSilentRefresh(tree, node, request, sorted, usedSort, plan),
                 out listing,
-                out _))
+                out sortedWith))
         {
             return false;
         }
@@ -505,6 +505,9 @@ public sealed class DirectoryPane
 
         if (node == tree.Root)
             RefreshError = null;
+
+        if (listing.Error is null && sortedWith != _appliedSort)
+            _appliedSort = node == tree.Root && tree.Root.Children.Count == 0 ? sortedWith : null;
 
         ApplyResolvedSelection(tree, plan, currentEntry, oldCursor, oldTop, node.Path);
         ContentVersion++;
@@ -606,7 +609,9 @@ public sealed class DirectoryPane
         if (_tree is null)
             return false;
 
-        var selected = SelectedEntry;
+        (BranchNode Owner, string EntryName)? selected = Cursor is int cursor
+            ? _tree.LocateEntry(cursor)
+            : null;
         var changed = _tree.ApplySort(results);
         _appliedSort = appliedSort;
 
@@ -614,7 +619,7 @@ public sealed class DirectoryPane
             return false;
 
         if (selected is { } current &&
-            _tree.FindRow(current.ParentPath, current.Entry.Name) is int newRow)
+            _tree.FindRow(current.Owner, current.EntryName) is int newRow)
         {
             _viewport.MoveToAndEnsureVisible(newRow, _tree.Count, _viewport.Rows);
         }
@@ -745,21 +750,25 @@ public sealed class DirectoryPane
                 sortedWith,
                 (sorted, usedSort) => CompleteBranch(tree, node, request, sorted, usedSort),
                 out listing,
-                out _))
+                out sortedWith))
         {
             return false;
         }
 
-        return ApplyBranchCompletion(node, request, listing);
+        return ApplyBranchCompletion(node, request, listing, sortedWith);
     }
 
     private bool ApplyBranchCompletion(
         BranchNode node,
         DirectoryReadRequest request,
-        DirectoryListing listing)
+        DirectoryListing listing,
+        PaneSort sortedWith)
     {
         if (_tree is null || !_tree.TryCompleteBranch(node, request, listing, out var branchRow, out var insertedRows))
             return false;
+
+        if (listing.Error is null && sortedWith != _appliedSort)
+            _appliedSort = null;
 
         _viewport.AdjustForBranchInsertion(branchRow, insertedRows);
 

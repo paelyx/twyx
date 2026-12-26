@@ -44,8 +44,17 @@ internal sealed class DirectoryTree
             : new PaneEntry(owner.Path, entry, owner.ChildDepth, branch.State, branch.Error);
     }
 
+    public (BranchNode Owner, string EntryName) LocateEntry(int row)
+    {
+        var (owner, entryIndex) = _index.Locate(row, _root);
+        return (owner, owner.Listing!.Entries[entryIndex].Name);
+    }
+
     public int? FindRow(string parentPath, string entryName) =>
         _index.FindRow(_root, parentPath, entryName);
+
+    public int? FindRow(BranchNode owner, string entryName) =>
+        _index.FindRow(_root, owner, entryName);
 
     public IEnumerable<BranchNode> FindRefreshTargets(RefreshScope? scope = null) =>
         BranchReconciler.FindRefreshTargets(_root, scope);

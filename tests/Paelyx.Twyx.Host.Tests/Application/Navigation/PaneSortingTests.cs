@@ -460,31 +460,136 @@ public class PaneSortingTests
     [Fact]
     public async Task Sort_RecomputesOnFreshTreeWhenSilentRefreshCompletesDuringPendingSort()
     {
+        var docsPath = Path.Combine(Builder.RootPath, "Docs");
         var data = new Builder()
             .WithRootListing(
                 DirEntry("Docs", BaseTime),
                 FileEntry("a.bin", 10, BaseTime),
-                FileEntry("b.bin", 500, BaseTime));
+                FileEntry("b.bin", 500, BaseTime))
+            .WithListing(docsPath,
+                FileEntry("d1.txt", 5, BaseTime));
         using var harness = await PrepareAsync(data);
         var pane = harness.Session.Left;
 
-        // Start sort to Size ↓ (queued in posted, not applied yet)
+        // Expand Docs and select d1.txt
+        await harness.ExecuteAndDrainAsync(Expand);
+        await harness.Session.ExecuteAsync(Down);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(docsPath, "d1.txt"));
+
+        // Start sort to Size ↓ and hold its completion callback before applying it
         await harness.Session.ExecuteAsync(SortBySize);
+        var staleSortCallback = harness.DequeuePending();
 
-        // Meanwhile a silent refresh adds c.bin (900 B) and runs before the stale sort
-        data.Listings[Builder.RootPath] = new DirectoryListing([
-            DirEntry("Docs", BaseTime),
-            FileEntry("a.bin", 10, BaseTime),
-            FileEntry("b.bin", 500, BaseTime),
-            FileEntry("c.bin", 900, BaseTime)
+        // Refresh ONLY Docs (adds d2.txt = 50 B) and apply the refresh BEFORE the stale sort runs.
+        // At this point Docs has d2.txt, d1.txt, while root is still in Name ↑ (Docs, a.bin, b.bin).
+        data.Listings[docsPath] = new DirectoryListing([
+            FileEntry("d1.txt", 5, BaseTime),
+            FileEntry("d2.txt", 50, BaseTime)
         ]);
-        await harness.Session.RefreshAfterOperationAsync(new OperationRefreshPlan([Builder.RootPath]));
+        await harness.Session.RefreshAfterOperationAsync(new OperationRefreshPlan([docsPath]));
+        var refreshCallbacks = harness.DequeueAllPending();
+        foreach (var callback in refreshCallbacks)
+            callback();
 
+        // Root is still unsorted (Docs at row 0), Docs has fresh d2.txt & d1.txt
+        pane.EntryAt(0).Entry.Name.Should().Be("Docs");
+        pane.EntryAt(1).Entry.Name.Should().Be("d2.txt");
+
+        // Now deliver the stale sort callback: it must NOT apply its old snapshot
+        staleSortCallback();
+        pane.EntryAt(1).Entry.Name.Should().Be("d2.txt");
+
+        // Wait for the recomputed tree sort to finish and verify fresh order + preserved selection
         await harness.DrainUntilAsync(() =>
-            pane.EntryCount == 4 &&
-            pane.EntryAt(0).Entry.Name == "c.bin");
+            pane.EntryCount == 5 &&
+            pane.EntryAt(0).Entry.Name == "b.bin");
 
-        harness.EntryNames(pane).Should().Equal("c.bin", "b.bin", "a.bin", "Docs");
+        harness.EntryNames(pane).Should().Equal("b.bin", "a.bin", "Docs", "d2.txt", "d1.txt");
+        pane.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(docsPath, "d1.txt"));
+    }
+
+    [Fact]
+    public async Task Sort_ReturnToNameAscendingResortsBranchLoadedUnderPendingSizeSort()
+    {
+        var docsPath = Path.Combine(Builder.RootPath, "Docs");
+        var data = new Builder()
+            .WithRootListing(
+                DirEntry("Docs", BaseTime),
+                FileEntry("big.bin", 500, BaseTime),
+                FileEntry("small.bin", 10, BaseTime))
+            .WithListing(docsPath,
+                FileEntry("a.txt", 1, BaseTime),
+                FileEntry("b.txt", 2, BaseTime));
+        using var harness = await PrepareAsync(data);
+        var pane = harness.Session.Left;
+
+        // Start Alt+S (Size ↓) on root and hold its completion callback
+        await harness.Session.ExecuteAsync(SortBySize);
+        var staleRootSort = harness.DequeuePending();
+
+        // Expand Docs while root sort is still pending: branch loads and publishes in Size ↓ (b.txt, a.txt)
+        await harness.Session.ExecuteAsync(Expand);
+        var branchRead = harness.DequeuePending();
+        branchRead();
+
+        // Branch is now in Size ↓ while root is still in Name ↑
+        harness.EntryNames(pane).Should().Equal("Docs", "b.txt", "a.txt", "big.bin", "small.bin");
+
+        // Press Alt+N to return to Name ↑ while root sort is still pending
+        await harness.Session.ExecuteAsync(SortByName);
+        staleRootSort();
+        await harness.DrainUntilAsync(() =>
+            pane.EntryCount == 5 &&
+            pane.EntryAt(1).Entry.Name == "a.txt");
+
+        pane.Sort.Should().Be(new PaneSort(PaneSortColumn.Name, SortDirection.Ascending));
+        harness.EntryNames(pane).Should().Equal("Docs", "a.txt", "b.txt", "big.bin", "small.bin");
+    }
+
+    [Fact]
+    public async Task Sort_DuringExpandedFolderRenameKeepsSelectionOnChildFile()
+    {
+        var docsPath = Path.Combine(Builder.RootPath, "Docs");
+        var workPath = Path.Combine(Builder.RootPath, "Work");
+        var data = new Builder()
+            .WithRootListing(
+                DirEntry("Docs", BaseTime),
+                FileEntry("root.bin", 5_000, BaseTime))
+            .WithListing(docsPath,
+                FileEntry("a.txt", 10, BaseTime));
+        using var harness = await PrepareAsync(data);
+        var pane = harness.Session.Left;
+
+        // Expand Docs in Left pane and select Docs\a.txt
+        await harness.ExecuteAndDrainAsync(Expand);
+        await harness.Session.ExecuteAsync(Down);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(docsPath, "a.txt"));
+
+        // Another pane renames Docs -> Work: path rewrite runs immediately, parent refresh is still pending
+        data.Listings[Builder.RootPath] = new DirectoryListing([
+            DirEntry("Work", BaseTime),
+            FileEntry("root.bin", 5_000, BaseTime)
+        ]);
+        data.Listings[workPath] = data.Listings[docsPath];
+        var refreshTask = harness.Session.RefreshAfterOperationAsync(new OperationRefreshPlan(
+            [Builder.RootPath],
+            RenamedPath: new PathRename(docsPath, workPath)));
+        await refreshTask;
+        var pendingRefreshes = harness.DequeueAllPending();
+
+        // Apply Size ↓ sort in Left pane between path rewrite and parent listing refresh
+        await harness.ExecuteAndDrainAsync(SortBySize);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(workPath, "a.txt"));
+
+        // Complete the delayed parent refreshes and verify selection stayed on Work\a.txt
+        foreach (var action in pendingRefreshes)
+            action();
+        await harness.DrainUntilAsync(() =>
+            pane.EntryAt(0).Entry.Name == "root.bin" &&
+            pane.EntryAt(1).Entry.Name == "Work");
+
+        pane.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(workPath, "a.txt"));
+        harness.EntryNames(pane).Should().Equal("root.bin", "Work", "a.txt");
     }
 
     private static DirectoryEntry DirEntry(string name, DateTimeOffset createdUtc) =>
@@ -527,6 +632,22 @@ public class PaneSortingTests
         }
 
         public void OnChanged() => Redraws++;
+
+        public Action DequeuePending()
+        {
+            lock (_sync)
+                return _posted.Dequeue();
+        }
+
+        public Action[] DequeueAllPending()
+        {
+            lock (_sync)
+            {
+                var items = _posted.ToArray();
+                _posted.Clear();
+                return items;
+            }
+        }
 
         public void Drain()
         {

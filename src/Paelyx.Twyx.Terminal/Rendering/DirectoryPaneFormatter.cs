@@ -96,6 +96,21 @@ internal static class DirectoryPaneFormatter
         return string.Create(CultureInfo.InvariantCulture, $"{bytes / 1_000_000_000m:0.##} GB");
     }
 
+    public static string FormatSizeForWidth(long? sizeBytes, int maxColumns)
+    {
+        var formatted = FormatSize(sizeBytes);
+        if (formatted.Length <= maxColumns || sizeBytes is not long raw || raw <= 1_000_000_000)
+            return TerminalText.Clip(formatted, maxColumns);
+
+        var gb = raw / 1_000_000_000m;
+        var oneDecimal = string.Create(CultureInfo.InvariantCulture, $"{gb:0.#} GB");
+        if (oneDecimal.Length <= maxColumns)
+            return oneDecimal;
+
+        var whole = string.Create(CultureInfo.InvariantCulture, $"{gb:0} GB");
+        return whole.Length <= maxColumns ? whole : TerminalText.Clip(whole, maxColumns);
+    }
+
     public static string Entry(DirectoryEntry entry, int width, bool selected, TimeZoneInfo? timeZone = null) =>
         Entry(new PaneEntry("", entry), width, selected, timeZone);
 
@@ -148,7 +163,7 @@ internal static class DirectoryPaneFormatter
         }
 
         var sizeText = layout.ShowSize && !entry.Entry.IsDirectory
-            ? TerminalText.Clip(FormatSize(entry.Entry.SizeBytes), layout.SizeWidth)
+            ? FormatSizeForWidth(entry.Entry.SizeBytes, layout.SizeWidth)
             : "";
 
         var nameBudget = layout.NameWidth;
