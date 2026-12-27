@@ -1,4 +1,6 @@
 using Paelyx.Twyx.Application.Operations.Validation;
+using Paelyx.Twyx.Terminal.Input;
+using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.App;
 using Terminal.Gui.Drawing;
 using Terminal.Gui.Views;
@@ -15,9 +17,11 @@ internal sealed class RenameDialog : NamePromptDialog
         string parentPath,
         string originalName,
         bool isDirectory,
+        TerminalSettings settings,
         string? initialText = null,
         string? initialError = null,
-        int width = 66)
+        int width = 66,
+        IReadOnlySet<FileCommand>? availableCommands = null)
         : base(
             "Rename",
             "Rename",
@@ -26,8 +30,10 @@ internal sealed class RenameDialog : NamePromptDialog
             {
                 Text = initialText ?? originalName
             },
+            settings,
             initialError,
-            width)
+            width,
+            availableCommands)
     {
         _originalName = originalName;
         _isDirectory = isDirectory;
@@ -69,11 +75,21 @@ internal sealed class RenameDialog : NamePromptDialog
         string parentPath,
         string originalName,
         bool isDirectory,
+        TerminalSettings settings,
         string? initialText = null,
-        string? initialError = null)
+        string? initialError = null,
+        IReadOnlySet<FileCommand>? availableCommands = null)
     {
         var width = ComputeWidth(app, preferredMax: 70, minWidth: 28);
-        using var dialog = new RenameDialog(parentPath, originalName, isDirectory, initialText, initialError, width);
+        using var dialog = new RenameDialog(
+            parentPath,
+            originalName,
+            isDirectory,
+            settings,
+            initialText,
+            initialError,
+            width,
+            availableCommands);
         app.Run(dialog);
         return dialog.SubmittedName;
     }

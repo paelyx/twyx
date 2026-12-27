@@ -39,8 +39,8 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
             @"C:\Work",
             (path, _) => _fs.TryGetValue(path, out var listing) ? listing : DirectoryListing.Failure(DirectoryReadError.ReadFailed),
             _ => _drives);
-        _window = new MainWindow(_session, TerminalTheme.Default) { App = _app };
-        _reference = new MainWindow(_session, TerminalTheme.Default) { App = _app };
+        _window = new MainWindow(_session, TerminalTheme.Default, TestSettings.Default) { App = _app };
+        _reference = new MainWindow(_session, TerminalTheme.Default, TestSettings.Default) { App = _app };
     }
 
     [Fact]
@@ -59,12 +59,13 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         AssertTextAndAttr(cells, 0, layout.Left.X + 5, "  D:   E: ", theme.Text);
         AssertTextAndAttr(cells, 0, layout.Right.X + 1, "[C:]", theme.Cursor);
 
-        // Enter drive selection on Right pane -> [C:] becomes highlighted ‹C:›; Left keeps [C:] and active file cursor disappears
+        // Enter drive selection on Right pane -> [C:] becomes highlighted ‹C:›; Left keeps [C:] and active file cursor disappears; hints switch to drive selector
         await _session.BeginDriveSelectionAsync(PaneSide.Right);
         Drain();
         DrawAndCompare(
             Framed(layout.RightDriveBounds),
-            new Rectangle(layout.Left.X, 3, layout.Left.Width, 1));
+            new Rectangle(layout.Left.X, 3, layout.Left.Width, 1),
+            new Rectangle(0, layout.HintsRowY, layout.ViewportWidth, 1));
         AssertTextAndAttr(cells, 0, layout.Right.X + 1, "‹C:›", theme.Cursor);
         AssertTextAndAttr(cells, 0, layout.Left.X + 1, "[C:]", theme.Cursor);
         cells[3, layout.Left.X].Attribute.Should().Be(theme.Text);
@@ -82,11 +83,12 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         DrawAndCompare(Framed(layout.RightDriveBounds));
         AssertTextAndAttr(cells, 0, layout.Right.X + 1, "‹C:›", theme.Cursor);
 
-        // Esc restores [C:] highlight and Left file cursor
+        // Esc restores [C:] highlight, Left file cursor, and pane hints
         _session.CancelDriveSelection();
         DrawAndCompare(
             Framed(layout.RightDriveBounds),
-            new Rectangle(layout.Left.X, 3, layout.Left.Width, 1));
+            new Rectangle(layout.Left.X, 3, layout.Left.Width, 1),
+            new Rectangle(0, layout.HintsRowY, layout.ViewportWidth, 1));
         AssertTextAndAttr(cells, 0, layout.Right.X + 1, "[C:]", theme.Cursor);
         cells[3, layout.Left.X].Attribute.Should().Be(theme.Cursor);
 
@@ -233,7 +235,8 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         Drain();
         DrawAndCompare(
             Framed(layout.LeftDriveBounds),
-            new Rectangle(layout.Left.X, 3, layout.Left.Width, 1));
+            new Rectangle(layout.Left.X, 3, layout.Left.Width, 1),
+            new Rectangle(0, layout.HintsRowY, layout.ViewportWidth, 1));
         AssertTextAndAttr(cells, 0, layout.Left.X + 1, "‹C:›", theme.Cursor);
 
         // Switch directly from Left drive bar to Right drive bar: only both drive bars become dirty
@@ -323,13 +326,15 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         Drain();
         DrawAndCompare(
             Framed(layout.LeftDriveBounds),
-            new Rectangle(layout.Left.X, 2, layout.Left.Width, 1));
+            new Rectangle(layout.Left.X, 2, layout.Left.Width, 1),
+            new Rectangle(0, layout.HintsRowY, layout.ViewportWidth, 1));
         AssertTextAndAttr(cells, 2, layout.Left.X + 1, "[..]", theme.Directory);
 
         _session.CancelDriveSelection();
         DrawAndCompare(
             Framed(layout.LeftDriveBounds),
-            new Rectangle(layout.Left.X, 2, layout.Left.Width, 1));
+            new Rectangle(layout.Left.X, 2, layout.Left.Width, 1),
+            new Rectangle(0, layout.HintsRowY, layout.ViewportWidth, 1));
         AssertTextAndAttr(cells, 2, layout.Left.X + 1, "[..]", theme.Cursor);
     }
 
@@ -337,8 +342,8 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
     public async Task ResizeAcrossVisibilityThresholds_TogglesHintsAndDriveBarAndMatchesFullRedraw()
     {
         var commands = Enum.GetValues<FileCommand>().ToHashSet();
-        using var window = new MainWindow(_session, TerminalTheme.Default, TerminalSettings.Default, commands) { App = _app };
-        using var reference = new MainWindow(_session, TerminalTheme.Default, TerminalSettings.Default, commands) { App = _app };
+        using var window = new MainWindow(_session, TerminalTheme.Default, TestSettings.Default, commands) { App = _app };
+        using var reference = new MainWindow(_session, TerminalTheme.Default, TestSettings.Default, commands) { App = _app };
 
         void ResizePair(int width, int height)
         {
@@ -402,7 +407,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
     [Fact]
     public async Task ShowKeyHintsFalse_RendersDriveBarAndParentRowWithoutHintsRow()
     {
-        var noHints = TerminalSettings.Default with { ShowKeyHints = false };
+        var noHints = TestSettings.Default with { ShowKeyHints = false };
         var available = new HashSet<FileCommand> { FileCommand.GoToPath };
         using var window = new MainWindow(_session, TerminalTheme.Default, noHints, available) { App = _app };
         using var reference = new MainWindow(_session, TerminalTheme.Default, noHints) { App = _app };

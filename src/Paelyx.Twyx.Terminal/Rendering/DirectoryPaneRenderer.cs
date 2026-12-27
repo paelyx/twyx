@@ -4,7 +4,7 @@ using Terminal.Gui.ViewBase;
 
 namespace Paelyx.Twyx.Terminal.Rendering;
 
-internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, TerminalTheme theme)
+internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, TerminalTheme theme, string? retryKeyText = null)
 {
     private const int MinPaneWidth = 2;
     private const int MinTitleWidth = 5;
@@ -54,7 +54,7 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
 
         if (bounds.Width >= MinTitleWidth && (full || current.TitleChanged(_previous)))
         {
-            var header = DirectoryPaneFormatter.Header(pane, bounds.Width);
+            var header = DirectoryPaneFormatter.Header(pane, bounds.Width, retryKeyText);
             _canvas.DrawHeader(bounds, header, redrawBorder: !full);
         }
 

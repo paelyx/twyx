@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Paelyx.Twyx.Application/Paelyx.Twyx.Application.csproj" />
     <ProjectReference Include="../../src/Paelyx.Twyx.FileSystem/Paelyx.Twyx.FileSystem.csproj" />
+    <ProjectReference Include="../../src/Paelyx.Twyx.Host/Paelyx.Twyx.Host.csproj" />
   </ItemGroup>
 
 </Project>

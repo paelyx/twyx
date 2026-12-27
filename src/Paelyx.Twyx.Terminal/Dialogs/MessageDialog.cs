@@ -1,4 +1,6 @@
+using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Rendering;
+using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.App;
 using Terminal.Gui.Views;
 
@@ -8,8 +10,14 @@ internal sealed class MessageDialog : TwyxDialog
 {
     private const int PathsPerPage = 64;
 
-    private MessageDialog(string title, IReadOnlyList<string> wrappedLines, int width, int height)
-        : base(title, width, height)
+    private MessageDialog(
+        string title,
+        IReadOnlyList<string> wrappedLines,
+        int width,
+        int height,
+        TerminalSettings settings,
+        IReadOnlySet<FileCommand>? availableCommands)
+        : base(title, width, height, settings, availableCommands)
     {
         var okButton = new Button { Text = "OK" };
         okButton.Accepting += (_, args) =>
@@ -28,7 +36,13 @@ internal sealed class MessageDialog : TwyxDialog
         };
     }
 
-    public static void Show(IApplication app, string title, string message, IReadOnlyList<string>? paths = null)
+    public static void Show(
+        IApplication app,
+        string title,
+        string message,
+        TerminalSettings settings,
+        IReadOnlySet<FileCommand>? availableCommands = null,
+        IReadOnlyList<string>? paths = null)
     {
         var width = ComputeWidth(app, preferredMax: 78, minWidth: 24);
         var innerWidth = Math.Max(10, width - 6);
@@ -46,7 +60,13 @@ internal sealed class MessageDialog : TwyxDialog
             }
 
             var caption = lastPage == 0 ? title : $"{title} ({page + 1}/{lastPage + 1})";
-            using var dialog = new MessageDialog(caption, lines, width, ComputeHeight(app, lines.Count));
+            using var dialog = new MessageDialog(
+                caption,
+                lines,
+                width,
+                ComputeHeight(app, lines.Count),
+                settings,
+                availableCommands);
             var nextPage = page;
             if (page > 0)
                 AddPageButton("Prev", page - 1);

@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Host.Tests.Infrastructure;
 using Paelyx.Twyx.Terminal.Input;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
@@ -22,12 +23,14 @@ public class KeyboardInputTests
     [InlineData(KeyCode.Q | KeyCode.CtrlMask | KeyCode.ShiftMask, KeyCode.Q, false)]
     [InlineData(KeyCode.Q | KeyCode.CtrlMask | KeyCode.AltMask, KeyCode.Q, false)]
     [InlineData(KeyCode.Q | KeyCode.CtrlMask | KeyCode.AltMask | KeyCode.ShiftMask, KeyCode.Q, false)]
-    public void IsQuit_RequiresCtrlPhysicalQ(KeyCode code, KeyCode baseLayoutCode, bool expected)
+    public void QuitDefault_RequiresCtrlPhysicalQAcrossLayouts(KeyCode code, KeyCode baseLayoutCode, bool expected)
     {
         var key = new Key(code) { BaseLayoutKeyCode = baseLayoutCode };
+        var bindings = TestSettings.DefaultBindings;
 
-        KeyboardInput.IsQuit(key).Should().Be(expected);
-        KeyboardInput.GetNavigationCommand(key).Should().BeNull();
+        var matched = bindings.TryGetAction(InputContext.Pane, key, out var action) && action == KeyAction.Quit;
+        matched.Should().Be(expected);
+        bindings.TryGetNavigationCommand(key, out _).Should().BeFalse();
     }
 
     [Theory]
@@ -42,15 +45,18 @@ public class KeyboardInputTests
     [InlineData(KeyCode.CursorRight, NavigationCommand.Expand)]
     [InlineData(KeyCode.CursorLeft, NavigationCommand.Collapse)]
     [InlineData(KeyCode.Backspace, NavigationCommand.Parent)]
-    public void GetNavigationCommand_MapsUnmodifiedNavigationKeysAndRejectsShiftAndAlt(KeyCode code, NavigationCommand expected)
+    public void DefaultBindings_MapUnmodifiedNavigationKeysAndRejectExtraModifiers(KeyCode code, NavigationCommand expected)
     {
-        KeyboardInput.GetNavigationCommand(new Key(code)).Should().Be(expected);
-        KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.ShiftMask)).Should().BeNull();
-        KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.AltMask)).Should().BeNull();
-        KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask | KeyCode.ShiftMask)).Should().BeNull();
-        KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask | KeyCode.AltMask)).Should().BeNull();
-        KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.ShiftMask | KeyCode.AltMask)).Should().BeNull();
-        KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask | KeyCode.ShiftMask | KeyCode.AltMask)).Should().BeNull();
+        var bindings = TestSettings.DefaultBindings;
+
+        bindings.TryGetNavigationCommand(new Key(code), out var nav).Should().BeTrue();
+        nav.Should().Be(expected);
+        bindings.TryGetNavigationCommand(new Key(code | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetNavigationCommand(new Key(code | KeyCode.AltMask), out _).Should().BeFalse();
+        bindings.TryGetNavigationCommand(new Key(code | KeyCode.CtrlMask | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetNavigationCommand(new Key(code | KeyCode.CtrlMask | KeyCode.AltMask), out _).Should().BeFalse();
+        bindings.TryGetNavigationCommand(new Key(code | KeyCode.ShiftMask | KeyCode.AltMask), out _).Should().BeFalse();
+        bindings.TryGetNavigationCommand(new Key(code | KeyCode.CtrlMask | KeyCode.ShiftMask | KeyCode.AltMask), out _).Should().BeFalse();
     }
 
     [Theory]
@@ -66,11 +72,18 @@ public class KeyboardInputTests
     [InlineData(KeyCode.PageDown, null)]
     [InlineData(KeyCode.Tab, null)]
     [InlineData(KeyCode.Backspace, null)]
-    public void GetNavigationCommand_MapsCtrlNavigationAndRefreshAcrossLayouts(KeyCode code, NavigationCommand? expected)
+    public void DefaultBindings_MapCtrlNavigationAndRefreshAcrossLayouts(KeyCode code, NavigationCommand? expected)
     {
-        KeyboardInput.GetNavigationCommand(new Key(code | KeyCode.CtrlMask)).Should().Be(expected);
+        var bindings = TestSettings.DefaultBindings;
+
+        var matched = bindings.TryGetNavigationCommand(new Key(code | KeyCode.CtrlMask), out var nav);
+        matched.Should().Be(expected.HasValue);
+        if (expected.HasValue)
+            nav.Should().Be(expected.Value);
+
         var ruCtrlR = new Key((KeyCode)'к' | KeyCode.CtrlMask) { BaseLayoutKeyCode = (KeyCode)'r' };
-        KeyboardInput.GetNavigationCommand(ruCtrlR).Should().Be(NavigationCommand.Refresh);
+        bindings.TryGetNavigationCommand(ruCtrlR, out var refresh).Should().BeTrue();
+        refresh.Should().Be(NavigationCommand.Refresh);
     }
 
     [Theory]
@@ -78,22 +91,26 @@ public class KeyboardInputTests
     [InlineData(KeyCode.T, (KeyCode)'е', (KeyCode)'t', NavigationCommand.SortByType)]
     [InlineData(KeyCode.D, (KeyCode)'в', (KeyCode)'d', NavigationCommand.SortByDate)]
     [InlineData(KeyCode.S, (KeyCode)'ы', (KeyCode)'s', NavigationCommand.SortBySize)]
-    public void GetNavigationCommand_MapsCtrlSortKeysAcrossLayoutsAndRejectsOtherModifiers(
+    public void DefaultBindings_MapAltSortKeysAcrossLayoutsAndRejectOtherModifiers(
         KeyCode enKey, KeyCode ruChar, KeyCode ruBase, NavigationCommand expected)
     {
-        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.CtrlMask)).Should().Be(expected);
+        var bindings = TestSettings.DefaultBindings;
 
-        var ruCtrl = new Key(ruChar | KeyCode.CtrlMask) { BaseLayoutKeyCode = ruBase };
-        KeyboardInput.GetNavigationCommand(ruCtrl).Should().Be(expected);
+        bindings.TryGetNavigationCommand(new Key(enKey | KeyCode.AltMask), out var nav).Should().BeTrue();
+        nav.Should().Be(expected);
 
-        // Unmodified, Alt, Shift, Ctrl+Alt, Ctrl+Shift, Alt+Shift, Ctrl+Alt+Shift must NOT map to sort
-        KeyboardInput.GetNavigationCommand(new Key(enKey)).Should().BeNull();
-        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.AltMask)).Should().BeNull();
-        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.ShiftMask)).Should().BeNull();
-        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.CtrlMask | KeyCode.AltMask)).Should().BeNull();
-        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.CtrlMask | KeyCode.ShiftMask)).Should().BeNull();
-        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.AltMask | KeyCode.ShiftMask)).Should().BeNull();
-        KeyboardInput.GetNavigationCommand(new Key(enKey | KeyCode.CtrlMask | KeyCode.AltMask | KeyCode.ShiftMask)).Should().BeNull();
+        var ruAlt = new Key(ruChar | KeyCode.AltMask) { BaseLayoutKeyCode = ruBase };
+        bindings.TryGetNavigationCommand(ruAlt, out var ruNav).Should().BeTrue();
+        ruNav.Should().Be(expected);
+
+        // Unmodified, Ctrl, Shift, Ctrl+Alt, Ctrl+Shift, Alt+Shift, Ctrl+Alt+Shift must NOT map to sort
+        bindings.TryGetNavigationCommand(new Key(enKey), out _).Should().BeFalse();
+        bindings.TryGetNavigationCommand(new Key(enKey | KeyCode.CtrlMask), out _).Should().BeFalse();
+        bindings.TryGetNavigationCommand(new Key(enKey | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetNavigationCommand(new Key(enKey | KeyCode.CtrlMask | KeyCode.AltMask), out _).Should().BeFalse();
+        bindings.TryGetNavigationCommand(new Key(enKey | KeyCode.CtrlMask | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetNavigationCommand(new Key(enKey | KeyCode.AltMask | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetNavigationCommand(new Key(enKey | KeyCode.CtrlMask | KeyCode.AltMask | KeyCode.ShiftMask), out _).Should().BeFalse();
     }
 
     [Theory]
@@ -108,13 +125,17 @@ public class KeyboardInputTests
     [InlineData(KeyCode.D1 | KeyCode.AltMask | KeyCode.ShiftMask, KeyCode.Null, null)]
     [InlineData(KeyCode.D2 | KeyCode.AltMask | KeyCode.CtrlMask, KeyCode.Null, null)]
     [InlineData(KeyCode.D2 | KeyCode.AltMask | KeyCode.ShiftMask, KeyCode.Null, null)]
-    public void GetDriveSelectorSide_MapsAlt1AndAlt2AcrossLayoutsAndRejectsOtherModifiers(
+    public void DefaultBindings_MapAlt1AndAlt2ToDriveSelectorAcrossLayouts(
         KeyCode code, KeyCode baseLayout, PaneSide? expected)
     {
         var key = new Key(code) { BaseLayoutKeyCode = baseLayout };
+        var bindings = TestSettings.DefaultBindings;
 
-        KeyboardInput.GetDriveSelectorSide(key).Should().Be(expected);
-        KeyboardInput.GetNavigationCommand(key).Should().BeNull();
+        PaneSide? resolvedSide = bindings.TryGetAction(InputContext.Pane, key, out var action)
+            ? KeyActionCatalog.GetDescriptor(action).DriveSide
+            : null;
+        resolvedSide.Should().Be(expected);
+        bindings.TryGetNavigationCommand(key, out _).Should().BeFalse();
     }
 
     [Theory]
@@ -124,20 +145,15 @@ public class KeyboardInputTests
     [InlineData(KeyCode.E | KeyCode.CtrlMask, KeyCode.Null, null)]
     [InlineData(KeyCode.E | KeyCode.AltMask, KeyCode.Null, null)]
     [InlineData(KeyCode.D1, KeyCode.Null, null)]
-    public void GetDriveLetter_MapsUnmodifiedPhysicalLettersAcrossLayouts(
+    public void DefaultBindings_MapUnmodifiedPhysicalDriveLettersInDriveSelectorContext(
         KeyCode code, KeyCode baseLayout, char? expected)
     {
         var key = new Key(code) { BaseLayoutKeyCode = baseLayout };
-        KeyboardInput.GetDriveLetter(key).Should().Be(expected);
-    }
+        var bindings = TestSettings.DefaultBindings;
 
-    [Fact]
-    public void IsReserved_ReservesAlt1AndAlt2WithoutReservingPlainLetters()
-    {
-        KeyboardInput.IsReserved(new KeyGesture(KeyCode.D1, Alt: true)).Should().BeTrue();
-        KeyboardInput.IsReserved(new KeyGesture(KeyCode.D2, Alt: true)).Should().BeTrue();
-        KeyboardInput.IsReserved(new KeyGesture(KeyCode.D1, Ctrl: true)).Should().BeFalse();
-        KeyboardInput.IsReserved(new KeyGesture(KeyCode.N, Alt: true)).Should().BeFalse();
-        KeyboardInput.IsReserved(new KeyGesture(KeyCode.E)).Should().BeFalse();
+        char? resolved = bindings.TryGetAction(InputContext.DriveSelector, key, out var action)
+            ? KeyActionCatalog.GetDescriptor(action).DriveLetter
+            : null;
+        resolved.Should().Be(expected);
     }
 }

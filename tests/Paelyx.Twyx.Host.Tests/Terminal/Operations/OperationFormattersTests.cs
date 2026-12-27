@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Paelyx.Twyx.Application.Operations;
+using Paelyx.Twyx.Host.Tests.Infrastructure;
 using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Operations;
 using Paelyx.Twyx.Terminal.Rendering;
@@ -84,10 +85,8 @@ public class OperationFormattersTests
     [Fact]
     public void FormatProgress_UsesCustomCancelKeyAndDegradesOnNarrowBorder()
     {
-        CommandKeyBindings.TryBuild(
-            new Dictionary<string, string?> { ["cancelOperation"] = "F10" },
-            out var customBindings,
-            out _).Should().BeTrue();
+        var customBindings = TestSettings.WithKeybindings("""{ "cancelOperation": "F10" }""", out var warning);
+        warning.Should().BeNull();
 
         var progress = new FileOperationProgress(
             FileOperationKind.Copy,
@@ -101,14 +100,21 @@ public class OperationFormattersTests
             CanCancel: true,
             BytesPerSecond: 84 * 1024 * 1024);
 
-        var wide = OperationProgressFormatter.FormatProgress(progress, customBindings!, maxColumns: 100, spinnerTick: 0);
+        var wide = OperationProgressFormatter.FormatProgress(progress, customBindings, maxColumns: 100, spinnerTick: 0);
         wide.Should().Contain("Copy");
         wide.Should().Contain("archive.zip");
         wide.Should().Contain("60%");
         wide.Should().Contain("84 MB/s");
         wide.Should().Contain("F10 Cancel");
 
-        var narrow = OperationProgressFormatter.FormatProgress(progress, customBindings!, maxColumns: 35, spinnerTick: 0);
+        var hiddenHints = OperationProgressFormatter.FormatProgress(progress, customBindings, maxColumns: 100, spinnerTick: 0, showKeyHints: false);
+        hiddenHints.Should().Contain("archive.zip").And.Contain("60%").And.NotContain("F10 Cancel");
+
+        var disabledCancel = TestSettings.WithKeybindings("""{ "cancelOperation": null }""", out _);
+        OperationProgressFormatter.FormatProgress(progress, disabledCancel, maxColumns: 100, spinnerTick: 0)
+            .Should().Contain("60%").And.NotContain("Cancel");
+
+        var narrow = OperationProgressFormatter.FormatProgress(progress, customBindings, maxColumns: 35, spinnerTick: 0);
         TerminalText.MeasureColumns(narrow).Should().BeLessThanOrEqualTo(35);
         narrow.Should().NotContain("84 MB/s");
         narrow.Should().NotContain("archive.zip");

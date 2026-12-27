@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Paelyx.Twyx.Host.Settings;
+using Paelyx.Twyx.Host.Tests.Infrastructure;
 using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Settings;
 using Xunit;
@@ -9,6 +10,20 @@ namespace Paelyx.Twyx.Host.Tests.Host;
 public class SettingsLoaderTests : IDisposable
 {
     private readonly DirectoryInfo _tempDir = Directory.CreateTempSubdirectory("twyx-settings-");
+    private readonly string _baseDir;
+    private readonly string _overrideDir;
+    private readonly string _appDataDir;
+
+    public SettingsLoaderTests()
+    {
+        _baseDir = Path.Combine(_tempDir.FullName, "app");
+        _overrideDir = Path.Combine(_tempDir.FullName, "override");
+        _appDataDir = Path.Combine(_tempDir.FullName, "appdata");
+        Directory.CreateDirectory(_baseDir);
+    }
+
+    private SettingsPathEnvironment Env(string? overrideDir = null) =>
+        SettingsPathEnvironment.ForTest(_baseDir, overrideDir ?? _overrideDir, _appDataDir);
 
     [Theory]
     [InlineData("/* comment */")]
@@ -17,7 +32,7 @@ public class SettingsLoaderTests : IDisposable
     {
         var json = SettingsLoader.ReadEmbeddedDefaults().TrimEnd()[..^1] + extra + "}";
 
-        SettingsParser.Parse(json, "settings.json", TerminalSettings.Default, strictEmbedded: true)
+        SettingsParser.ParseEmbedded(json, "settings.json")
             .Warning.Should().NotBeNull();
         SettingsLoader.Parse(json, "settings.json").Warning.Should().BeNull();
     }
@@ -25,12 +40,15 @@ public class SettingsLoaderTests : IDisposable
     [Fact]
     public void Load_CreatesDefaultSettingsOnFirstRunWithoutOverwritingExisting()
     {
-        var first = SettingsLoader.Load(_tempDir.FullName);
+        var first = SettingsLoader.Load(Env());
         first.Warning.Should().BeNull();
         first.ShowKeyHints.Should().BeTrue();
         first.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F5");
+        first.KeyBindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Ctrl+N");
+        first.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByName)!.Value.Format().Should().Be("Alt+N");
+        first.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ShowKeybindings)!.Value.Format().Should().Be("F1");
 
-        var settingsPath = Path.Combine(_tempDir.FullName, "settings.json");
+        var settingsPath = Path.Combine(_overrideDir, "settings.json");
         File.Exists(settingsPath).Should().BeTrue();
 
         File.WriteAllText(settingsPath, """
@@ -47,7 +65,7 @@ public class SettingsLoaderTests : IDisposable
             }
             """);
 
-        var second = SettingsLoader.Load(_tempDir.FullName);
+        var second = SettingsLoader.Load(Env());
         second.Warning.Should().BeNull();
         second.ShowKeyHints.Should().BeFalse();
         second.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F9");
@@ -56,31 +74,91 @@ public class SettingsLoaderTests : IDisposable
     }
 
     [Fact]
-    public void Parse_MinimalConfigMatchesEmbeddedDefaultsForEveryCommandAndUiOption()
+    public void Parse_MinimalConfigMatchesEmbeddedDefaultsForEveryActionAndUiOption()
     {
         var minimal = SettingsLoader.Parse("""{ "schemaVersion": 1 }""", @"C:\cfg\settings.json");
         var embedded = SettingsLoader.DefaultSettings;
 
         minimal.Warning.Should().BeNull();
-        minimal.KeyBindings.GetGesture(FileCommand.GoToPath)!.Value.Format().Should().Be("Ctrl+L");
         minimal.ShowKeyHints.Should().Be(embedded.ShowKeyHints);
         minimal.Colors.Should().Be(embedded.Colors);
-        foreach (var command in Enum.GetValues<FileCommand>())
-            minimal.KeyBindings.GetGesture(command).Should().Be(embedded.KeyBindings.GetGesture(command));
+        foreach (var descriptor in KeyActionCatalog.All)
+        {
+            foreach (var leaf in KeyActionCatalog.LeafContexts)
+            {
+                if (!descriptor.Contexts.HasFlag(leaf))
+                    continue;
+                minimal.KeyBindings.GetGestures(leaf, descriptor.Action)
+                    .Should().Equal(embedded.KeyBindings.GetGestures(leaf, descriptor.Action));
+            }
+        }
     }
 
     [Fact]
-    public void LegacyBindingOnCtrlL_KeepsOriginalActionAndWarnsWithoutResettingSettings()
+    public void Parse_PlanPartialConfigAppliesOverridesArraysNullsAndInheritedDefaults()
     {
-        var settings = SettingsLoader.Parse("""
+        var parsed = SettingsLoader.Parse("""
+            {
+              "schemaVersion": 1,
+              "keybindings": {
+                "showKeybindings": ["F4", "Ctrl+H"],
+                "newFile": "Ctrl+N",
+                "copy": null,
+                "quit": "F10"
+              },
+              "ui": { "showKeyHints": false }
+            }
+            """, @"C:\cfg\settings.json");
+
+        parsed.Warning.Should().BeNull();
+        parsed.ShowKeyHints.Should().BeFalse();
+        parsed.KeyBindings.GetGestures(InputContext.Pane, KeyAction.ShowKeybindings)
+            .Select(g => g.Format()).Should().Equal("F4", "Ctrl+H");
+        parsed.KeyBindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Ctrl+N");
+        parsed.KeyBindings.GetGesture(FileCommand.Copy).Should().BeNull();
+        parsed.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Quit)!.Value.Format().Should().Be("F10");
+        parsed.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByName)!.Value.Format().Should().Be("Alt+N");
+    }
+
+    [Fact]
+    public void Parse_LegacyBindingOnCtrlLAndF7KeepsUserBindingAndWarnsWithoutResettingSettings()
+    {
+        var ctrlL = SettingsLoader.Parse("""
             { "schemaVersion": 1, "keybindings": { "copy": "Ctrl+L" }, "ui": { "showKeyHints": false } }
             """, "settings.json");
 
-        settings.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("Ctrl+L");
-        settings.KeyBindings.GetGesture(FileCommand.GoToPath).Should().BeNull();
-        settings.Warning!.Reason.Should().ContainAll("Ctrl+L", "goToPath", "copy");
-        settings.Warning.UsedDefaults.Should().BeFalse();
-        settings.ShowKeyHints.Should().BeFalse();
+        ctrlL.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("Ctrl+L");
+        ctrlL.KeyBindings.GetGesture(FileCommand.GoToPath).Should().BeNull();
+        ctrlL.Warning!.Reason.Should().ContainAll("Ctrl+L", "goToPath", "copy", "--reset-keybindings");
+        ctrlL.Warning.UsedDefaults.Should().BeFalse();
+        ctrlL.ShowKeyHints.Should().BeFalse();
+
+        var f7 = SettingsLoader.Parse("""
+            { "schemaVersion": 1, "keybindings": { "copy": "F7" } }
+            """, "settings.json");
+        f7.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F7");
+        f7.KeyBindings.GetGesture(FileCommand.NewFolder).Should().BeNull();
+        f7.Warning!.UsedDefaults.Should().BeFalse();
+        f7.Warning.Reason.Should().ContainAll("F7", "copy", "newFolder");
+    }
+
+    [Fact]
+    public void Parse_LegacyNewFileAltNPreservesNewFileAndWarnsAboutUnboundSortByName()
+    {
+        var parsed = SettingsLoader.Parse("""
+            {
+              "schemaVersion": 1,
+              "keybindings": { "newFile": "Alt+N" },
+              "ui": { "showKeyHints": false }
+            }
+            """, "settings.json");
+
+        parsed.Warning.Should().NotBeNull();
+        parsed.Warning!.UsedDefaults.Should().BeFalse();
+        parsed.Warning.Reason.Should().ContainAll("Pane", "Alt+N", "newFile", "sortByName", "--reset-keybindings");
+        parsed.KeyBindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Alt+N");
+        parsed.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByName).Should().BeNull();
+        parsed.ShowKeyHints.Should().BeFalse();
     }
 
     [Fact]
@@ -105,11 +183,11 @@ public class SettingsLoaderTests : IDisposable
     [Fact]
     public void Load_FirstRunWritesColorsAndPartialUserOverridePreservesOtherSettings()
     {
-        var first = SettingsLoader.Load(_tempDir.FullName);
+        var first = SettingsLoader.Load(Env());
         first.Warning.Should().BeNull();
         first.Colors.Should().Be(ColorPalette.Default);
 
-        var settingsPath = Path.Combine(_tempDir.FullName, "settings.json");
+        var settingsPath = Path.Combine(_overrideDir, "settings.json");
         File.ReadAllText(settingsPath).Should().Contain("\"colors\"");
 
         var emptyColors = SettingsLoader.Parse("""{ "schemaVersion": 1, "colors": {} }""", settingsPath);
@@ -125,7 +203,7 @@ public class SettingsLoaderTests : IDisposable
             }
             """);
 
-        var overridden = SettingsLoader.Load(_tempDir.FullName);
+        var overridden = SettingsLoader.Load(Env());
         overridden.Warning.Should().BeNull();
         overridden.ShowKeyHints.Should().BeFalse();
         overridden.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F9");
@@ -164,266 +242,116 @@ public class SettingsLoaderTests : IDisposable
     [InlineData("type")]
     [InlineData("date")]
     [InlineData("size")]
-    public void Parse_StrictEmbeddedRejectsMissingColorKeyOrColorsSection(string omittedKey)
+    public void Parse_StrictEmbeddedRejectsMissingColorKeyOrMissingAction(string omittedColorKey)
     {
         var embeddedJson = SettingsLoader.ReadEmbeddedDefaults();
         var missingKeyLine = embeddedJson
             .Split('\n')
-            .Where(line => !line.Contains($"\"{omittedKey}\":", StringComparison.Ordinal))
+            .Where(line => !line.Contains($"\"{omittedColorKey}\":", StringComparison.Ordinal))
             .ToArray();
         var withoutOneKey = string.Join('\n', missingKeyLine)
             .Replace(",\r\n    }\r\n}", "\r\n    }\r\n}")
             .Replace(",\n    }\n}", "\n    }\n}");
 
-        var missingKeyResult = SettingsParser.Parse(withoutOneKey, "settings.json", TerminalSettings.Default, strictEmbedded: true);
+        var missingKeyResult = SettingsParser.ParseEmbedded(withoutOneKey, "settings.json");
         missingKeyResult.Warning.Should().NotBeNull();
         missingKeyResult.Warning!.UsedDefaults.Should().BeTrue();
-        missingKeyResult.Warning.Reason.Should().Contain(omittedKey);
+        missingKeyResult.Warning.Reason.Should().Contain(omittedColorKey);
+    }
 
-        var withoutSection = """
-            {
-              "schemaVersion": 1,
-              "keybindings": {
-                "rename": "F2",
-                "copy": "F5",
-                "move": "F6",
-                "newFolder": "F7",
-                "recycle": "Del",
-                "deletePermanently": "Shift+Del",
-                "newFile": "Alt+N",
-                "cancelOperation": "Esc"
-              },
-              "ui": { "showKeyHints": true }
-            }
-            """;
-        var missingSectionResult = SettingsParser.Parse(withoutSection, "settings.json", TerminalSettings.Default, strictEmbedded: true);
-        missingSectionResult.Warning.Should().NotBeNull();
-        missingSectionResult.Warning!.UsedDefaults.Should().BeTrue();
-        missingSectionResult.Warning.Reason.Should().Contain("colors");
+    [Fact]
+    public void Parse_StrictEmbeddedRejectsMissingKeybindingActionOrNullValue()
+    {
+        var embeddedJson = SettingsLoader.ReadEmbeddedDefaults();
+        var missingAction = string.Join('\n', embeddedJson.Split('\n').Where(l => !l.Contains("\"showKeybindings\":", StringComparison.Ordinal)));
+        var missingResult = SettingsParser.ParseEmbedded(missingAction, "settings.json");
+        missingResult.Warning.Should().NotBeNull();
+        missingResult.Warning!.Reason.Should().Contain("showKeybindings");
+
+        var nullAction = embeddedJson.Replace("\"showKeybindings\": \"F1\"", "\"showKeybindings\": null");
+        var nullResult = SettingsParser.ParseEmbedded(nullAction, "settings.json");
+        nullResult.Warning.Should().NotBeNull();
+        nullResult.Warning!.Reason.Should().Contain("showKeybindings");
     }
 
     [Theory]
-    [InlineData("""{ "schemaVersion": 1, "colors": null }""")]
-    [InlineData("""{ "schemaVersion": 1, "colors": [] }""")]
-    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": null } }""")]
-    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": 123 } }""")]
-    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": "" } }""")]
-    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": "80C8FF" } }""")]
-    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": "#FFF" } }""")]
-    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": "#80C8FF00" } }""")]
-    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": "#80C8FG" } }""")]
-    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": "# 0C8FF" } }""")]
-    [InlineData("""{ "schemaVersion": 1, "colors": { "folder": "#80C8FF" } }""")]
-    [InlineData("""{ "schemaVersion": 1, "colors": { "Directory": "#80C8FF" } }""")]
-    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": "#80C8FF", "directory": "#112233" } }""")]
-    [InlineData("""
-        {
-          "schemaVersion": 1,
-          "keybindings": { "copy": "F9" },
-          "ui": { "showKeyHints": false },
-          "colors": { "directory": "#80C8FF", "source": "#XYZ" }
-        }
-        """)]
-    public void Load_InvalidColorsFallsBackToAllDefaultsWithoutOverwritingFile(string invalidJson)
+    [InlineData("""{ "schemaVersion": 1, "keybindings": { "copy": "F9" }, "ui": { "showKeyHints": false }, "colors": null }""")]
+    [InlineData("""{ "schemaVersion": 1, "keybindings": { "copy": "F9" }, "ui": { "showKeyHints": false }, "colors": [] }""")]
+    [InlineData("""{ "schemaVersion": 1, "keybindings": { "copy": "F9" }, "ui": { "showKeyHints": false }, "colors": { "directory": null } }""")]
+    [InlineData("""{ "schemaVersion": 1, "keybindings": { "copy": "F9" }, "ui": { "showKeyHints": false }, "colors": { "directory": "#XYZ" } }""")]
+    [InlineData("""{ "schemaVersion": 1, "keybindings": { "copy": "F9" }, "ui": { "showKeyHints": false }, "colors": { "folder": "#80C8FF" } }""")]
+    public void Load_InvalidColorsFallsBackOnlyColorsAndPreservesValidKeybindingsAndUi(string json)
     {
-        var settingsPath = Path.Combine(_tempDir.FullName, "settings.json");
-        File.WriteAllText(settingsPath, invalidJson);
+        Directory.CreateDirectory(_overrideDir);
+        var settingsPath = Path.Combine(_overrideDir, "settings.json");
+        File.WriteAllText(settingsPath, json);
 
-        var loaded = SettingsLoader.Load(_tempDir.FullName);
+        var loaded = SettingsLoader.Load(Env());
 
         loaded.Warning.Should().NotBeNull();
         loaded.Warning!.Path.Should().Be(settingsPath);
-        loaded.Warning.UsedDefaults.Should().BeTrue();
+        loaded.Warning.UsedDefaults.Should().BeFalse();
         loaded.Colors.Should().Be(ColorPalette.Default);
-        loaded.ShowKeyHints.Should().BeTrue();
-        loaded.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F5");
-        File.ReadAllText(settingsPath).Should().Be(invalidJson);
+        loaded.ShowKeyHints.Should().BeFalse();
+        loaded.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F9");
+        File.ReadAllText(settingsPath).Should().Be(json);
     }
 
     [Fact]
-    public void Parse_LegacyConfigWithF7BoundToAnotherCommandPreservesUserBindingAndWarns()
+    public void Parse_PreservesUnknownTopLevelPropertiesAndIndependentValidSectionsWithWarning()
     {
-        const string legacyJson = """
+        var parsed = SettingsLoader.Parse("""
             {
               "schemaVersion": 1,
-              "keybindings": {
-                "copy": "F7"
-              }
+              "futureFeature": { "enabled": true },
+              "keybindings": { "copy": "F9" },
+              "ui": { "showKeyHints": "invalid" },
+              "colors": { "directory": "#80C8FF" }
             }
-            """;
-
-        var parsed = SettingsLoader.Parse(legacyJson, @"C:\cfg\settings.json");
+            """, @"C:\cfg\settings.json");
 
         parsed.Warning.Should().NotBeNull();
         parsed.Warning!.UsedDefaults.Should().BeFalse();
-        parsed.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F7");
-        parsed.KeyBindings.GetGesture(FileCommand.NewFolder).Should().BeNull();
-
-        // Explicit newFolder: null disables without warning
-        var disabled = SettingsLoader.Parse("""{ "schemaVersion": 1, "keybindings": { "newFolder": null } }""", @"C:\cfg\settings.json");
-        disabled.Warning.Should().BeNull();
-        disabled.KeyBindings.GetGesture(FileCommand.NewFolder).Should().BeNull();
-
-        // Explicit newFolder: F8 rebinds cleanly
-        var rebound = SettingsLoader.Parse("""{ "schemaVersion": 1, "keybindings": { "newFolder": "F8" } }""", @"C:\cfg\settings.json");
-        rebound.Warning.Should().BeNull();
-        rebound.KeyBindings.GetGesture(FileCommand.NewFolder)!.Value.Format().Should().Be("F8");
-    }
-
-    [Fact]
-    public void Load_LegacyRefreshConflictLeavesOnlyConflictingCommandUnbound()
-    {
-        var path = Path.Combine(_tempDir.FullName, "settings.json");
-        const string json = """
-            {
-              "schemaVersion": 1,
-              "keybindings": { "copy": "ctrl+r", "deletePermanently": null, "move": "F9" },
-              "ui": { "showKeyHints": false }
-            }
-            """;
-        File.WriteAllText(path, json);
-
-        var loaded = SettingsLoader.Load(_tempDir.FullName);
-
-        loaded.Warning!.UsedDefaults.Should().BeFalse();
-        loaded.Warning.Reason.Should().Contain("Ctrl+R").And.Contain("Refresh").And.Contain("copy");
-        loaded.KeyBindings.GetGesture(FileCommand.Copy).Should().BeNull();
-        loaded.KeyBindings.GetGesture(FileCommand.DeletePermanently).Should().BeNull();
-        loaded.KeyBindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F9");
-        loaded.ShowKeyHints.Should().BeFalse();
-        File.ReadAllText(path).Should().Be(json);
-    }
-
-    [Fact]
-    public void Load_LegacyNewFileCtrlNMigratesToAltNInMemoryWithoutModifyingFile()
-    {
-        var path = Path.Combine(_tempDir.FullName, "settings.json");
-        const string json = """
-            {
-              "schemaVersion": 1,
-              "keybindings": { "newFile": "Ctrl+N", "deletePermanently": null, "move": "F9" },
-              "ui": { "showKeyHints": false }
-            }
-            """;
-        File.WriteAllText(path, json);
-
-        var loaded = SettingsLoader.Load(_tempDir.FullName);
-
-        loaded.Warning.Should().NotBeNull();
-        loaded.Warning!.UsedDefaults.Should().BeFalse();
-        loaded.Warning.Reason.Should().Contain("Ctrl+N").And.Contain("Alt+N").And.Contain("newFile");
-        loaded.KeyBindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Alt+N");
-        loaded.KeyBindings.GetGesture(FileCommand.DeletePermanently).Should().BeNull();
-        loaded.KeyBindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F9");
-        loaded.ShowKeyHints.Should().BeFalse();
-        File.ReadAllText(path).Should().Be(json);
-    }
-
-    [Fact]
-    public void Load_LegacyReservedCtrlShortcutConflictLeavesOnlyConflictingCommandUnbound()
-    {
-        var path = Path.Combine(_tempDir.FullName, "settings.json");
-        const string json = """
-            {
-              "schemaVersion": 1,
-              "keybindings": { "copy": "ctrl+s", "rename": "ctrl+q", "move": "F9" },
-              "ui": { "showKeyHints": false }
-            }
-            """;
-        File.WriteAllText(path, json);
-
-        var loaded = SettingsLoader.Load(_tempDir.FullName);
-
-        loaded.Warning.Should().NotBeNull();
-        loaded.Warning!.UsedDefaults.Should().BeFalse();
-        loaded.Warning.Reason.Should().Contain("Ctrl+S").And.Contain("copy").And.Contain("Ctrl+Q").And.Contain("rename");
-        loaded.KeyBindings.GetGesture(FileCommand.Copy).Should().BeNull();
-        loaded.KeyBindings.GetGesture(FileCommand.Rename).Should().BeNull();
-        loaded.KeyBindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F9");
-        loaded.ShowKeyHints.Should().BeFalse();
-        File.ReadAllText(path).Should().Be(json);
-    }
-
-    [Fact]
-    public void Parse_GeneratedSettingsWithCopyBoundToAltNPreservesOtherSettingsAndUnbindsNewFile()
-    {
-        var json = SettingsLoader.ReadEmbeddedDefaults()
-            .Replace("\"copy\": \"F5\"", "\"copy\": \"Alt+N\"")
-            .Replace("\"move\": \"F6\"", "\"move\": \"F9\"")
-            .Replace("\"deletePermanently\": \"Shift+Del\"", "\"deletePermanently\": null")
-            .Replace("\"showKeyHints\": true", "\"showKeyHints\": false");
-
-        var parsed = SettingsLoader.Parse(json, @"C:\cfg\settings.json");
-
-        parsed.Warning.Should().NotBeNull();
-        parsed.Warning!.UsedDefaults.Should().BeFalse();
-        parsed.Warning.Reason.Should().Contain("Alt+N").And.Contain("copy").And.Contain("newFile");
-        parsed.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("Alt+N");
-        parsed.KeyBindings.GetGesture(FileCommand.NewFile).Should().BeNull();
-        parsed.KeyBindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F9");
-        parsed.KeyBindings.GetGesture(FileCommand.DeletePermanently).Should().BeNull();
-        parsed.ShowKeyHints.Should().BeFalse();
-
-        // Embedded defaults validation must still reject duplicate Alt+N
-        var strict = SettingsParser.Parse(json, "settings.json", TerminalSettings.Default, strictEmbedded: true);
-        strict.Warning.Should().NotBeNull();
-        strict.Warning!.UsedDefaults.Should().BeTrue();
-    }
-
-    [Fact]
-    public void Parse_RejectsUnknownPropertiesDuplicatePropertiesWrongSchemaAndInvalidShortcuts()
-    {
-        var invalidCases = new[]
-        {
-            """{ "schemaVersion": 2 }""",
-            """{ "schemaVersion": 1, "extra": true }""",
-            """{ "schemaVersion": 1, "ui": { "showKeyHint": false } }""",
-            """{ "schemaVersion": 1, "ui": { "showKeyHints": "yes" } }""",
-            """{ "schemaVersion": 1, "keybindings": { "copy": "F9", "copy": "F10" } }""",
-            """{ "schemaVersion": 1, "keybindings": { "copy": "" } }""",
-            """{ "schemaVersion": 1, "keybindings": { "copy": "F6" } }""",
-            """{ "schemaVersion": 1, "keybindings": { "copy": "Tab" } }""",
-            """{ "schemaVersion": 1, "keybindings": { "unknown": "F9" } }""",
-            """{ not valid json"""
-        };
-
-        foreach (var json in invalidCases)
-        {
-            var settings = SettingsLoader.Parse(json, @"C:\cfg\settings.json");
-            settings.Warning.Should().NotBeNull($"Expected error for: {json}");
-            settings.Warning!.Path.Should().Be(@"C:\cfg\settings.json");
-            settings.ShowKeyHints.Should().BeTrue();
-            settings.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F5");
-        }
+        parsed.Warning.Reason.Should().Contain("futureFeature").And.Contain("ui.showKeyHints");
+        parsed.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F9");
+        parsed.Colors.Directory.Should().Be(new RgbColor(0x80, 0xC8, 0xFF));
+        parsed.ShowKeyHints.Should().BeTrue(); // ui section fell back independently
     }
 
     [Theory]
-    [InlineData("{ invalid")]
+    [InlineData("""{ "schemaVersion": 2 }""")]
+    [InlineData("""{ "keybindings": { "copy": "F9" } }""")]
+    [InlineData("""{ "schemaVersion": 1, "keybindings": { "copy": "F9", "copy": "F10" } }""")]
+    [InlineData("""{ "schemaVersion": 1, "colors": { "directory": "#80C8FF", "directory": "#112233" } }""")]
+    [InlineData("""{ not valid json""")]
     [InlineData("""{"schemaVersion":1,"keybindings":{"copy":"\uD800"}}""")]
     [InlineData("""{"schemaVersion":1,"keybindings":{"\uD800":"F9"}}""")]
-    public void Load_LeavesCorruptFileUntouchedAndReturnsDefaultWithWarning(string corrupt)
+    [InlineData("""[]""")]
+    public void Load_FatalDocumentErrorFallsBackToAllDefaultsAndLeavesFileUntouched(string corrupt)
     {
-        var settingsPath = Path.Combine(_tempDir.FullName, "settings.json");
+        Directory.CreateDirectory(_overrideDir);
+        var settingsPath = Path.Combine(_overrideDir, "settings.json");
         File.WriteAllText(settingsPath, corrupt);
 
-        var loaded = SettingsLoader.Load(_tempDir.FullName);
+        var loaded = SettingsLoader.Load(Env());
 
         loaded.Warning.Should().NotBeNull();
         loaded.Warning!.Path.Should().Be(settingsPath);
         loaded.Warning.UsedDefaults.Should().BeTrue();
-        loaded.Warning.Reason.Should().StartWith("Invalid");
         loaded.KeyBindings.Should().BeSameAs(SettingsLoader.DefaultSettings.KeyBindings);
         loaded.ShowKeyHints.Should().BeTrue();
+        loaded.Colors.Should().Be(ColorPalette.Default);
         File.ReadAllText(settingsPath).Should().Be(corrupt);
     }
 
     [Fact]
     public void Load_RejectsRelativeConfigDirOverride()
     {
-        var loaded = SettingsLoader.Load("relative\\dir");
+        var loaded = SettingsLoader.Load(Env("relative\\dir"));
 
         loaded.Warning.Should().NotBeNull();
-        loaded.Warning!.Reason.Should().Contain(SettingsLoader.ConfigDirEnvironmentVariable);
+        loaded.Warning!.UsedDefaults.Should().BeTrue();
+        loaded.Warning.Reason.Should().Contain(SettingsLoader.ConfigDirEnvironmentVariable);
     }
 
     public void Dispose()

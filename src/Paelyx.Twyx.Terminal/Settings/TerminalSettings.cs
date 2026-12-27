@@ -9,10 +9,4 @@ public sealed record TerminalSettings(
     ColorPalette? Colors = null)
 {
     public ColorPalette Colors { get; init; } = Colors ?? ColorPalette.Default;
-
-    public static TerminalSettings Default { get; } = new(
-        CommandKeyBindings.Default,
-        ShowKeyHints: true,
-        Warning: null,
-        Colors: ColorPalette.Default);
 }

@@ -30,6 +30,7 @@ Use English throughout all tests. Use another language only when needed to verif
 - Use English only for all Twyx UI text, including menus, dialogs, prompts, status messages, and errors, regardless of system language. Preserve file names, paths, and user input in their original language.
 - Keep both panes responsive during directory reads and file operations.
 - Bind shortcuts to physical keys and modifiers across layouts. Preserve typed characters in text fields.
+- Every new feature triggered by a keyboard shortcut must declare its default binding under `keybindings` in `src/Paelyx.Twyx.Host/settings.json`, register its action descriptor in `KeyActionCatalog`, and use the configured `CommandKeyBindings` for dispatch, hints, and `F1` help. Hardcoded shortcuts and fallback key combinations in code are prohibited.
 - Test UI changes in WezTerm. Check shortcuts across EN/RU layout switches and verify that PowerShell regains its cursor and keyboard input on exit.
 - For any change affecting navigation or the UI, follow the [responsiveness regression check](benchmarks/latency/README.md#checking-for-regressions). Save a Release baseline before editing, compare both builds in the same WezTerm series, and report the results. Fix reproducible slowdowns or lost steps before marking the change complete.
 

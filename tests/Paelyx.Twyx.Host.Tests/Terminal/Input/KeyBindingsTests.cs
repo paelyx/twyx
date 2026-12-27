@@ -1,4 +1,6 @@
 using FluentAssertions;
+using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Host.Tests.Infrastructure;
 using Paelyx.Twyx.Terminal;
 using Paelyx.Twyx.Terminal.Input;
 using Terminal.Gui.Drivers;
@@ -10,10 +12,34 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Input;
 public class KeyBindingsTests
 {
     [Fact]
-    public void Default_BindsAllCommands()
+    public void EmbeddedDefaults_BindsEveryActionInCatalogWithExpectedRevisedDefaults()
     {
-        var bindings = CommandKeyBindings.Default;
+        var bindings = TestSettings.DefaultBindings;
 
+        foreach (var descriptor in KeyActionCatalog.All)
+        {
+            foreach (var leaf in KeyActionCatalog.LeafContexts)
+            {
+                if (!descriptor.Contexts.HasFlag(leaf))
+                    continue;
+
+                bindings.GetGestures(leaf, descriptor.Action)
+                    .Should().NotBeEmpty($"action '{descriptor.Id}' should have a default binding in {leaf}");
+            }
+        }
+
+        // Five revised defaults + F1 help + Ctrl+D / Ctrl+Shift+D free in Pane
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByName)!.Value.Format().Should().Be("Alt+N");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByType)!.Value.Format().Should().Be("Alt+T");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByDate)!.Value.Format().Should().Be("Alt+D");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortBySize)!.Value.Format().Should().Be("Alt+S");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.NewFile)!.Value.Format().Should().Be("Ctrl+N");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ShowKeybindings)!.Value.Format().Should().Be("F1");
+
+        bindings.TryGetAction(InputContext.Pane, new KeyGesture(KeyCode.D, Ctrl: true), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.Pane, new KeyGesture(KeyCode.D, Ctrl: true, Shift: true), out _).Should().BeFalse();
+
+        // Preserved file operation defaults
         bindings.GetGesture(FileCommand.Rename)!.Value.Format().Should().Be("F2");
         bindings.GetGesture(FileCommand.GoToPath)!.Value.Format().Should().Be("Ctrl+L");
         bindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F5");
@@ -21,7 +47,6 @@ public class KeyBindingsTests
         bindings.GetGesture(FileCommand.NewFolder)!.Value.Format().Should().Be("F7");
         bindings.GetGesture(FileCommand.Recycle)!.Value.Format().Should().Be("Del");
         bindings.GetGesture(FileCommand.DeletePermanently)!.Value.Format().Should().Be("Shift+Del");
-        bindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Alt+N");
         bindings.GetGesture(FileCommand.CancelOperation)!.Value.Format().Should().Be("Esc");
     }
 
@@ -35,7 +60,7 @@ public class KeyBindingsTests
         var key = new Key(code | KeyCode.CtrlMask) { BaseLayoutKeyCode = physical };
         var calls = new List<FileCommand>();
 
-        TerminalApp.HandleMainWindowKeyDown(key, CommandKeyBindings.Default, new HashSet<FileCommand> { FileCommand.GoToPath },
+        TerminalApp.HandleMainWindowKeyDown(key, TestSettings.DefaultBindings, new HashSet<FileCommand> { FileCommand.GoToPath },
             hasCoordinator, () => throw new InvalidOperationException(), _ => throw new InvalidOperationException(),
             calls.Add, isSelectingDrive: selectingDrive);
 
@@ -53,6 +78,9 @@ public class KeyBindingsTests
     [InlineData("Shift+Ctrl+n", "Ctrl+Shift+N")]
     [InlineData("alt+ctrl+shift+f9", "Ctrl+Alt+Shift+F9")]
     [InlineData("escape", "Esc")]
+    [InlineData("return", "Enter")]
+    [InlineData("pgup", "PageUp")]
+    [InlineData("pgdn", "PageDown")]
     public void TryParse_NormalizesCaseModifierOrderAndSynonyms(string input, string expectedFormatted)
     {
         KeyGesture.TryParse(input, out var gesture, out var error).Should().BeTrue(error);
@@ -60,169 +88,214 @@ public class KeyBindingsTests
     }
 
     [Fact]
-    public void TryBuild_SupportsOverrideFromF5ToF9AndNullDisable()
+    public void Build_SupportsOverrideArrayAndNullDisableAndRemovesOldTriggers()
     {
-        var overrides = new Dictionary<string, string?>
-        {
-            ["copy"] = "F9",
-            ["deletePermanently"] = null
-        };
+        var bindings = TestSettings.WithKeybindings("""
+            {
+              "showKeybindings": ["F4", "Ctrl+H"],
+              "copy": "F9",
+              "deletePermanently": null,
+              "quit": "F10"
+            }
+            """, out var warning);
 
-        CommandKeyBindings.TryBuild(overrides, out var bindings, out var error).Should().BeTrue(error);
-
-        bindings!.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F9");
+        warning.Should().BeNull();
+        bindings.GetGestures(InputContext.Pane, KeyAction.ShowKeybindings)
+            .Select(g => g.Format()).Should().Equal("F4", "Ctrl+H");
+        bindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F9");
         bindings.GetGesture(FileCommand.DeletePermanently).Should().BeNull();
-        bindings.GetGesture(FileCommand.Rename)!.Value.Format().Should().Be("F2");
-        bindings.GetGesture(FileCommand.GoToPath)!.Value.Format().Should().Be("Ctrl+L");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Quit)!.Value.Format().Should().Be("F10");
 
-        bindings.TryGetCommand(new Key(KeyCode.F9), out var cmd).Should().BeTrue();
-        cmd.Should().Be(FileCommand.Copy);
-        bindings.TryGetCommand(new Key(KeyCode.F5), out _).Should().BeFalse();
-        bindings.TryGetCommand(new Key(KeyCode.Delete | KeyCode.ShiftMask), out _).Should().BeFalse();
+        // Old triggers removed
+        bindings.TryGetAction(InputContext.Pane, new Key(KeyCode.F1), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.Pane, new Key(KeyCode.F5), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.Pane, new Key(KeyCode.Q | KeyCode.CtrlMask), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.Pane, new Key(KeyCode.Delete | KeyCode.ShiftMask), out _).Should().BeFalse();
+
+        // New triggers active
+        bindings.TryGetAction(InputContext.Pane, new Key(KeyCode.F4), out var help1).Should().BeTrue();
+        help1.Should().Be(KeyAction.ShowKeybindings);
+        bindings.TryGetAction(InputContext.Pane, new Key(KeyCode.H | KeyCode.CtrlMask), out var help2).Should().BeTrue();
+        help2.Should().Be(KeyAction.ShowKeybindings);
+        bindings.TryGetCommand(new Key(KeyCode.F9), out var copyCmd).Should().BeTrue();
+        copyCmd.Should().Be(FileCommand.Copy);
     }
 
     [Fact]
-    public void TryGetCommand_MatchesPhysicalLetterAcrossLayoutsAndRequiresExactModifiers()
+    public void TryGetAction_MatchesPhysicalLetterAcrossLayoutsAndRequiresExactModifiers()
     {
-        var bindings = CommandKeyBindings.Default;
+        var bindings = TestSettings.DefaultBindings;
 
-        // Russian layout Alt+Т (physical Alt+N) with lowercase BaseLayoutKeyCode 'n'
+        // Russian layout Ctrl+Т (physical Ctrl+N) -> NewFile
+        var ruCtrlN = new Key((KeyCode)'т' | KeyCode.CtrlMask) { BaseLayoutKeyCode = (KeyCode)'n' };
+        bindings.TryGetCommand(ruCtrlN, out var newFileCmd).Should().BeTrue();
+        newFileCmd.Should().Be(FileCommand.NewFile);
+
+        // Russian layout Alt+Т (physical Alt+N) -> SortByName
         var ruAltN = new Key((KeyCode)'т' | KeyCode.AltMask) { BaseLayoutKeyCode = (KeyCode)'n' };
-        bindings.TryGetCommand(ruAltN, out var cmd).Should().BeTrue();
-        cmd.Should().Be(FileCommand.NewFile);
+        bindings.TryGetNavigationCommand(ruAltN, out var sortCmd).Should().BeTrue();
+        sortCmd.Should().Be(NavigationCommand.SortByName);
 
-        // Ctrl+N and extra modifiers must not trigger NewFile
-        bindings.TryGetCommand(new Key(KeyCode.N | KeyCode.CtrlMask), out _).Should().BeFalse();
-        bindings.TryGetCommand(new Key(KeyCode.N | KeyCode.AltMask | KeyCode.ShiftMask), out _).Should().BeFalse();
-        bindings.TryGetCommand(new Key(KeyCode.N | KeyCode.AltMask | KeyCode.CtrlMask), out _).Should().BeFalse();
-
-        // Wrong modifiers must never match irreversible command
+        // Extra modifiers must not match
+        bindings.TryGetCommand(new Key(KeyCode.N | KeyCode.CtrlMask | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetCommand(new Key(KeyCode.N | KeyCode.CtrlMask | KeyCode.AltMask), out _).Should().BeFalse();
         bindings.TryGetCommand(new Key(KeyCode.Delete | KeyCode.CtrlMask), out _).Should().BeFalse();
         bindings.TryGetCommand(new Key(KeyCode.Delete | KeyCode.ShiftMask | KeyCode.CtrlMask), out _).Should().BeFalse();
         bindings.TryGetCommand(new Key(KeyCode.Delete | KeyCode.ShiftMask), out var perm).Should().BeTrue();
         perm.Should().Be(FileCommand.DeletePermanently);
     }
 
-    [Theory]
-    [InlineData("unknownCommand", "F9")]
-    [InlineData("copy", "")]
-    [InlineData("copy", "   ")]
-    [InlineData("copy", "Ctrl+")]
-    [InlineData("copy", "Ctrl+Ctrl+N")]
-    [InlineData("copy", "NotAKey")]
-    [InlineData("copy", "Tab")]
-    [InlineData("copy", "Enter")]
-    [InlineData("copy", "Up")]
-    [InlineData("copy", "Ctrl+Up")]
-    [InlineData("copy", "Backspace")]
-    public void TryBuild_RejectsInvalidOrReservedKeybindings(string command, string value)
-    {
-        var overrides = new Dictionary<string, string?> { [command] = value };
-
-        CommandKeyBindings.TryBuild(overrides, out var bindings, out var error).Should().BeFalse();
-        bindings.Should().BeNull();
-        error.Should().NotBeNullOrWhiteSpace();
-    }
-
     [Fact]
-    public void TryBuild_RejectsNormalizedConflicts()
+    public void Build_AllowsCleanSwapOfTwoDefaultShortcutsWithoutWarning()
     {
-        var overrides = new Dictionary<string, string?>
-        {
-            ["copy"] = "shift+delete" // conflicts with default deletePermanently = Shift+Del
-        };
+        var bindings = TestSettings.WithKeybindings("""
+            {
+              "copy": "F6",
+              "move": "F5"
+            }
+            """, out var warning);
 
-        CommandKeyBindings.TryBuild(overrides, out _, out var error).Should().BeFalse();
-        error.Should().Contain("Shift+Del");
-    }
-
-    [Fact]
-    public void TryBuild_SupportsRebindingNewFolderToF8AndPreservesLegacyUserBindingOnF7()
-    {
-        var rebind = new Dictionary<string, string?> { ["newFolder"] = "F8" };
-        CommandKeyBindings.TryBuild(rebind, out var rebound, out var err, out var warn).Should().BeTrue(err);
-        warn.Should().BeNull();
-        rebound!.GetGesture(FileCommand.NewFolder)!.Value.Format().Should().Be("F8");
-        rebound.TryGetCommand(new Key(KeyCode.F8), out var cmd).Should().BeTrue();
-        cmd.Should().Be(FileCommand.NewFolder);
-        rebound.TryGetCommand(new Key(KeyCode.F7), out _).Should().BeFalse();
-
-        // Older config omits newFolder and already assigned F7 to copy -> keep copy=F7, leave NewFolder unbound, emit warning!
-        var legacy = new Dictionary<string, string?> { ["copy"] = "F7" };
-        CommandKeyBindings.TryBuild(legacy, out var migrated, out var migErr, out var migWarn).Should().BeTrue(migErr);
-        migWarn.Should().NotBeNullOrWhiteSpace();
-        migrated!.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F7");
-        migrated.GetGesture(FileCommand.NewFolder).Should().BeNull();
-    }
-
-    [Theory]
-    [InlineData("Ctrl+N")]
-    [InlineData("Ctrl+T")]
-    [InlineData("Ctrl+D")]
-    [InlineData("Ctrl+S")]
-    [InlineData("Ctrl+Q")]
-    [InlineData("Ctrl+R")]
-    [InlineData("Alt+1")]
-    [InlineData("Alt+2")]
-    public void TryBuild_LeavesCommandUnboundOnReservedShortcutsWithWarningAndRejectsInStrict(string shortcut)
-    {
-        var overrides = new Dictionary<string, string?> { ["copy"] = shortcut };
-
-        CommandKeyBindings.TryBuild(overrides, out var bindings, out var error, out var warning).Should().BeTrue(error);
-        warning.Should().NotBeNullOrWhiteSpace().And.Contain(shortcut).And.Contain("copy");
-        bindings!.GetGesture(FileCommand.Copy).Should().BeNull();
-        bindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Alt+N");
-
-        CommandKeyBindings.TryBuildStrict(overrides, out var strictBindings, out var strictError).Should().BeFalse();
-        strictBindings.Should().BeNull();
-        strictError.Should().Contain(shortcut);
-    }
-
-    [Theory]
-    [InlineData("Alt+T")]
-    [InlineData("Alt+D")]
-    [InlineData("Alt+S")]
-    [InlineData("Q")]
-    public void TryBuild_AllowsFormerSortAndQuitShortcutsWithoutWarning(string shortcut)
-    {
-        var overrides = new Dictionary<string, string?> { ["copy"] = shortcut };
-
-        CommandKeyBindings.TryBuild(overrides, out var bindings, out var error, out var warning).Should().BeTrue(error);
         warning.Should().BeNull();
-        bindings!.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be(shortcut);
+        bindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F6");
+        bindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F5");
     }
 
     [Fact]
-    public void TryBuild_MigratesLegacyNewFileCtrlNToAltNAndHandlesConflicts()
+    public void Build_ExplicitConflictDisablesOnlyDisputedGestureOrderIndependentlyAndKeepsSecondary()
     {
-        var legacy = new Dictionary<string, string?> { ["newFile"] = "ctrl+n" };
-        CommandKeyBindings.TryBuild(legacy, out var migrated, out var err, out var warn).Should().BeTrue(err);
-        warn.Should().NotBeNullOrWhiteSpace().And.Contain("Ctrl+N").And.Contain("Alt+N").And.Contain("newFile");
-        migrated!.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Alt+N");
+        var first = TestSettings.WithKeybindings("""{ "copy": ["F9", "F8"], "move": "F9" }""", out var warn1);
+        var second = TestSettings.WithKeybindings("""{ "move": "F9", "copy": ["F9", "F8"] }""", out var warn2);
 
-        // Conflict when another command explicitly occupies Alt+N (both dict orderings)
-        foreach (var conflict in new[]
+        foreach (var (bindings, warning) in new[] { (first, warn1), (second, warn2) })
         {
-            new Dictionary<string, string?> { ["newFile"] = "Ctrl+N", ["copy"] = "Alt+N" },
-            new Dictionary<string, string?> { ["copy"] = "Alt+N", ["newFile"] = "Ctrl+N" }
-        })
-        {
-            CommandKeyBindings.TryBuild(conflict, out var resolved, out var cErr, out var cWarn).Should().BeTrue(cErr);
-            cWarn.Should().NotBeNullOrWhiteSpace().And.Contain("Alt+N").And.Contain("copy").And.Contain("newFile");
-            resolved!.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("Alt+N");
-            resolved.GetGesture(FileCommand.NewFile).Should().BeNull();
+            warning.Should().NotBeNull();
+            warning!.UsedDefaults.Should().BeFalse();
+            warning.Reason.Should().ContainAll("Pane", "F9", "copy", "move", "--reset-keybindings");
+            bindings.GetGestures(InputContext.Pane, KeyAction.Copy).Select(g => g.Format()).Should().Equal("F8");
+            bindings.GetGestures(InputContext.Pane, KeyAction.Move).Should().BeEmpty();
+            bindings.TryGetAction(InputContext.Pane, new Key(KeyCode.F9), out _).Should().BeFalse();
+            bindings.TryGetAction(InputContext.Pane, new Key(KeyCode.F5), out _).Should().BeFalse();
+            bindings.TryGetAction(InputContext.Pane, new Key(KeyCode.F6), out _).Should().BeFalse();
         }
+    }
 
-        // Omitted newFile when another command occupies Alt+N
-        var omitted = new Dictionary<string, string?> { ["copy"] = "Alt+N" };
-        CommandKeyBindings.TryBuild(omitted, out var omResolved, out var oErr, out var oWarn).Should().BeTrue(oErr);
-        oWarn.Should().NotBeNullOrWhiteSpace().And.Contain("Alt+N").And.Contain("copy").And.Contain("newFile");
-        omResolved!.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("Alt+N");
-        omResolved.GetGesture(FileCommand.NewFile).Should().BeNull();
+    [Fact]
+    public void Build_InheritedConflictSkipsOnlyConflictingGestureAndPreservesNonConflictingSecondary()
+    {
+        var bindings = TestSettings.WithKeybindings("""{ "showKeybindings": "Enter" }""", out var warning);
 
-        // Embedded defaults must reject legacy newFile: Ctrl+N
-        CommandKeyBindings.TryBuildStrict(legacy, out var strictBindings, out var strictErr).Should().BeFalse();
-        strictBindings.Should().BeNull();
-        strictErr.Should().Contain("Ctrl+N");
+        warning.Should().NotBeNull();
+        warning!.UsedDefaults.Should().BeFalse();
+        warning.Reason.Should().ContainAll("Enter", "showKeybindings", "dialogActivate", "Space", "--reset-keybindings");
+
+        // In DialogButton, dialogActivate defaults to [Enter, Space]: Enter is skipped, Space stays active!
+        bindings.GetGestures(InputContext.DialogButton, KeyAction.DialogActivate).Select(g => g.Format()).Should().Equal("Space");
+        bindings.GetGestures(InputContext.DialogButton, KeyAction.ShowKeybindings).Select(g => g.Format()).Should().Equal("Enter");
+
+        // In Pane, open defaults to [Enter]: left unbound
+        bindings.GetGestures(InputContext.Pane, KeyAction.Open).Should().BeEmpty();
+        bindings.GetGestures(InputContext.Pane, KeyAction.ShowKeybindings).Select(g => g.Format()).Should().Equal("Enter");
+    }
+
+    [Fact]
+    public void Build_ConflictInOneContextPreservesBindingInNonOverlappingContexts()
+    {
+        var bindings = TestSettings.WithKeybindings("""{ "showKeybindings": "F5", "copy": "F5" }""", out var warning);
+
+        warning.Should().NotBeNull();
+        warning!.Reason.Should().ContainAll("Pane", "F5", "copy", "showKeybindings");
+
+        // Excluded in Pane (overlapping context)
+        bindings.GetGestures(InputContext.Pane, KeyAction.ShowKeybindings).Should().BeEmpty();
+        bindings.GetGestures(InputContext.Pane, KeyAction.Copy).Should().BeEmpty();
+
+        // Still active in DriveSelector and all Dialogs!
+        bindings.GetGestures(InputContext.DriveSelector, KeyAction.ShowKeybindings).Select(g => g.Format()).Should().Equal("F5");
+        bindings.GetGestures(InputContext.DialogButton, KeyAction.ShowKeybindings).Select(g => g.Format()).Should().Equal("F5");
+        bindings.GetGestures(InputContext.DialogTextField, KeyAction.ShowKeybindings).Select(g => g.Format()).Should().Equal("F5");
+        bindings.GetGestures(InputContext.GoToPath, KeyAction.ShowKeybindings).Select(g => g.Format()).Should().Equal("F5");
+    }
+
+    [Fact]
+    public void Build_TextFieldEditingKeysAreDiagnosedAndBlockedOnlyInTextFieldContexts()
+    {
+        var bindings = TestSettings.WithKeybindings("""{ "showKeybindings": "Ctrl+C" }""", out var warning);
+
+        warning.Should().NotBeNull();
+        warning!.Reason.Should().ContainAll("Ctrl+C", "showKeybindings", "text editing");
+
+        bindings.GetGestures(InputContext.DialogTextField, KeyAction.ShowKeybindings).Should().BeEmpty();
+        bindings.GetGestures(InputContext.GoToPath, KeyAction.ShowKeybindings).Should().BeEmpty();
+        bindings.GetGestures(InputContext.Pane, KeyAction.ShowKeybindings).Select(g => g.Format()).Should().Equal("Ctrl+C");
+        bindings.GetGestures(InputContext.DialogButton, KeyAction.ShowKeybindings).Select(g => g.Format()).Should().Equal("Ctrl+C");
+    }
+
+    [Fact]
+    public void Build_LegacyNewFileAltNConfigKeepsNewFileAndReportsConflictWithInheritedSortByName()
+    {
+        var bindings = TestSettings.WithKeybindings("""{ "newFile": "Alt+N" }""", out var warning);
+
+        warning.Should().NotBeNull();
+        warning!.UsedDefaults.Should().BeFalse();
+        warning.Reason.Should().ContainAll("Pane", "Alt+N", "newFile", "sortByName", "--reset-keybindings");
+        bindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Alt+N");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByName).Should().BeNull();
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByType)!.Value.Format().Should().Be("Alt+T");
+    }
+
+    [Fact]
+    public void Build_ExplicitNewFileCtrlNWorksCleanlyWithoutMigrationWarning()
+    {
+        var bindings = TestSettings.WithKeybindings("""{ "newFile": "Ctrl+N" }""", out var warning);
+
+        warning.Should().BeNull();
+        bindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Ctrl+N");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByName)!.Value.Format().Should().Be("Alt+N");
+    }
+
+    [Fact]
+    public void Build_SameKeyAllowedInIndependentContextsWithoutConflict()
+    {
+        var bindings = TestSettings.WithKeybindings("""
+            {
+              "open": "F9",
+              "driveConfirm": "F9",
+              "dialogSubmit": "F9",
+              "dialogActivate": "F9",
+              "goToPathSubmit": "F9",
+              "listClose": "F9"
+            }
+            """, out var warning);
+
+        warning.Should().BeNull();
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Open)!.Value.Format().Should().Be("F9");
+        bindings.GetPrimaryGesture(InputContext.DriveSelector, KeyAction.DriveConfirm)!.Value.Format().Should().Be("F9");
+        bindings.GetPrimaryGesture(InputContext.DialogTextField, KeyAction.DialogSubmit)!.Value.Format().Should().Be("F9");
+        bindings.GetPrimaryGesture(InputContext.DialogButton, KeyAction.DialogActivate)!.Value.Format().Should().Be("F9");
+        bindings.GetPrimaryGesture(InputContext.GoToPath, KeyAction.GoToPathSubmit)!.Value.Format().Should().Be("F9");
+        bindings.GetPrimaryGesture(InputContext.DialogList, KeyAction.ListClose)!.Value.Format().Should().Be("F9");
+    }
+
+    [Theory]
+    [InlineData("""{ "copy": [] }""", "empty array")]
+    [InlineData("""{ "copy": ["Del", "delete"] }""", "Duplicate")]
+    [InlineData("""{ "copy": ["F9", "f9"] }""", "Duplicate")]
+    [InlineData("""{ "copy": "" }""", "empty")]
+    [InlineData("""{ "copy": 123 }""", "must be a string")]
+    [InlineData("""{ "copy": [123] }""", "must be strings")]
+    [InlineData("""{ "copy": "NotAKey" }""", "Unknown key")]
+    [InlineData("""{ "copy": "Ctrl+Ctrl+N" }""", "Duplicate modifier")]
+    [InlineData("""{ "unknownCommand": "F9" }""", "Unknown keybinding")]
+    public void Build_DiagnosesInvalidActionValueAndLeavesOnlyThatActionUnbound(string json, string expectedSnippet)
+    {
+        var bindings = TestSettings.WithKeybindings(json, out var warning);
+
+        warning.Should().NotBeNull();
+        warning!.UsedDefaults.Should().BeFalse();
+        warning.Reason.Should().Contain(expectedSnippet);
+        if (json.Contains("\"copy\"", StringComparison.Ordinal))
+            bindings.GetGesture(FileCommand.Copy).Should().BeNull();
+        // Unrelated commands keep their defaults
+        bindings.GetGesture(FileCommand.Rename)!.Value.Format().Should().Be("F2");
     }
 }

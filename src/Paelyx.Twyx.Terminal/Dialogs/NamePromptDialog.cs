@@ -1,7 +1,8 @@
 using Paelyx.Twyx.Application.Operations.Validation;
+using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Operations;
+using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.Drawing;
-using Terminal.Gui.Drivers;
 using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;
 
@@ -19,11 +20,14 @@ internal abstract class NamePromptDialog : TwyxDialog
         string submitLabel,
         string parentPath,
         TextField input,
+        TerminalSettings settings,
         string? initialError,
-        int width)
-        : base(title, width, 12)
+        int width,
+        IReadOnlySet<FileCommand>? availableCommands = null)
+        : base(title, width, 12, settings, availableCommands)
     {
         _input = input;
+        ConfigureTextField(_input);
         FullPathPreview = parentPath;
 
         var pathLabel = new Label { HotKeySpecifier = new System.Text.Rune(0xffff) };
@@ -56,15 +60,6 @@ internal abstract class NamePromptDialog : TwyxDialog
             App?.RequestStop();
         };
 
-        _input.KeyDown += (_, key) =>
-        {
-            if (key.KeyCode == KeyCode.Enter && !key.IsCtrl && !key.IsAlt && !key.IsShift)
-            {
-                key.Handled = true;
-                TrySubmit();
-            }
-        };
-
         Add(_errorLabel);
         AddActionButton(submitButton);
         AddActionButton(cancelButton);
@@ -81,6 +76,12 @@ internal abstract class NamePromptDialog : TwyxDialog
 
     internal TextField InputField => _input;
     internal string ErrorText => _errorLabel.Text;
+
+    protected override bool OnFieldSubmitRequested()
+    {
+        TrySubmit();
+        return true;
+    }
 
     protected virtual void ConfigureInitialSelection(TextField input)
     {

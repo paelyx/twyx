@@ -33,7 +33,7 @@ public class GoToPathDialogTests
         var other = Snapshot(session.Right);
         using var app = CreateApp();
         using var navigation = session.TryBeginGoToPath()!;
-        using var dialog = new GoToPathDialog(navigation);
+        using var dialog = new GoToPathDialog(navigation, TestSettings.Default);
         app.Invoke(() =>
         {
             dialog.InputField.SelectedText.Should().Be(@"D:\Work👩‍💻");
@@ -70,7 +70,7 @@ public class GoToPathDialogTests
         Next(posted)();
         using var app = CreateApp();
         using var navigation = session.TryBeginGoToPath()!;
-        using var dialog = new GoToPathDialog(navigation);
+        using var dialog = new GoToPathDialog(navigation, TestSettings.Default);
         app.Invoke(() =>
         {
             Press(app, key);
@@ -100,7 +100,7 @@ public class GoToPathDialogTests
         Next(posted)();
         using var app = CreateApp();
         using var navigation = session.TryBeginGoToPath()!;
-        using var dialog = new GoToPathDialog(navigation);
+        using var dialog = new GoToPathDialog(navigation, TestSettings.Default);
         app.Invoke(() =>
         {
             app.RaisePasteEvent(input);
@@ -136,7 +136,7 @@ public class GoToPathDialogTests
         Next(posted)();
         using var app = CreateApp();
         using var navigation = session.TryBeginGoToPath()!;
-        using var dialog = new GoToPathDialog(navigation);
+        using var dialog = new GoToPathDialog(navigation, TestSettings.Default);
         app.Invoke(() =>
         {
             if (paste)
@@ -172,7 +172,7 @@ public class GoToPathDialogTests
         Next(posted)();
         using var app = CreateApp();
         using var navigation = session.TryBeginGoToPath()!;
-        using var dialog = new GoToPathDialog(navigation, rows: 2);
+        using var dialog = new GoToPathDialog(navigation, TestSettings.Default, rows: 2);
         app.Invoke(() =>
         {
             app.RaisePasteEvent("../dO");
@@ -206,7 +206,7 @@ public class GoToPathDialogTests
         Next(posted)();
         using var app = CreateApp();
         using var navigation = session.TryBeginGoToPath()!;
-        using var dialog = new GoToPathDialog(navigation, rows: 2);
+        using var dialog = new GoToPathDialog(navigation, TestSettings.Default, rows: 2);
         app.Invoke(() =>
         {
             app.RaisePasteEvent("\"C:\\Dir \"");
@@ -242,7 +242,7 @@ public class GoToPathDialogTests
         Next(posted)();
         using var app = CreateApp();
         using var navigation = session.TryBeginGoToPath()!;
-        using var dialog = new GoToPathDialog(navigation);
+        using var dialog = new GoToPathDialog(navigation, TestSettings.Default);
         app.Invoke(() =>
         {
             app.RaisePasteEvent("Docs");
@@ -278,7 +278,7 @@ public class GoToPathDialogTests
         Next(posted)();
         using var app = CreateApp();
         using var navigation = session.TryBeginGoToPath()!;
-        using var dialog = new GoToPathDialog(navigation);
+        using var dialog = new GoToPathDialog(navigation, TestSettings.Default);
         app.Invoke(() =>
         {
             app.RaisePasteEvent("Do");
@@ -313,7 +313,7 @@ public class GoToPathDialogTests
         Next(posted)();
         using var app = CreateApp();
         using var navigation = session.TryBeginGoToPath()!;
-        using var dialog = new GoToPathDialog(navigation);
+        using var dialog = new GoToPathDialog(navigation, TestSettings.Default);
         Action? late = null;
         app.Invoke(() =>
         {

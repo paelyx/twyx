@@ -15,18 +15,18 @@ internal static class DirectoryPaneFormatter
     private const int TitlePaddingWidth = 4;
     private const int MinOffsetBeforeHeaders = 10;
 
-    public static string Title(DirectoryPane pane, int maxWidth)
+    public static string Title(DirectoryPane pane, int maxWidth, string? retryKeyText = null)
     {
         if (pane.OpenError is { } openError)
             return TerminalText.Clip(ErrorMessage(openError), maxWidth);
 
         if (pane.RefreshError is { } refreshError)
-            return TerminalText.Clip($"{ErrorMessage(refreshError)} (Ctrl+R retry)", maxWidth);
+            return TerminalText.Clip(FormatRefreshError(refreshError, retryKeyText), maxWidth);
 
         return TerminalText.Clip(pane.LoadingPath ?? pane.Path, maxWidth, keepEnd: true);
     }
 
-    public static PaneHeaderLayout Header(DirectoryPane pane, int width)
+    public static PaneHeaderLayout Header(DirectoryPane pane, int width, string? retryKeyText = null)
     {
         if (width < MinTitleWidth)
             return PaneHeaderLayout.Empty;
@@ -40,7 +40,7 @@ internal static class DirectoryPaneFormatter
         {
             var rawError = pane.OpenError is { } openError
                 ? ErrorMessage(openError)
-                : $"{ErrorMessage(pane.RefreshError!.Value)} (Ctrl+R retry)";
+                : FormatRefreshError(pane.RefreshError!.Value, retryKeyText);
             var minHeaderOffset = TerminalText.MeasureColumns(rawError) + TitlePaddingWidth;
             var fitting = candidates.Where(segment => segment.Offset >= minHeaderOffset).ToList();
             var maxTitleWidth = fitting.Count > 0 ? fitting[0].Offset - TitlePaddingWidth : width - TitlePaddingWidth;
@@ -51,6 +51,11 @@ internal static class DirectoryPaneFormatter
         var pathTitle = TerminalText.Clip(pane.LoadingPath ?? pane.Path, pathMaxWidth, keepEnd: true);
         return new(pathTitle, candidates);
     }
+
+    private static string FormatRefreshError(DirectoryReadError error, string? retryKeyText) =>
+        string.IsNullOrEmpty(retryKeyText)
+            ? ErrorMessage(error)
+            : $"{ErrorMessage(error)} ({retryKeyText} retry)";
 
     public static string? Status(DirectoryPane pane) => pane switch
     {

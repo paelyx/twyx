@@ -8,10 +8,11 @@ File operations run in the background while keeping both panes responsive. Progr
 
 ## Keybindings and settings
 
-Default shortcuts (bound to physical keys across keyboard layouts):
+Every Twyx shortcut is configurable under `keybindings` in `settings.json`, with all shipped defaults defined in [settings.json](src/Paelyx.Twyx.Host/settings.json). Default shortcuts (bound to physical keys across keyboard layouts):
 
 | Shortcut | Action |
 | --- | --- |
+| `F1` | Open scrollable keyboard shortcuts help (works even when `ui.showKeyHints` is `false`) |
 | `Tab` | Switch active pane |
 | `Alt+1` / `Alt+2` | Open drive selector above the left / right pane (`←`/`→` highlight, `Enter` or drive letter opens root, `Esc` cancels) |
 | `Enter` / `Backspace` | Open directory (or parent when `[..]` is selected) / go to parent directory |
@@ -19,19 +20,21 @@ Default shortcuts (bound to physical keys across keyboard layouts):
 | `Ctrl+Up` / `Ctrl+Down` | Jump between expanded branches |
 | `Ctrl+L` | Go to a directory or locate a file in the active pane |
 | `Ctrl+R` | Refresh active pane (and retry after refresh error) |
-| `Ctrl+N` | Sort active pane by Name (`Name ↑` A–Z, then `Name ↓` Z–A; folders stay first) |
-| `Ctrl+T` | Sort active pane by Type (`Type ↑` A–Z, then `Type ↓` Z–A; folders at end A–Z) |
-| `Ctrl+D` | Sort active pane by Date (`Date ↓` newest first, then `Date ↑` oldest first; folders with files) |
-| `Ctrl+S` | Sort active pane by Size (`Size ↓` largest first, then `Size ↑` smallest first; folders at end A–Z) |
+| `Alt+N` | Sort active pane by Name (`Name ↑` A–Z, then `Name ↓` Z–A; folders stay first) |
+| `Alt+T` | Sort active pane by Type (`Type ↑` A–Z, then `Type ↓` Z–A; folders at end A–Z) |
+| `Alt+D` | Sort active pane by Date (`Date ↓` newest first, then `Date ↑` oldest first; folders with files) |
+| `Alt+S` | Sort active pane by Size (`Size ↓` largest first, then `Size ↑` smallest first; folders at end A–Z) |
 | `F2` | Rename selected file or folder (selects file stem before extension) |
 | `F5` | Copy selected file or folder to the other pane's directory |
 | `F6` | Move selected file or folder (same-volume atomic move or verified cross-volume move) |
 | `F7` | Create a new empty folder in the active directory or selected item's parent |
+| `Ctrl+N` | Create a new empty file in the active directory or selected item's parent |
 | `Del` | Move selected item to Windows Recycle Bin (with confirmation) |
 | `Shift+Del` | Permanently delete selected item (with explicit confirmation) |
-| `Alt+N` | Create a new empty file in the active directory or selected item's parent |
-| `Esc` | Close dialog, or request cancellation of the active background operation |
+| `Esc` | Close dialog, cancel drive selection, or request cancellation of the active background operation |
 | `Ctrl+Q` | Exit Twyx (prompts to stay or cancel if an operation is running) |
+
+`Ctrl+D` and `Ctrl+Shift+D` are intentionally unbound in the default pane keybindings.
 
 A horizontal drive bar sits above each pane, highlighting each pane's current open drive (for example `[C:]`) with the cursor color. Press `Alt+1` or `Alt+2` to focus the left or right drive bar. A thin border in the cursor color frames the drive letters on that side, the selected drive changes to `‹C:›`, and the file cursor disappears until you leave the selector. Use `←` / `→` and `Enter` to open a drive root, or press a drive letter directly to jump immediately—even when reselecting the current drive (for example `C:\Work` → `C:\`). Press `Esc` to cancel without changing directory or canceling an in-flight file operation. Inside subdirectories, a pinned `[..]` row appears at the top of the list for navigating to the parent directory (hidden at drive and UNC share roots).
 
@@ -57,7 +60,40 @@ In a copy or move dialog, press `F3` to see the full resolved destination. In a 
 
 Copy and cross-volume move stop before writing if a folder has alternate data streams. Twyx cannot preserve those folder streams yet.
 
-User settings are stored in UTF-8 JSON at `%APPDATA%\Paelyx\Twyx\settings.json` and created automatically on first launch from [settings.json](src/Paelyx.Twyx.Host/settings.json). Set `TWYX_CONFIG_DIR` to an absolute directory path to isolate configuration for testing or benchmarks. Set any entry under `keybindings` (including `newFolder` and `newFile`) to `null` to disable it and hide its hint, or set `ui.showKeyHints` to `false` to reclaim the bottom row for the file lists. Both `F7` (`newFolder`) and `Alt+N` (`newFile`) create inside `SelectedEntry.ParentPath ?? Active.Path`. Existing configs with legacy `"newFile": "Ctrl+N"` are automatically mapped to `Alt+N` in memory with a warning without modifying the file on disk.
+### Customizing keybindings, shortcut help, and recovery
+
+Each action under `keybindings` accepts:
+- A single shortcut string (for example `"F10"` or `"Ctrl+N"`),
+- A non-empty ordered array of shortcut strings (for example `["F4", "Ctrl+H"]`; the first active shortcut appears in short hints and all active shortcuts appear in `F1` help), or
+- `null` to disable the action completely and remove its hints.
+
+Omitted actions inherit their defaults from the shipped [settings.json](src/Paelyx.Twyx.Host/settings.json). Rebinding or disabling an action removes its previous trigger in that context. Shortcuts are resolved per input context (pane, drive selector, dialog buttons, dialog text fields, Go to path, and scrollable lists), so the same key can be used in independent contexts (such as `Enter` in a pane and in a dialog). Ordinary text input and native caret editing remain protected in text fields.
+
+When conflicts occur in an overlapping context:
+- If an explicit user binding conflicts with an inherited default (for example, an older configuration with `"newFile": "Alt+N"` conflicting with the inherited `sortByName` default `Alt+N`), Twyx keeps the explicit binding, skips only the disputed inherited shortcut, and displays a warning naming the context, key, both action IDs, and how to fix or reset.
+- If two explicit bindings claim the same key in the same context, that key is disabled for both actions in that context (while keeping any non-conflicting secondary shortcuts and non-overlapping contexts) with a warning.
+- Invalid individual action values leave only that action unbound with a warning.
+
+Press `F1` (`keybindings.showKeybindings`) from panes, the drive selector, or dialogs to open the scrollable Keyboard Shortcuts help window, which reflects your effective resolved bindings and remains accessible even when `ui.showKeyHints` is `false`. Close it with `dialogCancel` (`Esc` by default) or by focusing the `Close` button and activating it (`dialogActivate`).
+
+### Settings location and `--reset-keybindings`
+
+Both interactive startup and CLI recovery resolve the settings file using the same precedence without falling back on error:
+1. If a `portable` file exists beside the Twyx executable, Twyx uses `settings.json` in that directory and ignores `TWYX_CONFIG_DIR`.
+2. Otherwise, if `TWYX_CONFIG_DIR` is set and non-empty, it must be an absolute directory path and Twyx uses `<TWYX_CONFIG_DIR>\settings.json`.
+3. Otherwise, Twyx uses `%APPDATA%\Paelyx\Twyx\settings.json`.
+
+If the selected file is missing on startup, Twyx creates it from the shipped defaults. Existing files are never overwritten on interactive startup. Top-level sections (`keybindings`, `ui`, `colors`) are validated independently: an error in one section falls back only that section while preserving valid settings in sibling sections, and unknown top-level properties are ignored with a warning. Malformed JSON, duplicate properties, or an unsupported `schemaVersion` fall back to built-in defaults with a warning.
+
+To restore all default shortcuts from the command line (even if navigation or quit have been disabled or `keybindings` contains invalid values):
+
+```powershell
+twyx --reset-keybindings
+```
+
+`--reset-keybindings` runs before launching the TUI, atomically replaces only the root `keybindings` section with the shipped defaults (or creates `settings.json` if absent), preserves `ui`, `colors`, comments, trailing commas, and unknown properties, prints the absolute path of the updated file to `stdout`, and exits with code `0`. As a compatibility guard, `--reset-keybindings` only modifies valid JSON objects with `schemaVersion: 1`; on any path, syntax, version, or I/O error it leaves the original file untouched, prints diagnostics to `stderr`, and exits nonzero. Run `twyx --help` to view CLI usage.
+
+Both `F7` (`newFolder`) and `Ctrl+N` (`newFile`) create inside `SelectedEntry.ParentPath ?? Active.Path`. Set `ui.showKeyHints` to `false` to hide shortcut hints and reclaim the bottom row for the file lists while keeping status, progress, Go to path match counters, and `F1` help available.
 
 ### Colors
 
@@ -78,7 +114,7 @@ Both panes colorize entry names by category and use muted colors for metadata co
 
 Name and extension matching is case-insensitive and uses the original entry name even when clipped or when `Type` is hidden. Tree markers and inline branch labels (such as `Loading…`) keep the standard UI text color. Entries whose name starts with `.` or that have the Windows `Hidden` attribute have their effective name color dimmed once to 85% per RGB channel (rounded to the nearest integer); `type`, `date`, and `size` are not dimmed. The selected row in the active pane always keeps the uniform cursor highlight (`#10131A` text on `#F4E3A1`) across its full width.
 
-Both the `colors` section and individual keys are optional and merge over the defaults. Invalid RGB values, `null`, or unknown keys show an English warning and fall back to all built-in defaults without modifying the file. Minimal example overriding only folder names:
+Both the `colors` section and individual keys are optional and merge over the defaults. Invalid RGB values, `null`, or unknown keys under `colors` show an English warning and fall back only the `colors` section to built-in defaults while preserving valid `keybindings` and `ui` settings without modifying the file. Minimal example overriding only folder names:
 
 ```json
 {

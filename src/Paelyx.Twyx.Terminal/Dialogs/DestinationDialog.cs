@@ -1,10 +1,11 @@
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.Application.Operations.Validation;
 using Paelyx.Twyx.Application.Paths;
+using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Rendering;
+using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.App;
 using Terminal.Gui.Drawing;
-using Terminal.Gui.Drivers;
 using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;
 
@@ -39,8 +40,10 @@ internal sealed class DestinationDialog : TwyxDialog
         string baseDirectory,
         Func<string, PathProbeKind> probe,
         Action<Action> post,
-        int width = 72)
-        : base(title, width, 14)
+        TerminalSettings settings,
+        int width = 72,
+        IReadOnlySet<FileCommand>? availableCommands = null)
+        : base(title, width, 14, settings, availableCommands)
     {
         _sourcePath = sourcePath;
         _baseDirectory = baseDirectory;
@@ -55,6 +58,7 @@ internal sealed class DestinationDialog : TwyxDialog
         sourceLabel.Text = TerminalText.Clip(sourcePath, sourceWidth, keepEnd: true);
 
         _input = new TextField { Text = defaultDest };
+        ConfigureTextField(_input);
         AddField("To:", 3, _input);
 
         _previewLabel = new Label { HotKeySpecifier = new System.Text.Rune(0xffff) };
@@ -85,14 +89,6 @@ internal sealed class DestinationDialog : TwyxDialog
         };
 
         _input.TextChanged += (_, _) => ScheduleResolve();
-        _input.KeyDown += (_, key) =>
-        {
-            if (key.KeyCode == KeyCode.Enter && !key.IsCtrl && !key.IsAlt && !key.IsShift)
-            {
-                key.Handled = true;
-                TrySubmit();
-            }
-        };
 
         Add(_errorLabel);
         AddActionButton(confirmButton);
@@ -118,6 +114,12 @@ internal sealed class DestinationDialog : TwyxDialog
     internal string PreviewText => _previewLabel.Text;
     internal string ErrorText => _errorLabel.Text;
     internal bool IsResolving => _validatedVersion != _inputVersion;
+
+    protected override bool OnFieldSubmitRequested()
+    {
+        TrySubmit();
+        return true;
+    }
 
     protected override void OnCancelRequested() => CloseWithoutResult();
 
@@ -227,7 +229,11 @@ internal sealed class DestinationDialog : TwyxDialog
 
         if (!string.Equals(inputText, resolution.ResolvedPath, StringComparison.Ordinal))
         {
-            _errorLabel.Text = TerminalText.Clip("Press Enter again to confirm this target.", InnerWidth);
+            var submitKey = Settings.KeyBindings.GetPrimaryGesture(InputContext.DialogTextField, KeyAction.DialogSubmit);
+            var prompt = submitKey is { } key
+                ? $"Press {key.Format()} again to confirm this target."
+                : "Confirm this target using the action button.";
+            _errorLabel.Text = TerminalText.Clip(prompt, InnerWidth);
             _input.SetFocus();
             SetNeedsDraw();
             return;
@@ -255,7 +261,7 @@ internal sealed class DestinationDialog : TwyxDialog
             return;
         }
 
-        // Confirm the exact previewed path without silently re-interpreting it on Enter.
+        // Confirm the exact previewed path without silently re-interpreting it on submit.
         StopResolving();
         ResolvedDestination = confirmed.ResolvedPath;
         App?.RequestStop();
@@ -279,10 +285,21 @@ internal sealed class DestinationDialog : TwyxDialog
         string sourcePath,
         string baseDirectory,
         Func<string, PathProbeKind> probe,
-        Action<Action> post)
+        Action<Action> post,
+        TerminalSettings settings,
+        IReadOnlySet<FileCommand>? availableCommands = null)
     {
         var width = ComputeWidth(app, preferredMax: 76, minWidth: 32);
-        using var dialog = new DestinationDialog(title, actionLabel, sourcePath, baseDirectory, probe, post, width);
+        using var dialog = new DestinationDialog(
+            title,
+            actionLabel,
+            sourcePath,
+            baseDirectory,
+            probe,
+            post,
+            settings,
+            width,
+            availableCommands);
         app.Run(dialog);
         return dialog.ResolvedDestination;
     }

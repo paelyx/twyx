@@ -3,7 +3,8 @@ using Paelyx.Twyx.Terminal.Input;
 namespace Paelyx.Twyx.Terminal.Rendering;
 
 internal readonly record struct KeyHintDefinition(
-    FileCommand Command,
+    KeyAction Action,
     string Label,
     string CompactLabel,
-    string ShortLabel);
+    string ShortLabel,
+    FileCommand? RequiredFileCommand = null);

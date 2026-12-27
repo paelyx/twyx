@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
+using Paelyx.Twyx.Application.Navigation;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
 
@@ -7,306 +8,305 @@ namespace Paelyx.Twyx.Terminal.Input;
 
 public sealed class CommandKeyBindings
 {
-    private static readonly FrozenDictionary<string, FileCommand> CommandNames =
-        new Dictionary<string, FileCommand>(StringComparer.Ordinal)
-        {
-            ["goToPath"] = FileCommand.GoToPath,
-            ["rename"] = FileCommand.Rename,
-            ["copy"] = FileCommand.Copy,
-            ["move"] = FileCommand.Move,
-            ["newFolder"] = FileCommand.NewFolder,
-            ["recycle"] = FileCommand.Recycle,
-            ["deletePermanently"] = FileCommand.DeletePermanently,
-            ["newFile"] = FileCommand.NewFile,
-            ["cancelOperation"] = FileCommand.CancelOperation
-        }.ToFrozenDictionary(StringComparer.Ordinal);
+    private readonly FrozenDictionary<(InputContext Context, KeyGesture Gesture), KeyAction> _byContextAndGesture;
+    private readonly FrozenDictionary<(InputContext Context, KeyAction Action), KeyGesture[]> _byContextAndAction;
 
-    private static readonly FrozenDictionary<FileCommand, string> CommandJsonNames =
-        CommandNames.ToFrozenDictionary(pair => pair.Value, pair => pair.Key);
+    public static CommandKeyBindings Empty { get; } = new(
+        new Dictionary<(InputContext, KeyGesture), KeyAction>(),
+        new Dictionary<(InputContext, KeyAction), KeyGesture[]>());
 
-    private static readonly KeyGesture LegacyNewFileGesture = new(KeyCode.N, Ctrl: true);
-
-    private static readonly FrozenDictionary<FileCommand, KeyGesture> FallbackGestures =
-        new Dictionary<FileCommand, KeyGesture>
-        {
-            [FileCommand.GoToPath] = new(KeyCode.L, Ctrl: true),
-            [FileCommand.Rename] = new(KeyCode.F2),
-            [FileCommand.Copy] = new(KeyCode.F5),
-            [FileCommand.Move] = new(KeyCode.F6),
-            [FileCommand.NewFolder] = new(KeyCode.F7),
-            [FileCommand.Recycle] = new(KeyCode.Delete),
-            [FileCommand.DeletePermanently] = new(KeyCode.Delete, Shift: true),
-            [FileCommand.NewFile] = new(KeyCode.N, Alt: true),
-            [FileCommand.CancelOperation] = new(KeyCode.Esc)
-        }.ToFrozenDictionary();
-
-    // Commands added or moved after the initial schemaVersion 1 release. If an older user config omits one
-    // of these and already assigned its default key to another command, keep the user's binding, leave the
-    // command unbound, and emit a warning instead of discarding the entire user config.
-    private static readonly FrozenSet<FileCommand> BackwardCompatibleDefaults =
-        new HashSet<FileCommand> { FileCommand.NewFolder, FileCommand.NewFile, FileCommand.GoToPath }.ToFrozenSet();
-
-    private readonly FrozenDictionary<FileCommand, KeyGesture> _byCommand;
-    private readonly FrozenDictionary<KeyGesture, FileCommand> _byGesture;
-
-    public static CommandKeyBindings Default { get; } = new(FallbackGestures);
-
-    private CommandKeyBindings(IReadOnlyDictionary<FileCommand, KeyGesture> byCommand)
+    private CommandKeyBindings(
+        Dictionary<(InputContext Context, KeyGesture Gesture), KeyAction> byContextAndGesture,
+        Dictionary<(InputContext Context, KeyAction Action), KeyGesture[]> byContextAndAction)
     {
-        _byCommand = byCommand.ToFrozenDictionary();
-        _byGesture = byCommand.ToFrozenDictionary(pair => pair.Value, pair => pair.Key);
-    }
-
-    public static bool TryBuild(
-        IReadOnlyDictionary<string, string?>? overrides,
-        [NotNullWhen(true)] out CommandKeyBindings? result,
-        [NotNullWhen(false)] out string? error,
-        CommandKeyBindings? baseDefaults = null) =>
-        TryBuild(overrides, out result, out error, out _, baseDefaults);
-
-    public static bool TryBuild(
-        IReadOnlyDictionary<string, string?>? overrides,
-        [NotNullWhen(true)] out CommandKeyBindings? result,
-        [NotNullWhen(false)] out string? error,
-        out string? nonFatalWarning,
-        CommandKeyBindings? baseDefaults = null)
-    {
-        result = null;
-        nonFatalWarning = null;
-        var merged = new Dictionary<FileCommand, KeyGesture>(baseDefaults?._byCommand ?? FallbackGestures);
-        var explicitlySet = new HashSet<FileCommand>();
-        var migratedNewFile = false;
-        List<string>? deferredWarnings = null;
-
-        if (overrides is not null && !TryApplyOverrides(overrides, merged, explicitlySet, ref migratedNewFile, ref deferredWarnings, out error))
-            return false;
-
-        ResolveBackwardCompatibleConflicts(merged, explicitlySet, migratedNewFile, ref deferredWarnings);
-
-        if (!TryValidateMergedBindings(merged, out error))
-            return false;
-
-        result = new CommandKeyBindings(merged);
-        error = null;
-        nonFatalWarning = deferredWarnings is not null ? string.Join(" ", deferredWarnings) : null;
-        return true;
+        _byContextAndGesture = byContextAndGesture.ToFrozenDictionary();
+        _byContextAndAction = byContextAndAction.ToFrozenDictionary();
     }
 
     public static bool TryBuildStrict(
-        IReadOnlyDictionary<string, string?> rawBindings,
+        IReadOnlyDictionary<string, KeybindingOverride> rawBindings,
         [NotNullWhen(true)] out CommandKeyBindings? result,
         [NotNullWhen(false)] out string? error)
     {
         result = null;
-        var emptyBase = new CommandKeyBindings(new Dictionary<FileCommand, KeyGesture>());
-        if (!TryBuild(rawBindings, out result, out error, out var warning, emptyBase))
-            return false;
-        if (warning is null)
-            return true;
 
-        result = null;
-        error = warning;
-        return false;
+        foreach (var (id, entry) in rawBindings)
+        {
+            if (!KeyActionCatalog.TryGetById(id, out _))
+            {
+                error = $"Unknown keybinding action '{id}' in embedded defaults.";
+                return false;
+            }
+
+            if (entry.IsInvalid)
+            {
+                error = entry.Error ?? $"Invalid keybinding for '{id}' in embedded defaults.";
+                return false;
+            }
+
+            if (entry.Gestures is null || entry.Gestures.Count == 0)
+            {
+                error = $"Keybinding '{id}' in embedded defaults must define at least one shortcut.";
+                return false;
+            }
+        }
+
+        foreach (var descriptor in KeyActionCatalog.All)
+        {
+            if (!rawBindings.ContainsKey(descriptor.Id))
+            {
+                error = $"Missing required keybinding '{descriptor.Id}' in embedded defaults.";
+                return false;
+            }
+        }
+
+        var built = Build(rawBindings, Empty, out var warnings, strictMode: true);
+        if (warnings.Count > 0)
+        {
+            error = warnings[0];
+            return false;
+        }
+
+        result = built;
+        error = null;
+        return true;
     }
 
-    public KeyGesture? GetGesture(FileCommand command) =>
-        _byCommand.TryGetValue(command, out var gesture) ? gesture : null;
+    public static CommandKeyBindings Build(
+        IReadOnlyDictionary<string, KeybindingOverride>? overrides,
+        CommandKeyBindings baseDefaults,
+        out IReadOnlyList<string> warnings) =>
+        Build(overrides, baseDefaults, out warnings, strictMode: false);
 
-    public bool TryGetCommand(Key key, out FileCommand command)
+    private static CommandKeyBindings Build(
+        IReadOnlyDictionary<string, KeybindingOverride>? overrides,
+        CommandKeyBindings baseDefaults,
+        out IReadOnlyList<string> warnings,
+        bool strictMode)
+    {
+        var warningList = new List<string>();
+        var explicitMap = new Dictionary<KeyAction, IReadOnlyList<KeyGesture>>();
+
+        if (overrides is not null)
+        {
+            foreach (var (id, entry) in overrides.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
+            {
+                if (!KeyActionCatalog.TryGetById(id, out var descriptor))
+                {
+                    warningList.Add($"Unknown keybinding action '{id}' was ignored.");
+                    continue;
+                }
+
+                if (entry.IsInvalid)
+                {
+                    explicitMap[descriptor.Action] = Array.Empty<KeyGesture>();
+                    warningList.Add(entry.Error ?? $"Invalid keybinding for '{id}'; '{id}' was left unbound.");
+                    continue;
+                }
+
+                explicitMap[descriptor.Action] = entry.Gestures ?? Array.Empty<KeyGesture>();
+            }
+        }
+
+        var byContextAndGesture = new Dictionary<(InputContext, KeyGesture), KeyAction>();
+        var byContextAndAction = new Dictionary<(InputContext, KeyAction), KeyGesture[]>();
+
+        foreach (var context in KeyActionCatalog.LeafContexts)
+        {
+            var isTextFieldContext = context is InputContext.DialogTextField or InputContext.GoToPath;
+            var contextName = KeyActionCatalog.GetContextDisplayName(context);
+
+            // Phase 1: Collect all explicit gestures for this context.
+            var explicitClaims = new Dictionary<KeyGesture, List<KeyAction>>();
+            var explicitCandidateOrder = new Dictionary<KeyAction, List<KeyGesture>>();
+
+            foreach (var descriptor in KeyActionCatalog.All)
+            {
+                if (!descriptor.Contexts.HasFlag(context))
+                    continue;
+
+                if (!explicitMap.TryGetValue(descriptor.Action, out var gestures))
+                    continue;
+
+                var allowedForAction = new List<KeyGesture>(gestures.Count);
+                foreach (var gesture in gestures)
+                {
+                    if (isTextFieldContext && KeyActionCatalog.IsReservedForTextEditing(gesture))
+                    {
+                        warningList.Add(
+                            $"In {contextName}, '{gesture.Format()}' is reserved for text editing; '{descriptor.Id}' cannot use it in this context.");
+                        continue;
+                    }
+
+                    allowedForAction.Add(gesture);
+                    if (!explicitClaims.TryGetValue(gesture, out var owners))
+                    {
+                        owners = [];
+                        explicitClaims[gesture] = owners;
+                    }
+
+                    owners.Add(descriptor.Action);
+                }
+
+                explicitCandidateOrder[descriptor.Action] = allowedForAction;
+            }
+
+            var excludedExplicit = new Dictionary<KeyGesture, string[]>();
+            foreach (var (gesture, owners) in explicitClaims.OrderBy(static p => p.Key.Format(), StringComparer.Ordinal))
+            {
+                if (owners.Count <= 1)
+                    continue;
+
+                var ownerIds = owners
+                    .Select(static a => KeyActionCatalog.GetDescriptor(a).Id)
+                    .OrderBy(static id => id, StringComparer.Ordinal)
+                    .ToArray();
+                excludedExplicit[gesture] = ownerIds;
+                warningList.Add(
+                    $"In {contextName}, '{gesture.Format()}' is assigned to multiple actions ({string.Join(", ", ownerIds)}); '{gesture.Format()}' was disabled for all of them in {contextName}.");
+            }
+
+            foreach (var (action, candidates) in explicitCandidateOrder)
+            {
+                var accepted = new List<KeyGesture>(candidates.Count);
+                foreach (var gesture in candidates)
+                {
+                    if (excludedExplicit.ContainsKey(gesture))
+                        continue;
+
+                    byContextAndGesture[(context, gesture)] = action;
+                    accepted.Add(gesture);
+                }
+
+                if (accepted.Count > 0)
+                    byContextAndAction[(context, action)] = accepted.ToArray();
+            }
+
+            if (strictMode)
+                continue;
+
+            // Phase 2: Inherit omitted actions from shipped defaults, skipping only conflicting gestures.
+            foreach (var descriptor in KeyActionCatalog.All)
+            {
+                if (!descriptor.Contexts.HasFlag(context))
+                    continue;
+
+                if (explicitMap.ContainsKey(descriptor.Action))
+                    continue;
+
+                var defaultGestures = baseDefaults.GetGestures(context, descriptor.Action);
+                if (defaultGestures.Count == 0)
+                    continue;
+
+                var accepted = new List<KeyGesture>(defaultGestures.Count);
+                List<(KeyGesture Gesture, string ActiveOwnerDescription)>? skipped = null;
+
+                foreach (var gesture in defaultGestures)
+                {
+                    if (isTextFieldContext && KeyActionCatalog.IsReservedForTextEditing(gesture))
+                    {
+                        warningList.Add(
+                            $"In {contextName}, default '{gesture.Format()}' for '{descriptor.Id}' conflicts with text editing and was skipped.");
+                        continue;
+                    }
+
+                    if (byContextAndGesture.TryGetValue((context, gesture), out var explicitOwner))
+                    {
+                        skipped ??= [];
+                        skipped.Add((gesture, $"'{KeyActionCatalog.GetDescriptor(explicitOwner).Id}' keeps '{gesture.Format()}'"));
+                        continue;
+                    }
+
+                    if (excludedExplicit.TryGetValue(gesture, out var conflictingOwners))
+                    {
+                        skipped ??= [];
+                        skipped.Add((gesture, $"explicit conflict between {string.Join(", ", conflictingOwners)} disabled '{gesture.Format()}'"));
+                        continue;
+                    }
+
+                    byContextAndGesture[(context, gesture)] = descriptor.Action;
+                    accepted.Add(gesture);
+                }
+
+                if (accepted.Count > 0)
+                    byContextAndAction[(context, descriptor.Action)] = accepted.ToArray();
+
+                if (skipped is not null)
+                {
+                    var remainingText = accepted.Count > 0
+                        ? $"'{descriptor.Id}' remains bound to {string.Join(", ", accepted.Select(static g => $"'{g.Format()}'"))}"
+                        : $"'{descriptor.Id}' was left unbound";
+                    foreach (var (gesture, ownerDescription) in skipped)
+                    {
+                        warningList.Add(
+                            $"In {contextName}, default '{gesture.Format()}' for '{descriptor.Id}' conflicts because {ownerDescription}; {remainingText} in {contextName}.");
+                    }
+                }
+            }
+        }
+
+        if (!strictMode && warningList.Count > 0)
+            warningList.Add("Edit keybindings in settings.json or run 'twyx --reset-keybindings' to restore defaults.");
+
+        warnings = warningList;
+        return new CommandKeyBindings(byContextAndGesture, byContextAndAction);
+    }
+
+    public bool TryGetAction(InputContext context, Key key, out KeyAction action)
     {
         var physical = KeyGesture.NormalizePhysicalKey(key);
         if (physical == KeyCode.Null)
         {
-            command = default;
+            action = default;
             return false;
         }
 
         var gesture = new KeyGesture(physical, key.IsCtrl, key.IsAlt, key.IsShift);
-        return _byGesture.TryGetValue(gesture, out command);
+        return _byContextAndGesture.TryGetValue((context, gesture), out action);
     }
 
-    private static bool TryApplyOverrides(
-        IReadOnlyDictionary<string, string?> overrides,
-        Dictionary<FileCommand, KeyGesture> merged,
-        HashSet<FileCommand> explicitlySet,
-        ref bool migratedNewFile,
-        ref List<string>? deferredWarnings,
-        [NotNullWhen(false)] out string? error)
+    public bool TryGetAction(InputContext context, KeyGesture gesture, out KeyAction action) =>
+        _byContextAndGesture.TryGetValue((context, gesture), out action);
+
+    public IReadOnlyList<KeyGesture> GetGestures(InputContext context, KeyAction action) =>
+        _byContextAndAction.TryGetValue((context, action), out var gestures)
+            ? gestures
+            : Array.Empty<KeyGesture>();
+
+    public KeyGesture? GetPrimaryGesture(InputContext context, KeyAction action) =>
+        _byContextAndAction.TryGetValue((context, action), out var gestures) && gestures.Length > 0
+            ? gestures[0]
+            : null;
+
+    public KeyGesture? GetGesture(FileCommand command) =>
+        GetPrimaryGesture(InputContext.Pane, KeyActionCatalog.GetAction(command));
+
+    public KeyGesture? GetGesture(NavigationCommand command) =>
+        GetPrimaryGesture(InputContext.Pane, KeyActionCatalog.GetAction(command));
+
+    public bool TryGetCommand(Key key, out FileCommand command)
     {
-        foreach (var (name, rawValue) in overrides)
+        if (TryGetAction(InputContext.Pane, key, out var action) &&
+            KeyActionCatalog.GetDescriptor(action).FileCommand is { } fileCommand)
         {
-            if (!CommandNames.TryGetValue(name, out var command))
-            {
-                error = $"Unknown keybinding command '{name}'.";
-                return false;
-            }
-
-            explicitlySet.Add(command);
-
-            if (rawValue is null)
-            {
-                merged.Remove(command);
-                continue;
-            }
-
-            if (!KeyGesture.TryParse(rawValue, out var gesture, out var parseError))
-            {
-                error = $"Invalid keybinding for '{name}': {parseError}";
-                return false;
-            }
-
-            if (command == FileCommand.NewFile && gesture == LegacyNewFileGesture)
-            {
-                merged[command] = FallbackGestures[FileCommand.NewFile];
-                migratedNewFile = true;
-                continue;
-            }
-
-            if (TryGetReservedShortcutDescription(gesture, out var reservedDescription))
-            {
-                merged.Remove(command);
-                deferredWarnings ??= [];
-                deferredWarnings.Add(
-                    $"{gesture.Format()} is reserved for {reservedDescription}. The '{name}' command was left unbound.");
-                continue;
-            }
-
-            merged[command] = gesture;
-        }
-
-        error = null;
-        return true;
-    }
-
-    private static bool TryGetReservedShortcutDescription(KeyGesture gesture, [NotNullWhen(true)] out string? description)
-    {
-        if (gesture == new KeyGesture(KeyCode.R, Ctrl: true))
-        {
-            description = "Refresh";
+            command = fileCommand;
             return true;
         }
 
-        if (KeyboardInput.IsQuitGesture(gesture))
-        {
-            description = "Quit";
-            return true;
-        }
-
-        if (KeyboardInput.IsDriveSelectorGesture(gesture))
-        {
-            description = gesture.Key == KeyCode.D1
-                ? "selecting a drive for the left pane"
-                : "selecting a drive for the right pane";
-            return true;
-        }
-
-        if (KeyboardInput.IsSortGesture(gesture))
-        {
-            description = gesture.Key switch
-            {
-                KeyCode.N => "sorting by Name",
-                KeyCode.T => "sorting by Type",
-                KeyCode.D => "sorting by Date",
-                KeyCode.S => "sorting by Size",
-                _ => "sorting"
-            };
-            return true;
-        }
-
-        description = null;
+        command = default;
         return false;
     }
 
-    private static void ResolveBackwardCompatibleConflicts(
-        Dictionary<FileCommand, KeyGesture> merged,
-        HashSet<FileCommand> explicitlySet,
-        bool migratedNewFile,
-        ref List<string>? deferredWarnings)
+    public bool TryGetNavigationCommand(Key key, out NavigationCommand command)
     {
-        if (migratedNewFile && merged.TryGetValue(FileCommand.NewFile, out var newFileDefault))
+        if (TryGetAction(InputContext.Pane, key, out var action) &&
+            KeyActionCatalog.GetDescriptor(action).NavigationCommand is { } navCommand)
         {
-            deferredWarnings ??= [];
-            if (TryFindConflictingCommand(merged, FileCommand.NewFile, newFileDefault, out var owner))
-            {
-                merged.Remove(FileCommand.NewFile);
-                deferredWarnings.Add(
-                    $"Legacy default 'Ctrl+N' for 'newFile' is now reserved for sorting by Name, and '{newFileDefault.Format()}' is already assigned to '{GetCommandName(owner)}'; 'newFile' was left unbound.");
-            }
-            else
-            {
-                deferredWarnings.Add(
-                    $"Legacy default 'Ctrl+N' for 'newFile' is now reserved for sorting by Name; using '{newFileDefault.Format()}' in memory without modifying the settings file.");
-            }
+            command = navCommand;
+            return true;
         }
 
-        foreach (var compatCommand in BackwardCompatibleDefaults)
-        {
-            if (!merged.TryGetValue(compatCommand, out var gesture))
-                continue;
-
-            var allowExplicitDefault = compatCommand == FileCommand.NewFile &&
-                                       FallbackGestures.TryGetValue(compatCommand, out var defaultGesture) &&
-                                       gesture == defaultGesture;
-            if (explicitlySet.Contains(compatCommand) && !allowExplicitDefault)
-                continue;
-
-            if (TryFindConflictingCommand(merged, compatCommand, gesture, out var owner) &&
-                explicitlySet.Contains(owner))
-            {
-                merged.Remove(compatCommand);
-                var commandName = GetCommandName(compatCommand);
-                deferredWarnings ??= [];
-                deferredWarnings.Add(
-                    $"Default key '{gesture.Format()}' for '{commandName}' is already assigned to '{GetCommandName(owner)}'; '{commandName}' was left unbound.");
-            }
-        }
-    }
-
-    private static bool TryFindConflictingCommand(
-        Dictionary<FileCommand, KeyGesture> merged,
-        FileCommand target,
-        KeyGesture gesture,
-        out FileCommand owner)
-    {
-        foreach (var (otherCommand, otherGesture) in merged)
-        {
-            if (otherCommand != target && otherGesture == gesture)
-            {
-                owner = otherCommand;
-                return true;
-            }
-        }
-
-        owner = default;
+        command = default;
         return false;
-    }
-
-    private static string GetCommandName(FileCommand command) =>
-        CommandJsonNames.TryGetValue(command, out var name) ? name : command.ToString();
-
-    private static bool TryValidateMergedBindings(
-        Dictionary<FileCommand, KeyGesture> merged,
-        [NotNullWhen(false)] out string? error)
-    {
-        var seen = new Dictionary<KeyGesture, FileCommand>();
-        foreach (var (command, gesture) in merged)
-        {
-            if (KeyboardInput.IsReserved(gesture))
-            {
-                error = $"Keybinding '{gesture.Format()}' for '{command}' conflicts with a reserved navigation or quit key.";
-                return false;
-            }
-
-            if (seen.TryGetValue(gesture, out var existing))
-            {
-                error = $"Keybinding '{gesture.Format()}' is assigned to both '{existing}' and '{command}'.";
-                return false;
-            }
-
-            seen[gesture] = command;
-        }
-
-        error = null;
-        return true;
     }
 }

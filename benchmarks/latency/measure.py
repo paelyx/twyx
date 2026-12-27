@@ -25,7 +25,10 @@ def supports_settings(exe):
 
 def uses_ctrl_quit(exe):
     terminal_dll = Path(exe).with_name("Paelyx.Twyx.Terminal.dll")
-    return terminal_dll.exists() and b"IsQuitGesture" in terminal_dll.read_bytes()
+    if not terminal_dll.exists():
+        return False
+    data = terminal_dll.read_bytes()
+    return b"IsQuitGesture" in data or b"KeyActionCatalog" in data
 
 
 def supports_drive_bar(exe):

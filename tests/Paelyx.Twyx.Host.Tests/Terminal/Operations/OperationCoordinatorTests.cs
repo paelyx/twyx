@@ -36,7 +36,7 @@ public class OperationCoordinatorTests
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
         });
 
-        ConfirmDialog.Show(app, "Delete?", new string('x', 500), "Delete").Should().BeTrue();
+        ConfirmDialog.Show(app, "Delete?", new string('x', 500), "Delete", TestSettings.Default).Should().BeTrue();
     }
 
     [Fact]
@@ -47,7 +47,7 @@ public class OperationCoordinatorTests
 
         // Pressing Enter immediately activates the default Cancel button
         app.Invoke(() => app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter)));
-        var confirmedByEnter = ConfirmDialog.Show(app, "Delete permanently?", "Delete?", "Delete permanently", "Cancel", defaultToCancel: true);
+        var confirmedByEnter = ConfirmDialog.Show(app, "Delete permanently?", "Delete?", "Delete permanently", TestSettings.Default, "Cancel", defaultToCancel: true);
         confirmedByEnter.Should().BeFalse();
 
         // Pressing Del repeatedly then Esc never confirms
@@ -57,7 +57,7 @@ public class OperationCoordinatorTests
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Delete | KeyCode.ShiftMask));
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
         });
-        var confirmedByRepeat = ConfirmDialog.Show(app, "Move to Recycle Bin?", "Recycle?", "Move to Recycle Bin", "Cancel", defaultToCancel: true);
+        var confirmedByRepeat = ConfirmDialog.Show(app, "Move to Recycle Bin?", "Recycle?", "Move to Recycle Bin", TestSettings.Default, "Cancel", defaultToCancel: true);
         confirmedByRepeat.Should().BeFalse();
 
         // Explicitly tabbing to confirm button and pressing Enter DOES confirm
@@ -66,7 +66,7 @@ public class OperationCoordinatorTests
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
         });
-        var confirmedExplicitly = ConfirmDialog.Show(app, "Move to Recycle Bin?", "Recycle?", "Move to Recycle Bin", "Cancel", defaultToCancel: true);
+        var confirmedExplicitly = ConfirmDialog.Show(app, "Move to Recycle Bin?", "Recycle?", "Move to Recycle Bin", TestSettings.Default, "Cancel", defaultToCancel: true);
         confirmedExplicitly.Should().BeTrue();
     }
 
@@ -85,12 +85,12 @@ public class OperationCoordinatorTests
             "Recycle Bin unavailable"));
 
         using var session = new NavigationSession(directory, (_, _) => new DirectoryListing([new("doc.txt", false)]));
-        using var window = new MainWindow(session, TerminalTheme.Default) { App = app };
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
         using var posted = new BlockingCollection<Action>();
         await session.StartAsync(posted.Add, window.NavigationChanged);
         while (posted.TryTake(out var action)) action();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default, ops, bin, posted.Add);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, bin, posted.Add);
         coordinator.HandleCommand(command);
         posted.TryTake(out var prepared, TimeSpan.FromSeconds(5)).Should().BeTrue();
         bin.Calls.Should().BeEmpty();
@@ -124,7 +124,7 @@ public class OperationCoordinatorTests
         var ops = new StubFileOperations();
         var bin = new StubRecycleBin(FileOperationResult.Success(FileOperationKind.Recycle));
         using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("doc.txt", false)]));
-        using var window = new MainWindow(session, TerminalTheme.Default) { App = app };
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
         using var posted = new BlockingCollection<Action>();
         session.Resize(10);
         await session.StartAsync(posted.Add, window.NavigationChanged);
@@ -134,7 +134,7 @@ public class OperationCoordinatorTests
         session.Active.IsParentSelected.Should().BeTrue();
         session.Active.SelectedEntry.Should().BeNull();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default, ops, bin, posted.Add);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, bin, posted.Add);
         coordinator.HandleCommand(command);
 
         coordinator.IsOperationRunning.Should().BeFalse();
@@ -162,7 +162,7 @@ public class OperationCoordinatorTests
                 ? new DirectoryListing([new("doc.txt", false), new(createdName, isDirectory)])
                 : new DirectoryListing([new("doc.txt", false)]);
         });
-        using var window = new MainWindow(session, TerminalTheme.Default) { App = app };
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
         using var posted = new BlockingCollection<Action>();
         session.Resize(10);
         await session.StartAsync(posted.Add, window.NavigationChanged);
@@ -172,7 +172,7 @@ public class OperationCoordinatorTests
         session.Active.IsParentSelected.Should().BeTrue();
         session.Active.SelectedEntry.Should().BeNull();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default, ops, null, posted.Add);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
         app.Invoke(() =>
         {
             ((NamePromptDialog)app.TopRunnableView!).InputField.Text = createdName;
@@ -206,12 +206,12 @@ public class OperationCoordinatorTests
         var startedGate = new ManualResetEventSlim(false);
         var ops = new BlockingCopyOperations(startedGate);
         using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("big.bin", false)]));
-        using var window = new MainWindow(session, TerminalTheme.Default) { App = app };
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
         var posted = new Queue<Action>();
         await session.StartAsync(posted.Enqueue, window.NavigationChanged);
         while (posted.Count > 0) posted.Dequeue()();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default, ops, null, action => app.Invoke(action));
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, action => app.Invoke(action));
 
         // Start a blocking Copy via DestinationDialog (edit to big.bi2 + Enter -> async probe confirms & launches!)
         app.Invoke(() =>
@@ -276,7 +276,7 @@ public class OperationCoordinatorTests
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
         });
 
-        MessageDialog.Show(app, "Copy Failed", "Access denied.\nSource: C:\\file.txt\nDestination: D:\\file.txt\n\nMore details");
+        MessageDialog.Show(app, "Copy Failed", "Access denied.\nSource: C:\\file.txt\nDestination: D:\\file.txt\n\nMore details", TestSettings.Default);
     }
 
     [Theory]
@@ -289,7 +289,8 @@ public class OperationCoordinatorTests
         using var posted = new BlockingCollection<Action>();
         using var dialog = new DestinationDialog("Move", "Move", @"C:\Work\a.txt", @"E:\Backup",
             path => path is @"E:\Backup" or @"E:\Backup\2026" or @"E:\out" ? PathProbeKind.Directory : PathProbeKind.Missing,
-            posted.Add);
+            posted.Add,
+            TestSettings.Default);
         app.Invoke(() =>
         {
             posted.TryTake(out var initial, TimeSpan.FromSeconds(5)).Should().BeTrue();
@@ -322,7 +323,7 @@ public class OperationCoordinatorTests
         using var posted = new BlockingCollection<Action>();
         using var dialog = new DestinationDialog("Copy", "Copy", @"C:\file.txt", @"E:\Long folder",
             path => path == @"E:\Long folder" ? PathProbeKind.Directory : PathProbeKind.Missing,
-            posted.Add, width: 32);
+            posted.Add, TestSettings.Default, width: 32);
 
         app.Invoke(() =>
         {
@@ -352,7 +353,7 @@ public class OperationCoordinatorTests
             release.Wait(TimeSpan.FromSeconds(5));
             finished.Set();
             return PathProbeKind.Missing;
-        }, app.Invoke);
+        }, app.Invoke, TestSettings.Default);
         app.Invoke(() =>
         {
             for (var i = 0; i < 10; i++)
@@ -383,7 +384,7 @@ public class OperationCoordinatorTests
         app.Keyboard.KeyBindings.Clear();
         using var posted = new BlockingCollection<Action>();
         using var dialog = new DestinationDialog("Copy", "Copy", @"C:\a.txt", @"E:\Backup",
-            _ => throw new IOException("Ошибка чтения"), posted.Add);
+            _ => throw new IOException("Ошибка чтения"), posted.Add, TestSettings.Default);
         app.Invoke(() =>
         {
             dialog.InputField.Text = "папка";
@@ -420,7 +421,8 @@ public class OperationCoordinatorTests
                     blockProbe.Wait(TimeSpan.FromSeconds(5));
                     return PathProbeKind.Missing;
                 },
-                action => app.Invoke(action));
+                action => app.Invoke(action),
+                TestSettings.Default);
 
             result.Should().BeNull();
         }
@@ -440,13 +442,13 @@ public class OperationCoordinatorTests
         var ops = new StubFileOperations();
         using var session = new NavigationSession(@"C:\Empty", (_, _) =>
             ops.CreateDirCalls.Count == 0 ? new DirectoryListing([]) : new DirectoryListing([new(folderName, true)]));
-        using var window = new MainWindow(session, TerminalTheme.Default) { App = app };
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
         using var posted = new BlockingCollection<Action>();
         await session.StartAsync(posted.Add, window.NavigationChanged);
         while (posted.TryTake(out var action)) action();
         session.Left.Cursor.Should().BeNull();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default, ops, null, posted.Add);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
         app.Invoke(() =>
         {
             ((NewFolderDialog)app.TopRunnableView!).InputField.Text = folderName;
@@ -479,7 +481,7 @@ public class OperationCoordinatorTests
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
         });
 
-        ConfirmDialog.Show(app, "Delete?", "Delete?\n\nFolder: sub\n\n" + new string('x', 90), "Delete");
+        ConfirmDialog.Show(app, "Delete?", "Delete?\n\nFolder: sub\n\n" + new string('x', 90), "Delete", TestSettings.Default);
         count.Should().Be(6);
         visible.Should().BeGreaterThanOrEqualTo(count);
     }
@@ -508,7 +510,7 @@ public class OperationCoordinatorTests
             app.Keyboard.RaiseKeyDownEvent(new Key(closeKey));
         });
 
-        ConfirmDialog.Show(app, "Delete?", "File: last.txt\n" + path, "Delete").Should().BeFalse();
+        ConfirmDialog.Show(app, "Delete?", "File: last.txt\n" + path, "Delete", TestSettings.Default).Should().BeFalse();
         reachedEnd.Should().BeTrue();
     }
 
@@ -547,7 +549,8 @@ public class OperationCoordinatorTests
         });
 
         MessageDialog.Show(app, "Move Failed",
-            "Move stopped.\n\nSource: C:\\file.txt\nDestination: D:\\file.txt\n\nRemaining original items (1):\nC:\\file.txt\nReason: Access denied.");
+            "Move stopped.\n\nSource: C:\\file.txt\nDestination: D:\\file.txt\n\nRemaining original items (1):\nC:\\file.txt\nReason: Access denied.",
+            TestSettings.Default);
     }
 
     [Theory]
@@ -560,12 +563,12 @@ public class OperationCoordinatorTests
         app.Driver!.SetScreenSize(80, 24);
         var ops = new StubFileOperations { ConflictOnFirstFolder = true };
         using var session = new NavigationSession(@"C:\Empty", (_, _) => new DirectoryListing([]));
-        using var window = new MainWindow(session, TerminalTheme.Default) { App = app };
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
         using var posted = new BlockingCollection<Action>();
         await session.StartAsync(posted.Add, window.NavigationChanged);
         while (posted.TryTake(out var action)) action();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default, ops, null, posted.Add);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
         void Submit(string name)
         {
             ((NewFolderDialog)app.TopRunnableView!).InputField.Text = name;
@@ -642,9 +645,9 @@ public class OperationCoordinatorTests
 
         if (transfer)
             DestinationDialog.Show(app, "Move", "Move", @"C:\a.txt", Path.Combine(folder, "sub"),
-                path => path == folder ? PathProbeKind.Directory : PathProbeKind.Missing, posted.Add).Should().BeNull();
+                path => path == folder ? PathProbeKind.Directory : PathProbeKind.Missing, posted.Add, TestSettings.Default).Should().BeNull();
         else
-            NewFolderDialog.Show(app, folder).Should().BeNull();
+            NewFolderDialog.Show(app, folder, TestSettings.Default).Should().BeNull();
 
         preview.Should().Be(expected);
     }
@@ -684,7 +687,7 @@ public class OperationCoordinatorTests
             }
         };
 
-        MessageDialog.Show(app, "Failed", "Summary", paths);
+        MessageDialog.Show(app, "Failed", "Summary", TestSettings.Default, paths: paths);
         pages.Should().Equal("Failed (1/3)", "Failed (2/3)", "Failed (3/3)");
     }
 
@@ -695,9 +698,9 @@ public class OperationCoordinatorTests
         app.Keyboard.KeyBindings.Clear();
         using var started = new ManualResetEventSlim();
         using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("big.bin", false)]));
-        using var window = new MainWindow(session, TerminalTheme.Default) { App = app };
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
         await session.StartAsync(action => action(), window.NavigationChanged);
-        using var coordinator = new OperationCoordinator(app, session, window, TerminalSettings.Default,
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default,
             new BlockingCopyOperations(started), null, app.Invoke);
         app.Invoke(() =>
         {
