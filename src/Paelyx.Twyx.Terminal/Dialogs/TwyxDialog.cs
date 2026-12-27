@@ -431,10 +431,12 @@ internal abstract class TwyxDialog : Dialog
     private void RunNestedModal(Action show)
     {
         var previousFocus = MostFocused;
+        string? previousText = null;
         int? selectedStart = null;
         int? insertionPoint = null;
         if (previousFocus is TextField tf)
         {
+            previousText = tf.Text;
             selectedStart = tf.SelectedStart;
             insertionPoint = tf.InsertionPoint;
         }
@@ -458,8 +460,24 @@ internal abstract class TwyxDialog : Dialog
 
         if (previousFocus is not null && previousFocus.CanFocus)
         {
+            int? targetSelectedStart = null;
+            int? targetCaret = null;
+            if (previousFocus is TextField tfAfter)
+            {
+                if (string.Equals(tfAfter.Text, previousText, StringComparison.Ordinal))
+                {
+                    targetSelectedStart = selectedStart;
+                    targetCaret = insertionPoint;
+                }
+                else
+                {
+                    targetSelectedStart = tfAfter.SelectedStart;
+                    targetCaret = tfAfter.InsertionPoint;
+                }
+            }
+
             previousFocus.SetFocus();
-            if (previousFocus is TextField restoredTf && selectedStart is int selStart && insertionPoint is int caret)
+            if (previousFocus is TextField restoredTf && targetSelectedStart is int selStart && targetCaret is int caret)
             {
                 restoredTf.SelectedStart = selStart;
                 restoredTf.InsertionPoint = caret;

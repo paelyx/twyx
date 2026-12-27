@@ -384,7 +384,6 @@ public class KeybindingsHelpDialogTests
         var shrinkChecked = false;
         var expandChecked = false;
         var phase = 0;
-        var selectedBeforeShrink = 0;
 
         app.Iteration += (_, _) =>
         {
@@ -393,10 +392,13 @@ public class KeybindingsHelpDialogTests
 
             if (phase == 0)
             {
-                for (var i = 0; i < 10; i++)
+                var source = dialog.ListView.Source!.ToList();
+                var targetIndex = Enumerable.Range(0, source.Count)
+                    .First(i => (source[i]?.ToString() ?? "").Contains("Open drive D:", StringComparison.Ordinal));
+                for (var i = 0; i < targetIndex; i++)
                     app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorDown));
-                selectedBeforeShrink = dialog.ListView.SelectedItem!.Value;
-                selectedBeforeShrink.Should().Be(10);
+                dialog.ListView.SelectedItem.Should().Be(targetIndex);
+                (source[targetIndex]?.ToString() ?? "").Should().Contain("Open drive D:");
 
                 app.Driver!.SetScreenSize(40, 12);
                 phase = 1;
@@ -416,15 +418,19 @@ public class KeybindingsHelpDialogTests
 
                 var listWidth = dialog.ListView.Viewport.Width;
                 listWidth.Should().BePositive();
-                var source = dialog.ListView.Source!;
+                var source = dialog.ListView.Source!.ToList();
                 for (var i = 0; i < source.Count; i++)
                 {
-                    var text = source.ToList()[i]?.ToString() ?? "";
+                    var text = source[i]?.ToString() ?? "";
                     TerminalText.MeasureColumns(text).Should().BeLessThanOrEqualTo(listWidth);
                 }
 
                 dialog.ListView.SelectedItem.Should().HaveValue();
-                dialog.ListView.SelectedItem!.Value.Should().BePositive();
+                var shrunkSelected = dialog.ListView.SelectedItem!.Value;
+                (source[shrunkSelected]?.ToString() ?? "").Should().Contain("Open drive D:");
+                shrunkSelected.Should().BeInRange(
+                    dialog.ListView.Viewport.Y,
+                    dialog.ListView.Viewport.Y + dialog.ListView.Viewport.Height - 1);
                 shrinkChecked = true;
 
                 app.Driver!.SetScreenSize(100, 30);
@@ -441,7 +447,12 @@ public class KeybindingsHelpDialogTests
                 dialog.Frame.Width.Should().BeGreaterThan(36);
                 dialog.Frame.Height.Should().BeGreaterThan(10);
                 dialog.ListView.SelectedItem.Should().HaveValue();
-                dialog.ListView.SelectedItem!.Value.Should().BePositive();
+                var expandedSelected = dialog.ListView.SelectedItem!.Value;
+                var expandedSource = dialog.ListView.Source!.ToList();
+                (expandedSource[expandedSelected]?.ToString() ?? "").Should().Contain("Open drive D:");
+                expandedSelected.Should().BeInRange(
+                    dialog.ListView.Viewport.Y,
+                    dialog.ListView.Viewport.Y + dialog.ListView.Viewport.Height - 1);
                 expandChecked = true;
 
                 app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));

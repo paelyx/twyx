@@ -14,9 +14,10 @@ internal sealed class SettingsFileStore
     private readonly bool _hasCustomReadAllBytes;
     private readonly Action<string, byte[]> _writeTempFile;
     private readonly Action<string, string> _moveNewFile;
-    private readonly Action<string, string> _replaceExistingFile;
+    private readonly Action<string, string, string> _replaceExistingFile;
     private readonly Action<string> _deleteFile;
     private readonly Action<string>? _beforeReplace;
+    private readonly Action<string>? _beforeRollback;
 
     internal SettingsFileStore(
         Func<string, bool>? fileExists = null,
@@ -24,9 +25,10 @@ internal sealed class SettingsFileStore
         Func<string, byte[]>? readAllBytes = null,
         Action<string, byte[]>? writeTempFile = null,
         Action<string, string>? moveNewFile = null,
-        Action<string, string>? replaceExistingFile = null,
+        Action<string, string, string>? replaceExistingFile = null,
         Action<string>? deleteFile = null,
-        Action<string>? beforeReplace = null)
+        Action<string>? beforeReplace = null,
+        Action<string>? beforeRollback = null)
     {
         _fileExists = fileExists ?? File.Exists;
         _createDirectory = createDirectory ?? (dir => Directory.CreateDirectory(dir));
@@ -34,9 +36,10 @@ internal sealed class SettingsFileStore
         _readAllBytes = readAllBytes ?? File.ReadAllBytes;
         _writeTempFile = writeTempFile ?? WriteAndFlushFile;
         _moveNewFile = moveNewFile ?? ((src, dst) => File.Move(src, dst, overwrite: false));
-        _replaceExistingFile = replaceExistingFile ?? ((src, dst) => File.Move(src, dst, overwrite: true));
+        _replaceExistingFile = replaceExistingFile ?? ((src, dst, backup) => File.Replace(src, dst, backup, ignoreMetadataErrors: true));
         _deleteFile = deleteFile ?? File.Delete;
         _beforeReplace = beforeReplace;
+        _beforeRollback = beforeRollback;
     }
 
     public bool TryEnsureSettingsFileExists(string path, byte[] defaultBytes, out string? error)
@@ -217,11 +220,18 @@ internal sealed class SettingsFileStore
                 return false;
             }
 
+            var backupPath = CreateBackupPath(path);
             try
             {
-                _replaceExistingFile(tempPath, path);
+                _replaceExistingFile(tempPath, path, backupPath);
                 tempPath = null;
-                return true;
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                stage = "write settings file";
+                error = "The settings file was removed or moved before the reset could be published.";
+                remediation = "Close any editor or sync tool modifying settings.json and retry 'twyx --reset-keybindings'.";
+                return false;
             }
             catch (UnauthorizedAccessException)
             {
@@ -237,40 +247,42 @@ internal sealed class SettingsFileStore
                 remediation = "Verify file permissions and disk space, then retry 'twyx --reset-keybindings'.";
                 return false;
             }
+
+            if (!TryReadDisplacedBackup(backupPath, out var displacedBytes, out var backupReadError))
+            {
+                stage = "write settings file";
+                error = $"The settings file was replaced, but the displaced backup at '{backupPath}' could not be verified ({backupReadError}).";
+                remediation = "Inspect both files to ensure no recent changes were lost, then retry 'twyx --reset-keybindings'.";
+                return false;
+            }
+
+            if (displacedBytes!.AsSpan().SequenceEqual(originalBytes))
+            {
+                TryDeleteQuietly(backupPath);
+                return true;
+            }
+
+            // A concurrent writer replaced or modified the file between verification and File.Replace.
+            // The displaced newer version is safely preserved in backupPath; restore it without overwriting
+            // any even newer changes written after our replace.
+            _beforeRollback?.Invoke(path);
+            stage = "write settings file";
+            remediation = "Close any editor or sync tool modifying settings.json and retry 'twyx --reset-keybindings'.";
+
+            if (TryRestoreDisplacedBackup(path, backupPath, updatedBytes, out var preservedPath))
+            {
+                error = "The settings file was modified concurrently during publish; the newer version was restored and the reset was aborted.";
+                return false;
+            }
+
+            error = $"The settings file was modified concurrently during publish; a concurrent version was preserved at '{preservedPath ?? backupPath}' without overwriting newer changes.";
+            return false;
         }
         finally
         {
             lockStream?.Dispose();
             if (tempPath is not null)
                 TryDeleteQuietly(tempPath);
-        }
-    }
-
-    public bool TryReplaceAtomically(string path, byte[] content, out string? error)
-    {
-        var tempPath = CreateTempPath(path);
-        try
-        {
-            var directory = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(directory))
-                _createDirectory(directory);
-
-            _writeTempFile(tempPath, content);
-            _replaceExistingFile(tempPath, path);
-            error = null;
-            return true;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            TryDeleteQuietly(tempPath);
-            error = "Access denied while replacing settings file.";
-            return false;
-        }
-        catch (Exception ex) when (ex is IOException or NotSupportedException or ArgumentException)
-        {
-            TryDeleteQuietly(tempPath);
-            error = FormatEnglishIoReason("replace", ex);
-            return false;
         }
     }
 
@@ -311,6 +323,69 @@ internal sealed class SettingsFileStore
         var directory = Path.GetDirectoryName(targetPath);
         var fileName = $"{Path.GetFileName(targetPath)}.{Guid.NewGuid():N}.tmp";
         return string.IsNullOrEmpty(directory) ? fileName : Path.Combine(directory, fileName);
+    }
+
+    private static string CreateBackupPath(string targetPath)
+    {
+        var directory = Path.GetDirectoryName(targetPath);
+        var fileName = $"{Path.GetFileName(targetPath)}.{Guid.NewGuid():N}.bak";
+        return string.IsNullOrEmpty(directory) ? fileName : Path.Combine(directory, fileName);
+    }
+
+    private static bool TryReadDisplacedBackup(string backupPath, out byte[]? bytes, out string? error)
+    {
+        try
+        {
+            using var stream = new FileStream(backupPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            bytes = ReadAllBytesFromStream(stream);
+            error = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            bytes = null;
+            error = FormatEnglishIoReason("verify backup", ex);
+            return false;
+        }
+    }
+
+    private bool TryRestoreDisplacedBackup(
+        string targetPath,
+        string backupPath,
+        byte[] publishedBytes,
+        out string? preservedPath)
+    {
+        preservedPath = backupPath;
+        try
+        {
+            // Refuse to overwrite targetPath if another writer already saved an even newer version.
+            using (var targetStream = new FileStream(targetPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var currentTargetBytes = ReadAllBytesFromStream(targetStream);
+                if (!currentTargetBytes.AsSpan().SequenceEqual(publishedBytes))
+                    return false;
+            }
+
+            var rollbackBackupPath = CreateBackupPath(targetPath);
+            _replaceExistingFile(backupPath, targetPath, rollbackBackupPath);
+
+            if (TryReadDisplacedBackup(rollbackBackupPath, out var displacedDuringRollback, out _) &&
+                displacedDuringRollback!.AsSpan().SequenceEqual(publishedBytes))
+            {
+                TryDeleteQuietly(rollbackBackupPath);
+                preservedPath = null;
+                return true;
+            }
+
+            // A third concurrent write arrived right before rollback; keep it intact in rollbackBackupPath.
+            preservedPath = rollbackBackupPath;
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            // Leave backupPath intact so the user's concurrent edit is never lost.
+            return false;
+        }
     }
 
     private static void WriteAndFlushFile(string path, byte[] content)

@@ -306,7 +306,7 @@ public class SettingsPathAndResetTests : IDisposable
 
         // 3. Atomic replace failure on existing file leaves original intact and removes temp file
         var replaceFailStore = new SettingsFileStore(
-            replaceExistingFile: (_, _) => throw new IOException("Simulated replace failure"));
+            replaceExistingFile: (_, _, _) => throw new IOException("Simulated replace failure"));
         var replaceResult = KeybindingsResetter.Reset(env, replaceFailStore);
         replaceResult.Succeeded.Should().BeFalse();
         replaceResult.Stage.Should().Be("write settings file");
@@ -371,6 +371,82 @@ public class SettingsPathAndResetTests : IDisposable
         var deleteResult = KeybindingsResetter.Reset(env, deleteBeforeReplaceStore);
         deleteResult.Succeeded.Should().BeFalse();
         deleteResult.Error.Should().Contain("removed");
+        File.Exists(OverrideSettingsPath).Should().BeFalse();
+        Directory.GetFiles(_overrideDir).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Reset_DetectsAndPreservesConcurrentEditorSaveOrDeleteAfterVerificationBeforeFileReplace()
+    {
+        Directory.CreateDirectory(_overrideDir);
+        var env = SettingsPathEnvironment.ForTest(_appDir, _overrideDir, _appDataDir);
+
+        var v1Bytes = """{ "schemaVersion": 1, "extra": 1, "keybindings": { "copy": "F9" } }"""u8.ToArray();
+        var v2Bytes = """{ "schemaVersion": 1, "extra": 2, "keybindings": { "copy": "F9" } }"""u8.ToArray();
+        var v3Bytes = """{ "schemaVersion": 1, "extra": 3, "keybindings": { "copy": "F9" } }"""u8.ToArray();
+
+        // 1. Editor atomically saves extra: 2 AFTER VerifyTargetUnchanged exits, immediately before File.Replace
+        File.WriteAllBytes(OverrideSettingsPath, v1Bytes);
+        var firstReplace = true;
+        var postVerifyEditorRaceStore = new SettingsFileStore(
+            replaceExistingFile: (src, dst, backup) =>
+            {
+                if (firstReplace)
+                {
+                    firstReplace = false;
+                    var editorTemp = Path.Combine(_overrideDir, "editor-post-verify.tmp");
+                    File.WriteAllBytes(editorTemp, v2Bytes);
+                    File.Move(editorTemp, dst, overwrite: true);
+                }
+
+                File.Replace(src, dst, backup, ignoreMetadataErrors: true);
+            });
+        var postVerifyResult = KeybindingsResetter.Reset(env, postVerifyEditorRaceStore);
+        postVerifyResult.Succeeded.Should().BeFalse();
+        postVerifyResult.Error.Should().Contain("modified concurrently");
+        postVerifyResult.Remediation.Should().Contain("--reset-keybindings");
+        File.ReadAllBytes(OverrideSettingsPath).Should().Equal(v2Bytes);
+        Directory.GetFiles(_overrideDir).Should().Equal(OverrideSettingsPath);
+
+        // 2. Double race: editor saves extra: 2 before File.Replace AND extra: 3 before rollback
+        //    Reset must NOT overwrite extra: 3 and must preserve extra: 2 in the reported backup file.
+        File.WriteAllBytes(OverrideSettingsPath, v1Bytes);
+        var doubleRaceFirst = true;
+        var doubleRaceStore = new SettingsFileStore(
+            replaceExistingFile: (src, dst, backup) =>
+            {
+                if (doubleRaceFirst)
+                {
+                    doubleRaceFirst = false;
+                    var editorTemp = Path.Combine(_overrideDir, "editor-v2.tmp");
+                    File.WriteAllBytes(editorTemp, v2Bytes);
+                    File.Move(editorTemp, dst, overwrite: true);
+                }
+
+                File.Replace(src, dst, backup, ignoreMetadataErrors: true);
+            },
+            beforeRollback: path => File.WriteAllBytes(path, v3Bytes));
+        var doubleRaceResult = KeybindingsResetter.Reset(env, doubleRaceStore);
+        doubleRaceResult.Succeeded.Should().BeFalse();
+        doubleRaceResult.Error.Should().Contain("preserved at");
+        File.ReadAllBytes(OverrideSettingsPath).Should().Equal(v3Bytes);
+        var backupFiles = Directory.GetFiles(_overrideDir, "settings.json.*.bak");
+        backupFiles.Should().ContainSingle();
+        doubleRaceResult.Error.Should().Contain(backupFiles[0]);
+        File.ReadAllBytes(backupFiles[0]).Should().Equal(v2Bytes);
+        File.Delete(backupFiles[0]);
+
+        // 3. Editor deletes settings.json AFTER VerifyTargetUnchanged exits, immediately before File.Replace
+        File.WriteAllBytes(OverrideSettingsPath, v1Bytes);
+        var postVerifyDeleteStore = new SettingsFileStore(
+            replaceExistingFile: (src, dst, backup) =>
+            {
+                File.Delete(dst);
+                File.Replace(src, dst, backup, ignoreMetadataErrors: true);
+            });
+        var postVerifyDeleteResult = KeybindingsResetter.Reset(env, postVerifyDeleteStore);
+        postVerifyDeleteResult.Succeeded.Should().BeFalse();
+        postVerifyDeleteResult.Error.Should().Contain("removed");
         File.Exists(OverrideSettingsPath).Should().BeFalse();
         Directory.GetFiles(_overrideDir).Should().BeEmpty();
     }

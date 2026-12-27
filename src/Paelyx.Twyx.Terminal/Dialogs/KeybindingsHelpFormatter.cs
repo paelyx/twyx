@@ -7,33 +7,40 @@ internal static class KeybindingsHelpFormatter
     public static List<string> BuildLines(
         CommandKeyBindings bindings,
         IReadOnlySet<FileCommand> availableCommands,
+        int innerWidth) =>
+        BuildEntries(bindings, availableCommands, innerWidth).ConvertAll(static line => line.Text);
+
+    public static List<KeybindingsHelpLine> BuildEntries(
+        CommandKeyBindings bindings,
+        IReadOnlySet<FileCommand> availableCommands,
         int innerWidth)
     {
         var width = Math.Max(8, innerWidth);
-        var sections = BuildSections(bindings, availableCommands);
-        var lines = new List<string>();
+        var sections = BuildDetailedSections(bindings, availableCommands);
+        var lines = new List<KeybindingsHelpLine>();
 
         if (sections.Count == 0)
         {
-            lines.AddRange(Rendering.TerminalText.Wrap("No keyboard shortcuts are currently bound.", width));
-            lines.AddRange(Rendering.TerminalText.Wrap("Run 'twyx --reset-keybindings' to restore defaults.", width));
+            AppendWrapped(lines, "No keyboard shortcuts are currently bound.", width, "empty:0");
+            AppendWrapped(lines, "Run 'twyx --reset-keybindings' to restore defaults.", width, "empty:1");
             return lines;
         }
 
         for (var s = 0; s < sections.Count; s++)
         {
             if (s > 0)
-                lines.Add("");
+                lines.Add(new KeybindingsHelpLine("", $"sep:{s}", 0));
 
             var (title, entries) = sections[s];
-            lines.AddRange(Rendering.TerminalText.Wrap($"{title}:", width));
+            AppendWrapped(lines, $"{title}:", width, $"group:{title}");
 
             var maxKeysWidth = entries.Max(static e => Rendering.TerminalText.MeasureColumns(e.KeysText));
             var columnWidth = Math.Min(maxKeysWidth, Math.Max(10, width / 3));
 
-            foreach (var (keysText, description) in entries)
+            foreach (var entry in entries)
             {
-                FormatEntry(lines, keysText, description, columnWidth, width);
+                var entryKey = $"action:{entry.Action}|{entry.Description}";
+                FormatEntry(lines, entry.KeysText, entry.Description, columnWidth, width, entryKey, entry.Action);
             }
         }
 
@@ -42,14 +49,20 @@ internal static class KeybindingsHelpFormatter
 
     internal static List<(string GroupTitle, List<(string KeysText, string Description)> Entries)> BuildSections(
         CommandKeyBindings bindings,
+        IReadOnlySet<FileCommand> availableCommands) =>
+        BuildDetailedSections(bindings, availableCommands)
+            .ConvertAll(static s => (s.GroupTitle, s.Entries.ConvertAll(static e => (e.KeysText, e.Description))));
+
+    private static List<(string GroupTitle, List<(KeyAction Action, string KeysText, string Description)> Entries)> BuildDetailedSections(
+        CommandKeyBindings bindings,
         IReadOnlySet<FileCommand> availableCommands)
     {
         var hasAnyOperation = availableCommands.Any(static c => c != FileCommand.GoToPath);
-        var sections = new List<(string, List<(string, string)>)>();
+        var sections = new List<(string, List<(KeyAction, string, string)>)>();
 
         foreach (var group in KeyActionCatalog.HelpGroups)
         {
-            var entries = new List<(string KeysText, string Description)>();
+            var entries = new List<(KeyAction Action, string KeysText, string Description)>();
 
             foreach (var descriptor in KeyActionCatalog.All)
             {
@@ -80,7 +93,7 @@ internal static class KeybindingsHelpFormatter
     }
 
     private static void AppendActionEntries(
-        List<(string KeysText, string Description)> entries,
+        List<(KeyAction Action, string KeysText, string Description)> entries,
         CommandKeyBindings bindings,
         KeyActionDescriptor descriptor)
     {
@@ -106,7 +119,7 @@ internal static class KeybindingsHelpFormatter
         if (activeByContext.Count == applicableContexts.Count &&
             activeByContext.All(pair => string.Equals(pair.KeysText, firstKeys, StringComparison.Ordinal)))
         {
-            entries.Add((firstKeys, descriptor.Description));
+            entries.Add((descriptor.Action, firstKeys, descriptor.Description));
             return;
         }
 
@@ -125,16 +138,29 @@ internal static class KeybindingsHelpFormatter
         foreach (var (keysText, contextNames) in grouped)
         {
             var qualifiedDescription = $"{descriptor.Description} ({string.Join(", ", contextNames)})";
-            entries.Add((keysText, qualifiedDescription));
+            entries.Add((descriptor.Action, keysText, qualifiedDescription));
         }
     }
 
+    private static void AppendWrapped(
+        List<KeybindingsHelpLine> lines,
+        string text,
+        int width,
+        string entryKey)
+    {
+        var wrapped = Rendering.TerminalText.Wrap(text, width);
+        for (var i = 0; i < wrapped.Count; i++)
+            lines.Add(new KeybindingsHelpLine(wrapped[i], entryKey, i));
+    }
+
     private static void FormatEntry(
-        List<string> lines,
+        List<KeybindingsHelpLine> lines,
         string keysText,
         string description,
         int columnWidth,
-        int maxWidth)
+        int maxWidth,
+        string entryKey,
+        KeyAction action)
     {
         const string indent = "  ";
         const string gap = "  ";
@@ -144,7 +170,7 @@ internal static class KeybindingsHelpFormatter
         if (keysCols <= columnWidth && indent.Length + columnWidth + gap.Length + descCols <= maxWidth)
         {
             var padding = new string(' ', columnWidth - keysCols);
-            lines.Add($"{indent}{keysText}{padding}{gap}{description}");
+            lines.Add(new KeybindingsHelpLine($"{indent}{keysText}{padding}{gap}{description}", entryKey, 0, action));
             return;
         }
 
@@ -153,21 +179,22 @@ internal static class KeybindingsHelpFormatter
         {
             var wrappedDesc = Rendering.TerminalText.Wrap(description, descBudget);
             var padding = new string(' ', columnWidth - keysCols);
-            lines.Add($"{indent}{keysText}{padding}{gap}{wrappedDesc[0]}");
+            lines.Add(new KeybindingsHelpLine($"{indent}{keysText}{padding}{gap}{wrappedDesc[0]}", entryKey, 0, action));
             var continuationIndent = new string(' ', indent.Length + columnWidth + gap.Length);
             for (var i = 1; i < wrappedDesc.Count; i++)
-                lines.Add(continuationIndent + wrappedDesc[i]);
+                lines.Add(new KeybindingsHelpLine(continuationIndent + wrappedDesc[i], entryKey, i, action));
             return;
         }
 
         // Narrow screen or very long shortcut list: put keys on wrapped line(s) followed by indented description.
+        var offset = 0;
         var wrappedKeys = Rendering.TerminalText.Wrap(keysText, Math.Max(4, maxWidth - indent.Length));
         foreach (var line in wrappedKeys)
-            lines.Add(indent + line);
+            lines.Add(new KeybindingsHelpLine(indent + line, entryKey, offset++, action));
 
         var descIndent = "    ";
         var wrappedNarrowDesc = Rendering.TerminalText.Wrap(description, Math.Max(4, maxWidth - descIndent.Length));
         foreach (var line in wrappedNarrowDesc)
-            lines.Add(descIndent + line);
+            lines.Add(new KeybindingsHelpLine(descIndent + line, entryKey, offset++, action));
     }
 }

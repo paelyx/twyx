@@ -392,6 +392,56 @@ public class GoToPathDialogTests
         session.Active.Path.Should().Be(@"D:\Start\Docs");
     }
 
+    [Fact]
+    public async Task CompletionArrivingWhileHelpIsOpen_PreservesCompletedCaretPositionForNextSegment()
+    {
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"D:\Start", (_, _) => new DirectoryListing([new("Projects", true)]),
+            probe: (_, _) => new(PathTarget.Directory));
+        await session.StartAsync(posted.Add, () => { });
+        Next(posted)();
+
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(80, 24);
+        using var navigation = session.TryBeginGoToPath()!;
+        using var dialog = new GoToPathDialog(navigation, TestSettings.Default);
+
+        Action? matchCallback = null;
+        string? textAfterTypingNextSegment = null;
+        var inputFocusedAfterHelp = false;
+
+        app.Iteration += (_, _) =>
+        {
+            if (app.TopRunnableView is not KeybindingsHelpDialog || matchCallback is null)
+                return;
+
+            var deliver = matchCallback;
+            matchCallback = null;
+            deliver();
+            dialog.InputField.Text.Should().Be(@"Projects\");
+
+            Press(app, KeyCode.Esc);
+        };
+
+        app.Invoke(() =>
+        {
+            app.RaisePasteEvent("Pro");
+            Press(app, KeyCode.Tab);
+            matchCallback = Next(posted);
+            Press(app, KeyCode.F1);
+
+            inputFocusedAfterHelp = dialog.InputField.HasFocus;
+            Press(app, (KeyCode)'x');
+            textAfterTypingNextSegment = dialog.InputField.Text;
+            Press(app, KeyCode.Esc);
+        });
+
+        app.Run(dialog);
+
+        inputFocusedAfterHelp.Should().BeTrue();
+        textAfterTypingNextSegment.Should().Be(@"Projects\x");
+    }
+
     private static object Snapshot(DirectoryPane pane) =>
         new { pane.Path, pane.VisibleListing, pane.SelectedEntry, pane.Cursor, pane.Top, pane.ContentVersion, pane.UserNavigationVersion };
 

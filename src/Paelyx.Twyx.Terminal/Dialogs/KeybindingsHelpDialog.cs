@@ -12,6 +12,7 @@ internal sealed class KeybindingsHelpDialog : TwyxDialog
 {
     private readonly ListView _list;
     private readonly Button _closeButton;
+    private List<KeybindingsHelpLine> _lines;
     private int _renderedWidth;
     private IApplication? _subscribedApp;
 
@@ -29,9 +30,10 @@ internal sealed class KeybindingsHelpDialog : TwyxDialog
     {
         var initialWidth = Math.Max(8, width - 6);
         _renderedWidth = initialWidth;
-        var lines = KeybindingsHelpFormatter.BuildLines(settings.KeyBindings, availableCommands, initialWidth);
+        _lines = KeybindingsHelpFormatter.BuildEntries(settings.KeyBindings, availableCommands, initialWidth);
+        var texts = _lines.ConvertAll(static line => line.Text);
 
-        _list = (ListView)AddMessage(lines, height, alwaysScrollable: true);
+        _list = (ListView)AddMessage(texts, height, alwaysScrollable: true);
 
         _closeButton = new Button { Text = "Close" };
         _closeButton.Accepting += (_, args) =>
@@ -122,22 +124,57 @@ internal sealed class KeybindingsHelpDialog : TwyxDialog
         if (targetWidth == _renderedWidth || availableWidth <= 0)
             return;
 
-        var oldCount = _list.Source?.Count ?? 0;
+        var oldCount = _lines.Count;
         var oldSelected = _list.SelectedItem ?? 0;
-        var lines = KeybindingsHelpFormatter.BuildLines(Settings.KeyBindings, AvailableCommands, targetWidth);
+        var selectedLine = oldSelected >= 0 && oldSelected < _lines.Count
+            ? _lines[oldSelected]
+            : (KeybindingsHelpLine?)null;
+
+        var newLines = KeybindingsHelpFormatter.BuildEntries(Settings.KeyBindings, AvailableCommands, targetWidth);
+        var texts = newLines.ConvertAll(static line => line.Text);
         _renderedWidth = targetWidth;
-        _list.SetSource(new ObservableCollection<string>(lines));
-        if (lines.Count > 0)
+        _lines = newLines;
+        _list.SetSource(new ObservableCollection<string>(texts));
+        if (newLines.Count > 0)
         {
-            var nextSelected = oldCount > 1
-                ? Math.Clamp((int)Math.Round((double)oldSelected * (lines.Count - 1) / (oldCount - 1)), 0, lines.Count - 1)
-                : 0;
-            _list.SelectedItem = nextSelected;
+            _list.SelectedItem = FindPreservedSelection(newLines, selectedLine, oldSelected, oldCount);
             _list.EnsureSelectedItemVisible();
         }
 
-        UpdateMessageCaptions(lines);
+        UpdateMessageCaptions(texts);
         SetNeedsDraw();
+    }
+
+    private static int FindPreservedSelection(
+        List<KeybindingsHelpLine> newLines,
+        KeybindingsHelpLine? previous,
+        int oldSelected,
+        int oldCount)
+    {
+        if (previous is { } prev)
+        {
+            var exact = newLines.FindIndex(line =>
+                string.Equals(line.EntryKey, prev.EntryKey, StringComparison.Ordinal) &&
+                line.LineOffsetInEntry == prev.LineOffsetInEntry);
+            if (exact >= 0)
+                return exact;
+
+            var sameEntry = newLines.FindIndex(line =>
+                string.Equals(line.EntryKey, prev.EntryKey, StringComparison.Ordinal));
+            if (sameEntry >= 0)
+                return sameEntry;
+
+            if (prev.Action is { } action)
+            {
+                var sameAction = newLines.FindIndex(line => line.Action == action);
+                if (sameAction >= 0)
+                    return sameAction;
+            }
+        }
+
+        return oldCount > 1
+            ? Math.Clamp((int)Math.Round((double)oldSelected * (newLines.Count - 1) / (oldCount - 1)), 0, newLines.Count - 1)
+            : 0;
     }
 
     protected override void Dispose(bool disposing)
