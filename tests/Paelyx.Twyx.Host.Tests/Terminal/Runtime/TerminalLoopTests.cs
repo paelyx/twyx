@@ -187,6 +187,33 @@ public class TerminalLoopTests
     }
 
     [Fact]
+    public void Write_DriveFrameUsesCursorColorAndResetsLinesEvenOnPartialUpdates()
+    {
+        using var output = HeadlessTerminal.Create(() => new PaneOutput());
+        var buffer = new OutputBufferImpl();
+        buffer.SetSize(6, 1);
+        var theme = TerminalTheme.Default;
+        buffer.CurrentAttribute = theme.Cursor;
+        buffer.AddStr("▊");
+        buffer.CurrentAttribute = theme.DriveFrame;
+        buffer.AddStr(" D: ");
+        buffer.CurrentAttribute = theme.Accent;
+        buffer.AddStr("▎");
+
+        output.Write(buffer);
+
+        const string start = "\e[4:2;53m\e[58:2::244:227:161m";
+        const string end = "\e[24;55;59m";
+        output.GetLastOutput().Should().Contain(start + " D: ").And.Contain(end + "▎");
+
+        buffer.Move(2, 0);
+        buffer.CurrentAttribute = theme.DriveFrame;
+        buffer.AddStr("E");
+        output.Write(buffer);
+        output.GetLastOutput().Should().Contain(start + "E").And.Contain(end + "▎");
+    }
+
+    [Fact]
     public void Write_RetriesTheWholeBufferAfterAnOutputFailure()
     {
         using var output = HeadlessTerminal.Create(() => new PaneOutput());

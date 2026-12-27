@@ -1,16 +1,37 @@
 using System.Buffers;
+using System.Text;
+using Paelyx.Twyx.Terminal.Rendering;
 using Terminal.Gui.Drivers;
 
 namespace Paelyx.Twyx.Terminal.Runtime;
 
 internal sealed class PaneOutput : AnsiOutput
 {
+    private static readonly string DriveFrameStart = CreateDriveFrameStart();
     private readonly ScreenChanges _changes = new();
+    private bool _writingDriveFrame;
+
+    private static string CreateDriveFrameStart()
+    {
+        var color = TerminalTheme.Default.Cursor.Background;
+        return $"\e[4:2;53m\e[58:2::{color.R}:{color.G}:{color.B}m";
+    }
 
     // Overriding AppendOrWriteAttribute disables Terminal.Gui's UTF-8 frame batching.
     // Compact each write independently so retries always start with explicit colors.
     protected override void Write(ReadOnlySpan<byte> output)
     {
+        // Terminal.Gui 2.6 has no overline or line color. Translate the reserved
+        // bold + underline pair once, before the driver batches the UTF-8 runs.
+        if (_writingDriveFrame && (output.IndexOf("\e[1;4m"u8) >= 0 || output.IndexOf("\e[22;24m"u8) >= 0))
+        {
+            var framed = Encoding.UTF8.GetString(output)
+                .Replace("\e[1;4m", DriveFrameStart, StringComparison.Ordinal)
+                .Replace("\e[22;24m", "\e[24;55;59m", StringComparison.Ordinal);
+            base.Write(Encoding.UTF8.GetBytes(framed));
+            return;
+        }
+
         // The driver also calls Write for individual runs before flushing the batch.
         // A single foreground/background pair cannot contain a redundant component.
         var minimumPairLength = "\e[38;2;0;0;0m\e[48;2;0;0;0m"u8.Length;
@@ -86,6 +107,7 @@ internal sealed class PaneOutput : AnsiOutput
         try
         {
             _changes.Filter(buffer);
+            _writingDriveFrame = PrepareDriveFrame(buffer);
             base.Write(buffer);
         }
         catch
@@ -94,5 +116,29 @@ internal sealed class PaneOutput : AnsiOutput
             _changes.Invalidate();
             throw;
         }
+        finally
+        {
+            _writingDriveFrame = false;
+        }
+    }
+
+    private static bool PrepareDriveFrame(IOutputBuffer buffer)
+    {
+        if (buffer.Rows == 0 || !buffer.DirtyLines[0] || buffer.Contents is not { } cells)
+            return false;
+
+        var frame = TerminalTheme.Default.DriveFrame;
+        for (var x = buffer.Cols - 2; x >= 0; x--)
+        {
+            if (cells[0, x].Attribute != frame)
+                continue;
+
+            // End the line style in this write, even if the last edge or cursor
+            // did not change when moving between two drives.
+            cells[0, x + 1].IsDirty = true;
+            return true;
+        }
+
+        return false;
     }
 }
