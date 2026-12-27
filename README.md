@@ -33,7 +33,7 @@ Default shortcuts (bound to physical keys across keyboard layouts):
 | `Esc` | Close dialog, or request cancellation of the active background operation |
 | `Ctrl+Q` | Exit Twyx (prompts to stay or cancel if an operation is running) |
 
-A horizontal drive bar sits above each pane, highlighting each pane's current open drive (for example `[C:]`) with the cursor color. Press `Alt+1` or `Alt+2` to focus the left or right drive bar (the highlighted selection changes to `‹C:›` while the file cursor is temporarily hidden), use `←` / `→` and `Enter` to open a drive root, or press a drive letter directly to jump immediately—even when reselecting the current drive (for example `C:\Work` → `C:\`). Press `Esc` to cancel without changing directory or canceling an in-flight file operation. Inside subdirectories, a pinned `[..]` row appears at the top of the list for navigating to the parent directory (hidden at drive and UNC share roots).
+A horizontal drive bar sits above each pane, highlighting each pane's current open drive (for example `[C:]`) with the cursor color. Press `Alt+1` or `Alt+2` to focus the left or right drive bar. A thin border in the cursor color frames the drive letters on that side, the selected drive changes to `‹C:›`, and the file cursor disappears until you leave the selector. Use `←` / `→` and `Enter` to open a drive root, or press a drive letter directly to jump immediately—even when reselecting the current drive (for example `C:\Work` → `C:\`). Press `Esc` to cancel without changing directory or canceling an in-flight file operation. Inside subdirectories, a pinned `[..]` row appears at the top of the list for navigating to the parent directory (hidden at drive and UNC share roots).
 
 ### Go to path
 
