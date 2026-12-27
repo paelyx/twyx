@@ -83,6 +83,10 @@ internal sealed class GoToPathDialog : TwyxDialog
 
         switch (key.KeyCode)
         {
+            case KeyCode.CursorLeft when InputField.SelectedStart >= 0 && InputField.SelectedText == InputField.Text:
+                InputField.SelectedStart = -1;
+                InputField.InsertionPoint = 0;
+                break;
             case KeyCode.CursorUp:
             case KeyCode.CursorDown:
             case KeyCode.PageUp:
@@ -158,7 +162,13 @@ internal sealed class GoToPathDialog : TwyxDialog
             _prefix = prefix;
             _matches = matches;
             if (_completeOnArrival)
+            {
+                // Completing the text fires TextChanged, which resets the submit flag.
+                var submit = _submitting;
                 Complete();
+                if (submit)
+                    Submit();
+            }
             else if (matches.Length > 0)
                 RenderMatches();
         });
@@ -198,9 +208,12 @@ internal sealed class GoToPathDialog : TwyxDialog
     private void Submit()
     {
         _submitting = true;
+        _message.Text = "Checking…";
+        if (_searching && _completeOnArrival)
+            return;
+
         _searching = false;
         _completeOnArrival = false;
-        _message.Text = "Checking…";
         _ = _navigation.SubmitAsync(InputField.Text, error =>
         {
             if (error is null)

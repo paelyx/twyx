@@ -21,7 +21,7 @@ public static class DirectoryReader
 
             var attributes = File.GetAttributes(extended);
             var target = (attributes & FileAttributes.Directory) != 0 ? PathTarget.Directory : PathTarget.File;
-            return new(target, GetStoredPath(extended, token));
+            return new(target, GetStoredPath(extended, target, token));
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or DriveNotFoundException)
         {
@@ -39,13 +39,15 @@ public static class DirectoryReader
 
     // Query the names of the entries themselves so a junction stays in the displayed path.
     // A user may have traversal rights without permission to list an ancestor.
-    private static string GetStoredPath(string extended, CancellationToken token)
+    private static string GetStoredPath(string extended, PathTarget target, CancellationToken token)
     {
         var root = Path.GetPathRoot(extended)!;
         var path = root;
-        foreach (var segment in extended[root.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries))
+        var segments = extended[root.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < segments.Length; i++)
         {
             token.ThrowIfCancellationRequested();
+            var segment = segments[i];
             var candidate = Path.Join(path, segment);
             var handle = Kernel32.FindFirstFileExW(candidate, Win32Constants.FindExInfoBasic,
                 out var entry, Win32Constants.FindExSearchNameMatch, 0, 0);
@@ -57,8 +59,9 @@ public static class DirectoryReader
 
             Kernel32.FindClose(handle);
             var stored = entry.GetFileName();
-            // Correct casing without expanding short aliases that the other pane may also use.
-            path = stored != segment && stored.Equals(segment, StringComparison.OrdinalIgnoreCase)
+            // The parent listing uses long file names. Keep directory aliases shared with the other pane.
+            var isFileName = target == PathTarget.File && i == segments.Length - 1;
+            path = stored != segment && (isFileName || stored.Equals(segment, StringComparison.OrdinalIgnoreCase))
                 ? Path.Join(path, stored)
                 : candidate;
         }

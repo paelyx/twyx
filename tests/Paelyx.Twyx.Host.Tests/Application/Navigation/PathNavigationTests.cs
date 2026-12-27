@@ -86,6 +86,52 @@ public class PathNavigationTests
         Snapshot(session.Right).Should().Be(before);
     }
 
+    [Fact]
+    public async Task Submit_UsesStoredFileNameWhenInputIsAShortAlias()
+    {
+        const string name = "Project Summary December.txt";
+        using var session = new NavigationSession(Start, (_, _) => new DirectoryListing([new(name, false)]),
+            probe: (_, _) => new(PathTarget.File, Path.Combine(Start, name)));
+        await session.StartAsync(action => action(), () => { });
+        using var navigation = session.TryBeginGoToPath()!;
+
+        await navigation.SubmitAsync("PROJEC~1.TXT", error => error.Should().BeNull());
+
+        session.Active.SelectedEntry!.Value.Entry.Name.Should().Be(name);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OperationBeforeApply_RechecksTargetAndUsesFreshListing(bool deleteTarget)
+    {
+        using var posted = new BlockingCollection<Action>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var listing = new DirectoryListing([new("file.txt", false), new("other.txt", false)]);
+        using var session = new NavigationSession(Start, (_, _) => listing,
+            probe: (path, _) => new(listing.Entries.Any(e => e.Name == Path.GetFileName(path)) ? PathTarget.File : PathTarget.NotFound));
+        await session.StartAsync(posted.Add, () => { });
+        posted.Take(timeout.Token)();
+        using var navigation = session.TryBeginGoToPath()!;
+        var results = new List<PathNavigationError?>();
+        await navigation.SubmitAsync("file.txt", results.Add);
+        var apply = posted.Take(timeout.Token);
+
+        var removed = deleteTarget ? "file.txt" : "other.txt";
+        var remaining = deleteTarget ? "other.txt" : "file.txt";
+        listing = new DirectoryListing([new(remaining, false)]);
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan([Start], DeletedPath: Path.Combine(Start, removed)));
+        apply();
+        while (results.Count == 0 || posted.Count > 0)
+            posted.Take(timeout.Token)();
+
+        results.Should().ContainSingle().Which.Should().Be(deleteTarget ? PathNavigationError.NotFound : null);
+        foreach (var pane in new[] { session.Left, session.Right })
+            pane.VisibleListing!.Entries.Should().ContainSingle().Which.Name.Should().Be(remaining);
+        if (!deleteTarget)
+            session.Active.SelectedEntry!.Value.Entry.Name.Should().Be("file.txt");
+    }
+
     [Theory]
     [InlineData("gone")]
     [InlineData("directory")]

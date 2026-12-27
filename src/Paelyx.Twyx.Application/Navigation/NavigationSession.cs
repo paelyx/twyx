@@ -14,6 +14,7 @@ public sealed class NavigationSession : IDisposable
     private DirectoryLoader? _loader;
     private DriveLoader? _driveLoader;
     private Action? _onChanged;
+    private long _operationRefreshVersion;
     private int _rows;
     private bool _disposed;
 
@@ -70,6 +71,7 @@ public sealed class NavigationSession : IDisposable
         var version = pane.UserNavigationVersion;
         return new PathNavigation(pane, _read, _probe, _post,
             () => !_disposed && Active == pane && pane.UserNavigationVersion == version,
+            () => _operationRefreshVersion,
             () => _onChanged?.Invoke());
     }
 
@@ -151,6 +153,7 @@ public sealed class NavigationSession : IDisposable
         if (_disposed || _loader is null)
             return Task.CompletedTask;
 
+        _operationRefreshVersion++;
         var loader = _loader;
         if (plan.RenamedPath is { } rename)
         {

@@ -11,6 +11,7 @@ public sealed class PathNavigation : IDisposable
     private readonly ProbePath _probe;
     private readonly Action<Action> _post;
     private readonly Func<bool> _isCurrent;
+    private readonly Func<long> _operationRefreshVersion;
     private readonly Action _onChanged;
     private readonly Lock _lifetime = new();
     private readonly SemaphoreSlim _suggestionSlot = new(1, 1);
@@ -19,7 +20,7 @@ public sealed class PathNavigation : IDisposable
     private bool _disposed;
 
     internal PathNavigation(DirectoryPane pane, ReadDirectory read, ProbePath probe, Action<Action> post,
-        Func<bool> isCurrent, Action onChanged)
+        Func<bool> isCurrent, Func<long> operationRefreshVersion, Action onChanged)
     {
         _pane = pane;
         BasePath = pane.Path;
@@ -27,6 +28,7 @@ public sealed class PathNavigation : IDisposable
         _probe = probe;
         _post = post;
         _isCurrent = isCurrent;
+        _operationRefreshVersion = operationRefreshVersion;
         _onChanged = onChanged;
     }
 
@@ -38,13 +40,21 @@ public sealed class PathNavigation : IDisposable
 
     public Task SubmitAsync(string input, Action<PathNavigationError?> completed)
     {
-        input = Unquote(input);
+        var path = Unquote(input);
         var sort = _pane.Sort;
-        return RunAsync(TimeSpan.Zero, token => Prepare(input, sort, token), result =>
+        var version = _operationRefreshVersion();
+        return RunAsync(TimeSpan.Zero, token => Prepare(path, sort, token), result =>
         {
-            if (!_isCurrent() || _pane.Sort != sort || (!Path.IsPathRooted(input) && _pane.Path != BasePath))
+            if (!_isCurrent() || _pane.Sort != sort || (!Path.IsPathRooted(path) && _pane.Path != BasePath))
             {
                 completed(PathNavigationError.PaneChanged);
+                return;
+            }
+
+            // Operation refreshes update the old tree. Recheck before replacing it with a stale snapshot.
+            if (_operationRefreshVersion() != version)
+            {
+                _ = SubmitAsync(input, completed);
                 return;
             }
 

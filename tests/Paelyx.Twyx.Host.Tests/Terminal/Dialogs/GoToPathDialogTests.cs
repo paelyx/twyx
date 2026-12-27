@@ -57,6 +57,70 @@ public class GoToPathDialogTests
     }
 
     [Theory]
+    [InlineData(KeyCode.CursorLeft, @"xD:\Start")]
+    [InlineData(KeyCode.Home, @"xD:\Start")]
+    [InlineData(KeyCode.CursorRight, @"D:\Startx")]
+    [InlineData(KeyCode.End, @"D:\Startx")]
+    public async Task InitialSelection_MovesToBoundaryBeforeTyping(KeyCode key, string expected)
+    {
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"D:\Start", (_, _) => new DirectoryListing([]),
+            probe: (_, _) => new(PathTarget.Directory));
+        await session.StartAsync(posted.Add, () => { });
+        Next(posted)();
+        using var app = CreateApp();
+        using var navigation = session.TryBeginGoToPath()!;
+        using var dialog = new GoToPathDialog(navigation);
+        app.Invoke(() =>
+        {
+            Press(app, key);
+            Press(app, (KeyCode)'x');
+            dialog.InputField.Text.Should().Be(expected);
+            Press(app, KeyCode.Esc);
+        });
+
+        app.Run(dialog);
+    }
+
+    [Theory]
+    [InlineData("Pro", @"D:\Start\Projects")]
+    [InlineData("Missing", @"D:\Start\Missing")]
+    [InlineData("Pro", null)]
+    public async Task EarlyTabThenEnter_WaitsForCompletionUnlessCancelled(string input, string? expected)
+    {
+        using var posted = new BlockingCollection<Action>();
+        var probes = new List<string>();
+        using var session = new NavigationSession(@"D:\Start", (_, _) => new DirectoryListing([new("Projects", true)]),
+            probe: (path, _) =>
+            {
+                probes.Add(path);
+                return new(PathTarget.Directory);
+            });
+        await session.StartAsync(posted.Add, () => { });
+        Next(posted)();
+        using var app = CreateApp();
+        using var navigation = session.TryBeginGoToPath()!;
+        using var dialog = new GoToPathDialog(navigation);
+        app.Invoke(() =>
+        {
+            app.RaisePasteEvent(input);
+            Press(app, KeyCode.Tab);
+            var matches = Next(posted);
+            Press(app, KeyCode.Enter);
+            Press(app, KeyCode.Enter);
+            if (expected is null)
+                Press(app, KeyCode.Esc);
+            matches();
+            if (expected is not null)
+                Next(posted)();
+        });
+
+        app.Run(dialog);
+        probes.Should().Equal(expected is null ? Array.Empty<string>() : [expected]);
+        session.Active.Path.Should().Be(expected ?? @"D:\Start");
+    }
+
+    [Theory]
     [InlineData(@"c:\pro", false)]
     [InlineData(@"C:\Pro", true)]
     public async Task EarlyTab_CompletesOnceAndAllowsAnotherSegment(string prefix, bool paste)
@@ -237,8 +301,10 @@ public class GoToPathDialogTests
         session.Active.Path.Should().Be(@"D:\Start\Docs");
     }
 
-    [Fact]
-    public async Task EditingAndClosingIgnoreQueuedCompletionAndNavigation()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EditingAndClosingIgnoreQueuedCompletionAndNavigation(bool submitAfterTab)
     {
         using var posted = new BlockingCollection<Action>();
         using var session = new NavigationSession(@"D:\Start", (_, _) => new DirectoryListing([new("Docs", true)]),
@@ -254,6 +320,8 @@ public class GoToPathDialogTests
             app.RaisePasteEvent("D");
             Press(app, KeyCode.Tab);
             var staleMatch = Next(posted);
+            if (submitAfterTab)
+                Press(app, KeyCode.Enter);
             Press(app, (KeyCode)'a');
             staleMatch();
             dialog.InputField.Text.Should().Be("Da");

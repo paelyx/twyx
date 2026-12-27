@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Navigation.Refresh;
@@ -32,6 +33,28 @@ public class PathNavigationTests
         session.Active.SelectedEntry!.Value.FullPath.Should().Be(selectFile ? file : Path.Combine(directory, "Alpha"));
         session.Inactive.Path.Should().Be(temp.RootPath);
     }
+
+    [Fact]
+    public async Task Submit_ShortPathSelectsLongFileName()
+    {
+        using var temp = new TempTestDirectory();
+        var file = Path.Combine(temp.RootPath, "Project Summary December.txt");
+        File.WriteAllText(file, "sample");
+        var buffer = new char[1024];
+        var length = GetShortPathNameW(file, buffer, buffer.Length);
+        length.Should().BeInRange(1, buffer.Length - 1);
+        // Windows returns the original name on volumes with 8.3 name creation disabled.
+        var alias = Path.GetFileName(new string(buffer, 0, length));
+        using var session = await Prepare(temp);
+        using var navigation = session.TryBeginGoToPath()!;
+
+        await navigation.SubmitAsync(alias, error => error.Should().BeNull());
+
+        session.Active.SelectedEntry!.Value.FullPath.Should().Be(file);
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int GetShortPathNameW(string longPath, [Out] char[] shortPath, int capacity);
 
     [Theory]
     [InlineData("data.")]
