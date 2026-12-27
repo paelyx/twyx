@@ -141,30 +141,63 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
     }
 
     [Fact]
-    public async Task DriveBar_ShowsEmptyFailureAndNarrowScrollWindow()
+    public async Task DriveBar_FramesLoadingEmptyAndClippedFailureMessagesUntilCancelled()
     {
         Resize(30, 10);
         _drives = DriveListing.Empty;
-        await StartAndWaitForDrivesAsync();
-        DrawAndCompare();
-        var layout = PaneLayout.Create(new Rectangle(0, 0, 30, 10), showKeyHints: true);
-        ReadRowText(Buffer.Contents!, 0, layout.Left.X + 1, 9).Should().Be("No drives");
+        await _session.StartAsync(_posted.Add, _window.NavigationChanged);
+        await _session.BeginDriveSelectionAsync(PaneSide.Left);
+        var cells = Buffer.Contents!;
+        var theme = TerminalTheme.Default;
+        // The drive listing is queued but has not reached the UI yet.
+        AssertFramedMessage("Loading…");
+        Drain();
+        AssertFramedMessage("No drives");
 
         _drives = DriveListing.Failure;
         await _session.BeginDriveSelectionAsync(PaneSide.Left);
         Drain();
-        DrawAndCompare();
-        ReadRowText(Buffer.Contents!, 0, layout.Left.X + 1, layout.Left.Width - 1).Should().Be("Could not l…");
+        AssertFramedMessage("Could not l…");
 
-        // Many drives in narrow pane scroll to keep selected drive visible
+        _session.CancelDriveSelection();
+        DrawAndCompare();
+        AssertTextAndAttr(cells, 0, 2, "Could not l…", theme.Text);
+        ReadRowText(cells, 0, 0, 30).Should().NotContainAny("▊", "▎");
+
+        void AssertFramedMessage(string message)
+        {
+            DrawAndCompare();
+            AssertTextAndAttr(cells, 0, 1, "▊", theme.Cursor);
+            AssertTextAndAttr(cells, 0, 2, message, theme.DriveFrame);
+            AssertTextAndAttr(cells, 0, 2 + message.Length, "▎", theme.Accent);
+        }
+    }
+
+    [Fact]
+    public async Task DriveBar_ScrolledFrameKeepsTheDividerWhenTheOtherPaneFinishesOpeningADrive()
+    {
+        Resize(30, 10);
         _drives = new([.. Enumerable.Range('C', 10).Select(c => new DriveEntry((char)c, $"{(char)c}:\\"))]);
-        await _session.BeginDriveSelectionAsync(PaneSide.Left);
+        await StartAndWaitForDrivesAsync();
+        await _session.BeginDriveSelectionAsync(PaneSide.Right);
         Drain();
+        await _session.ConfirmDriveLetterAsync('D');
+        await _session.BeginDriveSelectionAsync(PaneSide.Left);
         for (var i = 0; i < 9; i++)
             _session.MoveDriveSelection(1);
         DrawAndCompare();
-        var visible = ReadRowText(Buffer.Contents!, 0, layout.Left.X, layout.Left.Width);
-        visible.Should().Contain("‹L:›");
+        var cells = Buffer.Contents!;
+        var theme = TerminalTheme.Default;
+        AssertTextAndAttr(cells, 0, 0, "▊", theme.Cursor);
+        AssertTextAndAttr(cells, 0, 1, "J:   K:  ", theme.DriveFrame);
+        AssertTextAndAttr(cells, 0, 10, "‹L:›", theme.Cursor);
+        AssertTextAndAttr(cells, 0, 14, "▎", theme.Accent);
+        AssertTextAndAttr(cells, 0, 15, "[C:]", theme.Cursor);
+
+        Drain();
+        DrawAndCompare();
+        AssertTextAndAttr(cells, 0, 14, "▎", theme.Accent);
+        AssertTextAndAttr(cells, 0, 20, "[D:]", theme.Cursor);
     }
 
     [Fact]

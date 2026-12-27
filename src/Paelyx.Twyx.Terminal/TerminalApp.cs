@@ -37,10 +37,11 @@ public static class TerminalApp
         if (session.SupportsGoToPath)
             availableCommands.Add(FileCommand.GoToPath);
 
+        var theme = TerminalTheme.FromPalette(effectiveSettings.Colors);
         using var wakeup = new UiWakeup();
         var useConsole = OperatingSystem.IsWindows() && !Console.IsInputRedirected;
         using var app = useConsole
-            ? TerminalGuiFactory.Create(new AnsiComponentFactory(new ConsoleInput(wakeup.Signal), new PaneOutput()))
+            ? TerminalGuiFactory.Create(new AnsiComponentFactory(new ConsoleInput(wakeup.Signal), new PaneOutput(theme)))
             : GuiApplication.Create();
 
         app.AnsiStartupGate = new();
@@ -48,7 +49,6 @@ public static class TerminalApp
         if (app.Driver is { SupportsTrueColor: true } driver)
             driver.Force16Colors = false;
 
-        var theme = TerminalTheme.FromPalette(effectiveSettings.Colors);
         using var window = new MainWindow(session, theme, effectiveSettings, availableCommands);
         using var coordinator = operations is not null
             ? new OperationCoordinator(app, session, window, effectiveSettings, operations, recycleBin, action => wakeup.Post(app, action))
