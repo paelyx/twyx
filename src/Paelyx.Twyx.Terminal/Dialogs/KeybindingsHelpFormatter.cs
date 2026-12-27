@@ -9,14 +9,14 @@ internal static class KeybindingsHelpFormatter
         IReadOnlySet<FileCommand> availableCommands,
         int innerWidth)
     {
-        var width = Math.Max(16, innerWidth);
+        var width = Math.Max(8, innerWidth);
         var sections = BuildSections(bindings, availableCommands);
         var lines = new List<string>();
 
         if (sections.Count == 0)
         {
-            lines.Add("No keyboard shortcuts are currently bound.");
-            lines.Add("Run 'twyx --reset-keybindings' to restore defaults.");
+            lines.AddRange(Rendering.TerminalText.Wrap("No keyboard shortcuts are currently bound.", width));
+            lines.AddRange(Rendering.TerminalText.Wrap("Run 'twyx --reset-keybindings' to restore defaults.", width));
             return lines;
         }
 

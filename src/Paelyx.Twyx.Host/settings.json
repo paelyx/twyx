@@ -76,12 +76,12 @@
         "goToPathPageDown": "PageDown",
         "goToPathComplete": "Tab",
         "goToPathSubmit": "Enter",
-        "listUp": ["Up", "Ctrl+P"],
-        "listDown": ["Down", "Ctrl+N"],
-        "listPageUp": "PageUp",
-        "listPageDown": ["PageDown", "Ctrl+V"],
-        "listHome": ["Home", "Ctrl+Home"],
-        "listEnd": ["End", "Ctrl+End"],
+        "listUp": ["Up", "Ctrl+P", "Shift+Up", "Ctrl+Shift+P"],
+        "listDown": ["Down", "Ctrl+N", "Shift+Down", "Ctrl+Shift+N", "Shift+Space"],
+        "listPageUp": ["PageUp", "Shift+PageUp"],
+        "listPageDown": ["PageDown", "Ctrl+V", "Shift+PageDown"],
+        "listHome": ["Home", "Ctrl+Home", "Shift+Home", "Ctrl+Shift+Home"],
+        "listEnd": ["End", "Ctrl+End", "Shift+End", "Ctrl+Shift+End"],
         "listClose": "Enter"
     },
     "ui": {

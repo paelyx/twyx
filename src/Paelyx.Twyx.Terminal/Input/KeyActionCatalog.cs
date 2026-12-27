@@ -2,6 +2,8 @@ using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using Paelyx.Twyx.Application.Navigation;
 using Terminal.Gui.Drivers;
+using Terminal.Gui.Input;
+using Terminal.Gui.Views;
 
 namespace Paelyx.Twyx.Terminal.Input;
 
@@ -44,6 +46,8 @@ public static class KeyActionCatalog
         All.Where(static d => d.NavigationCommand is not null)
            .ToFrozenDictionary(static d => d.NavigationCommand!.Value, static d => d.Action);
 
+    private static readonly FrozenSet<KeyGesture> NativeTextFieldEditingGestures = BuildNativeTextFieldEditingGestures();
+
     public static bool TryGetById(string id, [NotNullWhen(true)] out KeyActionDescriptor? descriptor) =>
         ById.TryGetValue(id, out descriptor);
 
@@ -84,37 +88,29 @@ public static class KeyActionCatalog
             var code = (uint)gesture.Key;
             if (code is >= 'A' and <= 'Z' or >= '0' and <= '9' || gesture.Key == KeyCode.Space)
                 return true;
-
-            if (gesture.Key is KeyCode.CursorLeft or KeyCode.CursorRight or KeyCode.Home or KeyCode.End)
-                return true;
-
-            if (!gesture.Shift && gesture.Key is KeyCode.Backspace or KeyCode.Delete or KeyCode.Insert)
-                return true;
         }
 
-        // Native Ctrl-based caret movement, selection, clipboard, undo/redo, and word deletion.
-        if (gesture.Ctrl && !gesture.Alt)
+        return NativeTextFieldEditingGestures.Contains(gesture);
+    }
+
+    private static FrozenSet<KeyGesture> BuildNativeTextFieldEditingGestures()
+    {
+        var reserved = new HashSet<KeyGesture>();
+        using var field = new TextField();
+        foreach (var (key, binding) in field.KeyBindings.GetBindings())
         {
-            if (gesture.Key is KeyCode.CursorLeft or KeyCode.CursorRight or KeyCode.Home or KeyCode.End)
-                return true;
+            // TwyxDialog.ConfigureTextField removes Enter -> Command.Accept so dialogSubmit/goToPathSubmit owns it.
+            if (binding.Commands.Length == 1 && binding.Commands[0] == Command.Accept)
+                continue;
 
-            if (gesture.Key == KeyCode.Delete)
-                return true;
+            var physical = KeyGesture.NormalizePhysicalKey(key);
+            if (physical == KeyCode.Null)
+                continue;
 
-            if (!gesture.Shift && gesture.Key is
-                KeyCode.Backspace or
-                KeyCode.A or
-                KeyCode.C or
-                KeyCode.V or
-                KeyCode.X or
-                KeyCode.Z or
-                KeyCode.Y)
-            {
-                return true;
-            }
+            reserved.Add(new KeyGesture(physical, key.IsCtrl, key.IsAlt, key.IsShift));
         }
 
-        return false;
+        return reserved.ToFrozenSet();
     }
 
     private static KeyActionDescriptor[] BuildCatalog()

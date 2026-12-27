@@ -62,6 +62,28 @@ internal static class HostCli
           Press F1 (configurable via keybindings.showKeybindings) to open the scrollable
           keyboard shortcut help dialog, even when ui.showKeyHints is false.
 
+        Customizing keybindings in settings.json:
+          Each action under "keybindings" accepts:
+            - A single shortcut string, e.g. "quit": "F10"
+            - A non-empty array of shortcuts, e.g. "showKeybindings": ["F4", "Ctrl+H"]
+            - null to disable the action completely, e.g. "copy": null
+          Omitted actions inherit their shipped defaults. Example:
+            {
+              "schemaVersion": 1,
+              "keybindings": {
+                "showKeybindings": ["F4", "Ctrl+H"],
+                "copy": null,
+                "quit": "F10"
+              }
+            }
+
+        Conflict rules:
+          - An explicit user binding overrides a conflicting inherited default in the
+            same input context (only the disputed inherited key is skipped, with a warning).
+          - If two explicit bindings assign the same key in the same context, that key
+            is disabled for both actions in that context (other shortcuts and contexts
+            remain active), with a warning.
+
         Settings file resolution (used by both startup and --reset-keybindings):
           1. If a 'portable' file exists beside the Twyx executable, Twyx uses
              'settings.json' in that same directory and ignores TWYX_CONFIG_DIR.

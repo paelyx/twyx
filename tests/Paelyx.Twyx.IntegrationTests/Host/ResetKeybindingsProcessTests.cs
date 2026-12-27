@@ -117,7 +117,7 @@ public class ResetKeybindingsProcessTests
         // --help exits 0 without touching settings
         var helpRun = RunHost(appDir, cwdDir, ["--help"], configDirOverride: "relative\\dir");
         helpRun.ExitCode.Should().Be(0);
-        helpRun.Stdout.Should().Contain("--reset-keybindings").And.Contain("F1");
+        helpRun.Stdout.Should().ContainAll("--reset-keybindings", "F1", "null", "explicit user binding", "two explicit bindings");
         helpRun.Stderr.Should().BeEmpty();
     }
 

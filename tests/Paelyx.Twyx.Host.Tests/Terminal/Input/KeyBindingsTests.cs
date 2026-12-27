@@ -231,6 +231,26 @@ public class KeyBindingsTests
     }
 
     [Fact]
+    public void IsReservedForTextEditing_CoversEveryNativeTextFieldEditingKeyExceptAccept()
+    {
+        using var field = new global::Terminal.Gui.Views.TextField();
+        foreach (var (key, binding) in field.KeyBindings.GetBindings())
+        {
+            var physical = KeyGesture.NormalizePhysicalKey(key);
+            var gesture = new KeyGesture(physical, key.IsCtrl, key.IsAlt, key.IsShift);
+            var isAccept = binding.Commands.Length == 1 && binding.Commands[0] == Command.Accept;
+
+            KeyActionCatalog.IsReservedForTextEditing(gesture)
+                .Should().Be(!isAccept, $"native TextField binding {gesture.Format()} ({string.Join(", ", binding.Commands)})");
+        }
+
+        // Ctrl+D is free in Pane even though it is reserved in TextField contexts
+        var bindings = TestSettings.WithKeybindings("""{ "copy": "Ctrl+D" }""", out var warning);
+        warning.Should().BeNull();
+        bindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("Ctrl+D");
+    }
+
+    [Fact]
     public void Build_LegacyNewFileAltNConfigKeepsNewFileAndReportsConflictWithInheritedSortByName()
     {
         var bindings = TestSettings.WithKeybindings("""{ "newFile": "Alt+N" }""", out var warning);

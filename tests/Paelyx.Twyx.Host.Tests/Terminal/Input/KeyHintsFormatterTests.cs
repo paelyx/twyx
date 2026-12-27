@@ -112,6 +112,46 @@ public class KeyHintsFormatterTests
     }
 
     [Fact]
+    public void Format_DriveSelectorJumpHintReflectsPartialDisableAndRemappingHonestly()
+    {
+        var partialDisabled = TestSettings.WithKeybindings("""
+            {
+              "driveC": null
+            }
+            """, out var warn1);
+        warn1.Should().BeNull();
+        var partialLine = KeyHintsFormatter.Format(partialDisabled, AllBarCommands, 120, InputContext.DriveSelector);
+        partialLine.Should().NotContain("A-Z Jump").And.Contain("A-B,D-Z Jump");
+
+        var disabledAndRemapped = TestSettings.WithKeybindings("""
+            {
+              "driveC": null,
+              "driveD": "F8"
+            }
+            """, out var warn2);
+        warn2.Should().BeNull();
+        var remappedLine = KeyHintsFormatter.Format(disabledAndRemapped, AllBarCommands, 120, InputContext.DriveSelector);
+        remappedLine.Should().NotContain("A-Z Jump").And.Contain("A-B,E-Z,F8 Jump");
+
+        // All drive letters disabled except driveD -> F8
+        var onlyOneRemappedEntries = Enumerable.Range(0, 26)
+            .Select(i => (char)('A' + i))
+            .Select(ch => ch == 'D' ? "\"driveD\": \"F8\"" : $"\"drive{ch}\": null");
+        var onlyOneRemapped = TestSettings.WithKeybindings("{" + string.Join(',', onlyOneRemappedEntries) + "}", out var warn3);
+        warn3.Should().BeNull();
+        var singleLine = KeyHintsFormatter.Format(onlyOneRemapped, AllBarCommands, 120, InputContext.DriveSelector);
+        singleLine.Should().NotContain("A-Z Jump").And.Contain("F8 Jump");
+
+        // All 26 drive letters disabled -> Jump hint omitted
+        var allDisabledEntries = Enumerable.Range(0, 26)
+            .Select(i => $"\"drive{(char)('A' + i)}\": null");
+        var allDisabled = TestSettings.WithKeybindings("{" + string.Join(',', allDisabledEntries) + "}", out var warn4);
+        warn4.Should().BeNull();
+        var disabledLine = KeyHintsFormatter.Format(allDisabled, AllBarCommands, 120, InputContext.DriveSelector);
+        disabledLine.Should().NotContain("Jump");
+    }
+
+    [Fact]
     public void Format_ShortensLabelsThenDropsWholeHintsWithoutCuttingModifiers()
     {
         var narrow = KeyHintsFormatter.Format(TestSettings.DefaultBindings, AllBarCommands, 64);

@@ -1,28 +1,29 @@
 using Paelyx.Twyx.Terminal.Input;
+using Terminal.Gui.Drivers;
 
 namespace Paelyx.Twyx.Terminal.Rendering;
 
 internal static class KeyHintsFormatter
 {
-    private static readonly KeyHintDefinition[] PrimaryPaneDefinitions =
+    private static readonly KeyAction[] PrimaryPaneActions =
     [
-        new(KeyAction.Rename, "Rename", "Rename", "Ren", FileCommand.Rename),
-        new(KeyAction.Copy, "Copy", "Copy", "Cp", FileCommand.Copy),
-        new(KeyAction.Move, "Move", "Move", "Mv", FileCommand.Move),
-        new(KeyAction.NewFolder, "New folder", "Folder", "Folder", FileCommand.NewFolder),
-        new(KeyAction.Recycle, "Recycle", "Recycle", "Rec", FileCommand.Recycle),
-        new(KeyAction.DeletePermanently, "Delete", "Delete", "Del", FileCommand.DeletePermanently),
-        new(KeyAction.NewFile, "New file", "File", "File", FileCommand.NewFile),
-        new(KeyAction.GoToPath, "Go to path", "Path", "Path", FileCommand.GoToPath)
+        KeyAction.Rename,
+        KeyAction.Copy,
+        KeyAction.Move,
+        KeyAction.NewFolder,
+        KeyAction.Recycle,
+        KeyAction.DeletePermanently,
+        KeyAction.NewFile,
+        KeyAction.GoToPath
     ];
 
-    private static readonly KeyHintDefinition[] SecondaryPaneDefinitions =
+    private static readonly KeyAction[] SecondaryPaneActions =
     [
-        new(KeyAction.ShowKeybindings, "Help", "Help", "Help"),
-        new(KeyAction.SortByName, "Sort name", "Name", "Name"),
-        new(KeyAction.SortByType, "Sort type", "Type", "Type"),
-        new(KeyAction.SortByDate, "Sort date", "Date", "Date"),
-        new(KeyAction.SortBySize, "Sort size", "Size", "Size")
+        KeyAction.ShowKeybindings,
+        KeyAction.SortByName,
+        KeyAction.SortByType,
+        KeyAction.SortByDate,
+        KeyAction.SortBySize
     ];
 
     public static string Format(
@@ -37,8 +38,8 @@ internal static class KeyHintsFormatter
         if (context == InputContext.DriveSelector)
             return FormatDriveSelector(bindings, width);
 
-        var primary = CollectEntries(bindings, InputContext.Pane, PrimaryPaneDefinitions, available);
-        var secondary = CollectEntries(bindings, InputContext.Pane, SecondaryPaneDefinitions, available);
+        var primary = CollectEntries(bindings, InputContext.Pane, PrimaryPaneActions, available);
+        var secondary = CollectEntries(bindings, InputContext.Pane, SecondaryPaneActions, available);
         if (primary.Count == 0 && secondary.Count == 0)
             return "";
 
@@ -89,8 +90,8 @@ internal static class KeyHintsFormatter
         if (bindings.GetPrimaryGesture(InputContext.DriveSelector, KeyAction.DriveConfirm) is { } confirm)
             entries.Add(new(confirm.Format(), "Open", "Open", "Open"));
 
-        if (HasAnyDriveLetterBinding(bindings))
-            entries.Add(new("A-Z", "Jump", "Jump", "Jump"));
+        if (FormatDriveJumpKey(bindings) is { } jumpKey)
+            entries.Add(new(jumpKey, "Jump", "Jump", "Jump"));
 
         if (bindings.GetPrimaryGesture(InputContext.DriveSelector, KeyAction.DriveCancel) is { } cancel)
             entries.Add(new(cancel.Format(), "Cancel", "Cancel", "Cancel"));
@@ -114,34 +115,80 @@ internal static class KeyHintsFormatter
         return "";
     }
 
-    private static bool HasAnyDriveLetterBinding(CommandKeyBindings bindings)
+    private static string? FormatDriveJumpKey(CommandKeyBindings bindings)
     {
+        var matchedLetters = new bool[26];
+        var matchedCount = 0;
+        var customGestures = new List<string>();
+        var seenCustom = new HashSet<string>(StringComparer.Ordinal);
+
         for (var i = 0; i < 26; i++)
         {
             var action = (KeyAction)((int)KeyAction.DriveA + i);
-            if (bindings.GetPrimaryGesture(InputContext.DriveSelector, action) is not null)
-                return true;
+            if (bindings.GetPrimaryGesture(InputContext.DriveSelector, action) is not { } gesture)
+                continue;
+
+            var expectedDefault = new KeyGesture((KeyCode)('A' + i));
+            if (gesture == expectedDefault)
+            {
+                matchedLetters[i] = true;
+                matchedCount++;
+            }
+            else
+            {
+                var formatted = gesture.Format();
+                if (seenCustom.Add(formatted))
+                    customGestures.Add(formatted);
+            }
         }
 
-        return false;
+        if (matchedCount == 26 && customGestures.Count == 0)
+            return "A-Z";
+
+        if (matchedCount == 0 && customGestures.Count == 0)
+            return null;
+
+        var segments = new List<string>(4);
+        for (var i = 0; i < 26; i++)
+        {
+            if (!matchedLetters[i])
+                continue;
+
+            var start = i;
+            while (i + 1 < 26 && matchedLetters[i + 1])
+                i++;
+
+            var startChar = (char)('A' + start);
+            var endChar = (char)('A' + i);
+            segments.Add(start == i ? startChar.ToString() : $"{startChar}-{endChar}");
+        }
+
+        segments.AddRange(customGestures);
+
+        // Keep the short bar honest and compact; highly fragmented setups rely on F1 Help.
+        return segments.Count <= 3 ? string.Join(',', segments) : null;
     }
 
     private static List<HintEntry> CollectEntries(
         CommandKeyBindings bindings,
         InputContext context,
-        KeyHintDefinition[] definitions,
+        KeyAction[] actions,
         IReadOnlySet<FileCommand> available)
     {
-        var entries = new List<HintEntry>(definitions.Length);
-        foreach (var def in definitions)
+        var entries = new List<HintEntry>(actions.Length);
+        foreach (var action in actions)
         {
-            if (def.RequiredFileCommand is { } required && !available.Contains(required))
+            var descriptor = KeyActionCatalog.GetDescriptor(action);
+            if (descriptor.FileCommand is { } required && !available.Contains(required))
                 continue;
 
-            if (bindings.GetPrimaryGesture(context, def.Action) is not { } gesture)
+            if (bindings.GetPrimaryGesture(context, action) is not { } gesture)
                 continue;
 
-            entries.Add(new(gesture.Format(), def.Label, def.CompactLabel, def.ShortLabel));
+            var label = descriptor.HintLabel ?? descriptor.Description;
+            var compact = descriptor.HintCompactLabel ?? label;
+            var shortLabel = descriptor.HintShortLabel ?? compact;
+            entries.Add(new(gesture.Format(), label, compact, shortLabel));
         }
 
         return entries;

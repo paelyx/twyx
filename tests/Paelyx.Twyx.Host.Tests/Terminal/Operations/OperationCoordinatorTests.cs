@@ -733,6 +733,62 @@ public class OperationCoordinatorTests
         }
     }
 
+    [Fact]
+    public async Task Copy_EarlySubmitCompletingWhileHelpIsOpen_ClosesDialogAfterHelpAndCopiesOnce()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(80, 24);
+
+        var ops = new StubFileOperations
+        {
+            ProbeOverride = path => path.Equals(@"C:\Work", StringComparison.OrdinalIgnoreCase)
+                ? PathProbeKind.Directory
+                : PathProbeKind.Missing
+        };
+        using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("doc.txt", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
+
+        Action? probeCallback = null;
+        var helpRemainedTopAfterProbe = false;
+
+        app.Iteration += (_, _) =>
+        {
+            if (app.TopRunnableView is not KeybindingsHelpDialog help || probeCallback is null)
+                return;
+
+            var deliver = probeCallback;
+            probeCallback = null;
+            deliver();
+
+            helpRemainedTopAfterProbe = ReferenceEquals(app.TopRunnableView, help) && help.IsRunning;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        };
+
+        app.Invoke(() =>
+        {
+            var dialog = (DestinationDialog)app.TopRunnableView!;
+            dialog.InputField.Text = @"C:\Work\doc-copy.txt";
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            posted.TryTake(out probeCallback, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.F1));
+        });
+
+        coordinator.HandleCommand(FileCommand.Copy);
+
+        // Wait for the background copy completion callback posted to UI
+        posted.TryTake(out var copyDone, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        copyDone!();
+
+        helpRemainedTopAfterProbe.Should().BeTrue();
+        ops.CopyCalls.Should().Equal((@"C:\Work\doc.txt", @"C:\Work\doc-copy.txt"));
+    }
+
     private static void CompleteFolderCreation(BlockingCollection<Action> posted)
     {
         posted.TryTake(out var success, TimeSpan.FromSeconds(5)).Should().BeTrue();
@@ -777,7 +833,9 @@ public class OperationCoordinatorTests
         public List<DeletionTarget> DeleteCalls { get; } = [];
         public List<(string Parent, string Name)> CreateDirCalls { get; } = [];
         public List<(string Parent, string Name)> CreateFileCalls { get; } = [];
-        public PathProbeKind ProbePath(string path) => PathProbeKind.Missing;
+        public List<(string Source, string Destination)> CopyCalls { get; } = [];
+        public Func<string, PathProbeKind>? ProbeOverride { get; init; }
+        public PathProbeKind ProbePath(string path) => ProbeOverride?.Invoke(path) ?? PathProbeKind.Missing;
         public FileOperationResult Rename(string sourcePath, string newName, bool isDirectory, CancellationToken token) =>
             FileOperationResult.Success(FileOperationKind.Rename);
         public FileOperationResult CreateEmptyFile(string parentDirectory, string fileName, CancellationToken token)
@@ -808,8 +866,11 @@ public class OperationCoordinatorTests
                     TargetParentPath: parentDirectory,
                     TargetEntryName: folderName));
         }
-        public FileOperationResult Copy(string sourcePath, string destinationPath, Action<FileOperationProgress> reportProgress, CancellationToken token) =>
-            FileOperationResult.Success(FileOperationKind.Copy);
+        public FileOperationResult Copy(string sourcePath, string destinationPath, Action<FileOperationProgress> reportProgress, CancellationToken token)
+        {
+            CopyCalls.Add((sourcePath, destinationPath));
+            return FileOperationResult.Success(FileOperationKind.Copy);
+        }
         public FileOperationResult Move(string sourcePath, string destinationPath, Action<FileOperationProgress> reportProgress, CancellationToken token) =>
             FileOperationResult.Success(FileOperationKind.Move);
         public FileOperationResult PrepareDeletion(string path, bool isDirectory, FileOperationKind kind, CancellationToken token) =>

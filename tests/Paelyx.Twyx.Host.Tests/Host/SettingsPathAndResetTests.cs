@@ -315,6 +315,125 @@ public class SettingsPathAndResetTests : IDisposable
     }
 
     [Fact]
+    public void Reset_AbortsWhenExistingFileIsModifiedReplacedOrDeletedBetweenReadAndPublish()
+    {
+        Directory.CreateDirectory(_overrideDir);
+        var env = SettingsPathEnvironment.ForTest(_appDir, _overrideDir, _appDataDir);
+
+        var v1Bytes = """{ "schemaVersion": 1, "extra": 1, "keybindings": { "copy": "F9" } }"""u8.ToArray();
+        var v2Bytes = """{ "schemaVersion": 1, "extra": 2, "keybindings": { "copy": "F9" } }"""u8.ToArray();
+
+        // 1. Existing file modified during readAllBytes before snapshot returns
+        File.WriteAllBytes(OverrideSettingsPath, v1Bytes);
+        var mutateOnReadStore = new SettingsFileStore(
+            readAllBytes: path =>
+            {
+                var snapshot = File.ReadAllBytes(path);
+                File.WriteAllBytes(path, v2Bytes);
+                return snapshot;
+            });
+        var mutateOnReadResult = KeybindingsResetter.Reset(env, mutateOnReadStore);
+        mutateOnReadResult.Succeeded.Should().BeFalse();
+        mutateOnReadResult.Error.Should().Contain("modified concurrently");
+        mutateOnReadResult.Remediation.Should().Contain("--reset-keybindings");
+        File.ReadAllBytes(OverrideSettingsPath).Should().Equal(v2Bytes);
+        Directory.GetFiles(_overrideDir).Should().Equal(OverrideSettingsPath);
+
+        // 2. Existing file modified in-place between lock release and publish
+        File.WriteAllBytes(OverrideSettingsPath, v1Bytes);
+        var mutateBeforeReplaceStore = new SettingsFileStore(
+            beforeReplace: path => File.WriteAllBytes(path, v2Bytes));
+        var mutateBeforeReplaceResult = KeybindingsResetter.Reset(env, mutateBeforeReplaceStore);
+        mutateBeforeReplaceResult.Succeeded.Should().BeFalse();
+        mutateBeforeReplaceResult.Error.Should().Contain("modified concurrently");
+        File.ReadAllBytes(OverrideSettingsPath).Should().Equal(v2Bytes);
+        Directory.GetFiles(_overrideDir).Should().Equal(OverrideSettingsPath);
+
+        // 3. Existing file atomically replaced by an editor (temp file + overwrite move) before publish
+        File.WriteAllBytes(OverrideSettingsPath, v1Bytes);
+        var atomicReplaceStore = new SettingsFileStore(
+            beforeReplace: path =>
+            {
+                var editorTemp = Path.Combine(_overrideDir, "editor.tmp");
+                File.WriteAllBytes(editorTemp, v2Bytes);
+                File.Move(editorTemp, path, overwrite: true);
+            });
+        var atomicReplaceResult = KeybindingsResetter.Reset(env, atomicReplaceStore);
+        atomicReplaceResult.Succeeded.Should().BeFalse();
+        atomicReplaceResult.Error.Should().Contain("concurrently");
+        File.ReadAllBytes(OverrideSettingsPath).Should().Equal(v2Bytes);
+        Directory.GetFiles(_overrideDir).Should().Equal(OverrideSettingsPath);
+
+        // 4. Existing file deleted before publish
+        File.WriteAllBytes(OverrideSettingsPath, v1Bytes);
+        var deleteBeforeReplaceStore = new SettingsFileStore(
+            beforeReplace: File.Delete);
+        var deleteResult = KeybindingsResetter.Reset(env, deleteBeforeReplaceStore);
+        deleteResult.Succeeded.Should().BeFalse();
+        deleteResult.Error.Should().Contain("removed");
+        File.Exists(OverrideSettingsPath).Should().BeFalse();
+        Directory.GetFiles(_overrideDir).Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Reset_HoldsExclusiveFileLockWhileStagingTempFileBlockingInPlaceAndAtomicEdits()
+    {
+        Directory.CreateDirectory(_overrideDir);
+        var env = SettingsPathEnvironment.ForTest(_appDir, _overrideDir, _appDataDir);
+        File.WriteAllText(OverrideSettingsPath, """{ "schemaVersion": 1, "keybindings": { "copy": "F9" } }""");
+
+        var inPlaceBlocked = false;
+        var deleteBlocked = false;
+        var atomicMoveBlocked = false;
+
+        var probeLockStore = new SettingsFileStore(
+            writeTempFile: (tempPath, content) =>
+            {
+                try
+                {
+                    File.WriteAllText(OverrideSettingsPath, """{ "schemaVersion": 1, "extra": 2 }""");
+                }
+                catch (IOException)
+                {
+                    inPlaceBlocked = true;
+                }
+
+                try
+                {
+                    File.Delete(OverrideSettingsPath);
+                }
+                catch (IOException)
+                {
+                    deleteBlocked = true;
+                }
+
+                var other = Path.Combine(_overrideDir, "editor-save.tmp");
+                File.WriteAllText(other, """{ "schemaVersion": 1, "extra": 3 }""");
+                try
+                {
+                    File.Move(other, OverrideSettingsPath, overwrite: true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    atomicMoveBlocked = true;
+                }
+                finally
+                {
+                    if (File.Exists(other))
+                        File.Delete(other);
+                }
+
+                File.WriteAllBytes(tempPath, content);
+            });
+
+        var result = KeybindingsResetter.Reset(env, probeLockStore);
+        result.Succeeded.Should().BeTrue(result.Error);
+        inPlaceBlocked.Should().BeTrue();
+        deleteBlocked.Should().BeTrue();
+        atomicMoveBlocked.Should().BeTrue();
+    }
+
+    [Fact]
     public void HostCli_HandlesHelpResetAndInvalidArgsWithoutLaunchingInteractiveTui()
     {
         var env = SettingsPathEnvironment.ForTest(_appDir, _overrideDir, _appDataDir);
@@ -327,7 +446,17 @@ public class SettingsPathAndResetTests : IDisposable
         {
             var code = HostCli.Run(["--help"], stdout, stderr, RunInteractive, env);
             code.Should().Be(0);
-            stdout.ToString().Should().Contain("--reset-keybindings").And.Contain("F1").And.Contain("portable");
+            stdout.ToString().Should().ContainAll(
+                "--reset-keybindings",
+                "F1",
+                "portable",
+                "single shortcut string",
+                "non-empty array",
+                "null",
+                "inherit",
+                "\"copy\": null",
+                "explicit user binding",
+                "two explicit bindings");
             stderr.ToString().Should().BeEmpty();
             interactiveCalls.Should().Be(0);
             File.Exists(OverrideSettingsPath).Should().BeFalse();

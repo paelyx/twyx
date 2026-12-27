@@ -57,7 +57,7 @@ internal abstract class NamePromptDialog : TwyxDialog
         {
             args.Handled = true;
             SubmittedName = null;
-            App?.RequestStop();
+            RequestClose();
         };
 
         Add(_errorLabel);
@@ -113,7 +113,7 @@ internal abstract class NamePromptDialog : TwyxDialog
             if (shouldClose)
             {
                 SubmittedName = null;
-                App?.RequestStop();
+                RequestClose();
             }
             else
             {
@@ -131,6 +131,6 @@ internal abstract class NamePromptDialog : TwyxDialog
         }
 
         SubmittedName = value;
-        App?.RequestStop();
+        RequestClose();
     }
 }

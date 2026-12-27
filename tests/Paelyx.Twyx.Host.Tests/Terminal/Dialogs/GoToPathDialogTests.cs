@@ -340,6 +340,58 @@ public class GoToPathDialogTests
         session.Active.Path.Should().Be(@"D:\Start");
     }
 
+    [Fact]
+    public async Task SubmitCompletingWhileHelpIsOpen_KeepsHelpOpenThenClosesGoToPathCleanly()
+    {
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"D:\Start", (_, _) => new DirectoryListing([new("Docs", true)]),
+            probe: (_, _) => new(PathTarget.Directory));
+        await session.StartAsync(posted.Add, () => { });
+        Next(posted)();
+
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(80, 24);
+        using var navigation = session.TryBeginGoToPath()!;
+        using var dialog = new GoToPathDialog(navigation, TestSettings.Default);
+
+        Action? submitCallback = null;
+        var helpSawCompletedPath = false;
+        var helpRemainedTopAfterSubmit = false;
+        var helpClosedByEsc = false;
+
+        app.Iteration += (_, _) =>
+        {
+            if (app.TopRunnableView is not KeybindingsHelpDialog help || submitCallback is null)
+                return;
+
+            var deliver = submitCallback;
+            submitCallback = null;
+            deliver();
+
+            helpSawCompletedPath = session.Active.Path == @"D:\Start\Docs";
+            helpRemainedTopAfterSubmit = ReferenceEquals(app.TopRunnableView, help) && help.IsRunning;
+
+            Press(app, KeyCode.Esc);
+            helpClosedByEsc = true;
+        };
+
+        app.Invoke(() =>
+        {
+            app.RaisePasteEvent("Docs");
+            Press(app, KeyCode.Enter);
+            submitCallback = Next(posted);
+            Press(app, KeyCode.F1);
+        });
+
+        app.Run(dialog);
+
+        helpSawCompletedPath.Should().BeTrue();
+        helpRemainedTopAfterSubmit.Should().BeTrue();
+        helpClosedByEsc.Should().BeTrue();
+        dialog.IsRunning.Should().BeFalse();
+        session.Active.Path.Should().Be(@"D:\Start\Docs");
+    }
+
     private static object Snapshot(DirectoryPane pane) =>
         new { pane.Path, pane.VisibleListing, pane.SelectedEntry, pane.Cursor, pane.Top, pane.ContentVersion, pane.UserNavigationVersion };
 

@@ -325,7 +325,181 @@ public class KeybindingsHelpDialogTests
         }
     }
 
-    private static IApplication CreateApp()
+    [Fact]
+    public void DestinationDialog_PendingSubmitCompletingWhileHelpIsOpen_ClosesCleanlyAndReturnsOnce()
+    {
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(80, 24);
+        using var posted = new BlockingCollection<Action>();
+
+        Action? probeCallback = null;
+        var helpRemainedTopAfterProbe = false;
+        var helpClosed = false;
+
+        app.Iteration += (_, _) =>
+        {
+            if (app.TopRunnableView is not KeybindingsHelpDialog help || probeCallback is null)
+                return;
+
+            var deliver = probeCallback;
+            probeCallback = null;
+            deliver();
+
+            helpRemainedTopAfterProbe = ReferenceEquals(app.TopRunnableView, help) && help.IsRunning;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+            helpClosed = true;
+        };
+
+        app.Invoke(() =>
+        {
+            var dialog = (DestinationDialog)app.TopRunnableView!;
+            // Initial probe is still pending; press Enter to queue early submit, then open Help before probe arrives.
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            posted.TryTake(out probeCallback, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.F1));
+        });
+
+        var resolved = DestinationDialog.Show(
+            app,
+            "Copy",
+            "Copy",
+            @"C:\Src\file.txt",
+            @"D:\Target",
+            path => path == @"D:\Target" ? PathProbeKind.Directory : PathProbeKind.Missing,
+            posted.Add,
+            TestSettings.Default,
+            AllCommands);
+
+        helpRemainedTopAfterProbe.Should().BeTrue();
+        helpClosed.Should().BeTrue();
+        resolved.Should().Be(@"D:\Target\file.txt");
+    }
+
+    [Fact]
+    public void HelpDialog_ResizesWithTerminalShrinkAndExpandWhileKeepingCloseButtonAndSelectionVisible()
+    {
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(80, 24);
+
+        var shrinkChecked = false;
+        var expandChecked = false;
+        var phase = 0;
+        var selectedBeforeShrink = 0;
+
+        app.Iteration += (_, _) =>
+        {
+            if (app.TopRunnableView is not KeybindingsHelpDialog dialog)
+                return;
+
+            if (phase == 0)
+            {
+                for (var i = 0; i < 10; i++)
+                    app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorDown));
+                selectedBeforeShrink = dialog.ListView.SelectedItem!.Value;
+                selectedBeforeShrink.Should().Be(10);
+
+                app.Driver!.SetScreenSize(40, 12);
+                phase = 1;
+                return;
+            }
+
+            if (phase == 1)
+            {
+                dialog.Frame.X.Should().BeGreaterThanOrEqualTo(0);
+                dialog.Frame.Y.Should().BeGreaterThanOrEqualTo(0);
+                dialog.Frame.Right.Should().BeLessThanOrEqualTo(40);
+                dialog.Frame.Bottom.Should().BeLessThanOrEqualTo(12);
+                dialog.Frame.Width.Should().BeLessThanOrEqualTo(40);
+                dialog.Frame.Height.Should().BeLessThanOrEqualTo(12);
+                dialog.CloseButton.FrameToScreen().Bottom.Should().BeLessThanOrEqualTo(12);
+                dialog.CloseButton.FrameToScreen().Right.Should().BeLessThanOrEqualTo(40);
+
+                var listWidth = dialog.ListView.Viewport.Width;
+                listWidth.Should().BePositive();
+                var source = dialog.ListView.Source!;
+                for (var i = 0; i < source.Count; i++)
+                {
+                    var text = source.ToList()[i]?.ToString() ?? "";
+                    TerminalText.MeasureColumns(text).Should().BeLessThanOrEqualTo(listWidth);
+                }
+
+                dialog.ListView.SelectedItem.Should().HaveValue();
+                dialog.ListView.SelectedItem!.Value.Should().BePositive();
+                shrinkChecked = true;
+
+                app.Driver!.SetScreenSize(100, 30);
+                phase = 2;
+                return;
+            }
+
+            if (phase == 2)
+            {
+                dialog.Frame.X.Should().BeGreaterThanOrEqualTo(0);
+                dialog.Frame.Y.Should().BeGreaterThanOrEqualTo(0);
+                dialog.Frame.Right.Should().BeLessThanOrEqualTo(100);
+                dialog.Frame.Bottom.Should().BeLessThanOrEqualTo(30);
+                dialog.Frame.Width.Should().BeGreaterThan(36);
+                dialog.Frame.Height.Should().BeGreaterThan(10);
+                dialog.ListView.SelectedItem.Should().HaveValue();
+                dialog.ListView.SelectedItem!.Value.Should().BePositive();
+                expandChecked = true;
+
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+                phase = 3;
+            }
+        };
+
+        KeybindingsHelpDialog.Show(app, TestSettings.Default, AllCommands);
+
+        shrinkChecked.Should().BeTrue();
+        expandChecked.Should().BeTrue();
+    }
+
+    [Fact]
+    public void TextField_DialogSubmitBoundToCtrlDIsRejectedAndPreservesNativeDeleteCharRight()
+    {
+        var settings = SettingsLoader.Parse("""
+            {
+              "schemaVersion": 1,
+              "keybindings": {
+                "dialogSubmit": "Ctrl+D"
+              }
+            }
+            """, @"C:\cfg\settings.json");
+
+        settings.Warning.Should().NotBeNull();
+        settings.Warning!.Reason.Should().ContainAll("Dialog text field", "Ctrl+D", "dialogSubmit", "text editing");
+        settings.KeyBindings.GetGestures(InputContext.DialogTextField, KeyAction.DialogSubmit).Should().BeEmpty();
+
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(80, 24);
+        string? textAfterCtrlD = null;
+        var stayedOpenAfterCtrlD = false;
+
+        app.Invoke(() =>
+        {
+            var dialog = (NewFolderDialog)app.TopRunnableView!;
+            dialog.InputField.Text = "Folder";
+            dialog.InputField.SelectedStart = -1;
+            dialog.InputField.InsertionPoint = 1;
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.D | KeyCode.CtrlMask));
+
+            stayedOpenAfterCtrlD = ReferenceEquals(app.TopRunnableView, dialog) && dialog.IsRunning;
+            textAfterCtrlD = dialog.InputField.Text;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        NewFolderDialog.Show(app, @"D:\Work", settings).Should().BeNull();
+
+        stayedOpenAfterCtrlD.Should().BeTrue();
+        textAfterCtrlD.Should().Be("Flder");
+    }
+
+    private static IApplication CreateApp() =>
+        CreateAppImpl();
+
+    private static IApplication CreateAppImpl()
     {
         var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
         app.Keyboard.KeyBindings.Clear();

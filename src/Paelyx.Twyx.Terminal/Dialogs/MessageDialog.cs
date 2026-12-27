@@ -23,7 +23,7 @@ internal sealed class MessageDialog : TwyxDialog
         okButton.Accepting += (_, args) =>
         {
             args.Handled = true;
-            App?.RequestStop();
+            RequestClose();
         };
 
         AddMessage(wrappedLines, height);
@@ -85,7 +85,7 @@ internal sealed class MessageDialog : TwyxDialog
                 {
                     args.Handled = true;
                     nextPage = target;
-                    app.RequestStop();
+                    dialog.RequestClose();
                 };
                 dialog.AddActionButton(button);
             }

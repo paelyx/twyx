@@ -29,14 +29,14 @@ internal sealed class ConfirmDialog : TwyxDialog
         {
             args.Handled = true;
             _confirmed = true;
-            App?.RequestStop();
+            RequestClose();
         };
 
         cancelButton.Accepting += (_, args) =>
         {
             args.Handled = true;
             _confirmed = false;
-            App?.RequestStop();
+            RequestClose();
         };
 
         AddMessage(wrappedLines, height);

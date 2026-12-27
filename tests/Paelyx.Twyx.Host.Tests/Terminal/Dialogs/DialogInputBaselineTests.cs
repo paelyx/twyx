@@ -86,6 +86,101 @@ public class DialogInputBaselineTests
     }
 
     [Fact]
+    public void MessageDialog_ScrollableListSupportsShiftNavigationVariantsAndRespectsRebindAndDisable()
+    {
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(60, 12);
+        var message = string.Join('\n', Enumerable.Range(1, 80).Select(i => $"Line {i:00}"));
+
+        app.Invoke(() =>
+        {
+            var dialog = (MessageDialog)app.TopRunnableView!;
+            var list = dialog.SubViews.OfType<ListView>().Single();
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+            list.HasFocus.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorDown));
+            list.SelectedItem.Should().Be(0);
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorDown | KeyCode.ShiftMask));
+            list.SelectedItem.Should().Be(1);
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.PageDown | KeyCode.ShiftMask));
+            var afterShiftPageDown = list.SelectedItem!.Value;
+            afterShiftPageDown.Should().BeGreaterThan(1);
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.PageUp | KeyCode.ShiftMask));
+            list.SelectedItem!.Value.Should().BeLessThan(afterShiftPageDown);
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.End | KeyCode.ShiftMask));
+            list.SelectedItem.Should().Be(79);
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Home | KeyCode.ShiftMask));
+            list.SelectedItem.Should().Be(0);
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Space | KeyCode.ShiftMask));
+            list.SelectedItem.Should().Be(1);
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.N | KeyCode.CtrlMask | KeyCode.ShiftMask));
+            list.SelectedItem.Should().Be(2);
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorUp | KeyCode.ShiftMask));
+            list.SelectedItem.Should().Be(1);
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.P | KeyCode.CtrlMask | KeyCode.ShiftMask));
+            list.SelectedItem.Should().Be(0);
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.End | KeyCode.CtrlMask | KeyCode.ShiftMask));
+            list.SelectedItem.Should().Be(79);
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Home | KeyCode.CtrlMask | KeyCode.ShiftMask));
+            list.SelectedItem.Should().Be(0);
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        MessageDialog.Show(app, "Details", message, TestSettings.Default);
+
+        // Verify rebinding and disabling remove Shift variants too (no unmanaged ListView handlers remain)
+        var customSettings = Paelyx.Twyx.Host.Settings.SettingsLoader.Parse("""
+            {
+              "schemaVersion": 1,
+              "keybindings": {
+                "listDown": "J",
+                "listEnd": null
+              }
+            }
+            """, @"C:\cfg\settings.json");
+        customSettings.Warning.Should().BeNull();
+
+        app.Invoke(() =>
+        {
+            var dialog = (MessageDialog)app.TopRunnableView!;
+            var list = dialog.SubViews.OfType<ListView>().Single();
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.J));
+            list.SelectedItem.Should().Be(0);
+
+            // Old Shift variants must not move the list after rebinding/disabling
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorDown | KeyCode.ShiftMask));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Space | KeyCode.ShiftMask));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.N | KeyCode.CtrlMask | KeyCode.ShiftMask));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.End | KeyCode.ShiftMask));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.End | KeyCode.CtrlMask | KeyCode.ShiftMask));
+            list.SelectedItem.Should().Be(0);
+
+            // Configured J works
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.J));
+            list.SelectedItem.Should().Be(1);
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        MessageDialog.Show(app, "Details", message, customSettings);
+    }
+
+    [Fact]
     public void FullPath_FromFocusedButtonRestoresButtonFocusOnClose()
     {
         using var app = CreateApp();

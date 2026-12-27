@@ -39,55 +39,41 @@ internal static class KeybindingsResetter
         var store = fileStore ?? SettingsFileStore.Default;
         var defaultBytes = EmbeddedSettingsResource.ReadUtf8Bytes();
 
-        if (!store.TryReadBytes(path, out var originalBytes, out var notFound, out var readError))
+        if (store.TryUpdateExistingAtomically(
+            path,
+            originalBytes =>
+                TryReplaceKeybindingsSection(originalBytes, defaultBytes, out var updatedBytes, out var parseError)
+                    ? (true, updatedBytes, null)
+                    : (false, null, parseError),
+            out var notFound,
+            out var stage,
+            out var updateError,
+            out var remediation))
         {
-            if (notFound)
-            {
-                if (!store.TryCreateNewAtomically(path, defaultBytes, out var createError))
-                {
-                    return new(
-                        Succeeded: false,
-                        SettingsPath: path,
-                        Stage: "create settings file",
-                        Error: createError ?? "Failed to create settings file.",
-                        Remediation: "Verify directory permissions and ensure no other process is creating the file concurrently, then retry 'twyx --reset-keybindings'.");
-                }
+            return new(Succeeded: true, SettingsPath: Path.GetFullPath(path));
+        }
 
-                return new(Succeeded: true, SettingsPath: Path.GetFullPath(path));
+        if (notFound)
+        {
+            if (!store.TryCreateNewAtomically(path, defaultBytes, out var createError))
+            {
+                return new(
+                    Succeeded: false,
+                    SettingsPath: path,
+                    Stage: "create settings file",
+                    Error: createError ?? "Failed to create settings file.",
+                    Remediation: "Verify directory permissions and ensure no other process is creating the file concurrently, then retry 'twyx --reset-keybindings'.");
             }
 
-            return new(
-                Succeeded: false,
-                SettingsPath: path,
-                Stage: "read settings file",
-                Error: readError ?? "Failed to read settings file.",
-                Remediation: "Verify file permissions or close programs locking the file, then retry 'twyx --reset-keybindings'.");
-        }
-
-        if (!TryReplaceKeybindingsSection(originalBytes!, defaultBytes, out var updatedBytes, out var parseError))
-        {
-            return new(
-                Succeeded: false,
-                SettingsPath: path,
-                Stage: "parse settings file",
-                Error: parseError,
-                Remediation: "Fix the JSON syntax, duplicate properties, or schemaVersion in the settings file, or move/delete the file and re-run 'twyx --reset-keybindings' to recreate defaults.");
-        }
-
-        if (updatedBytes.AsSpan().SequenceEqual(originalBytes!))
             return new(Succeeded: true, SettingsPath: Path.GetFullPath(path));
-
-        if (!store.TryReplaceAtomically(path, updatedBytes, out var replaceError))
-        {
-            return new(
-                Succeeded: false,
-                SettingsPath: path,
-                Stage: "write settings file",
-                Error: replaceError ?? "Failed to update settings file.",
-                Remediation: "Verify file permissions and disk space, then retry 'twyx --reset-keybindings'.");
         }
 
-        return new(Succeeded: true, SettingsPath: Path.GetFullPath(path));
+        return new(
+            Succeeded: false,
+            SettingsPath: path,
+            Stage: stage ?? "write settings file",
+            Error: updateError ?? "Failed to update settings file.",
+            Remediation: remediation ?? "Verify file permissions and disk space, then retry 'twyx --reset-keybindings'.");
     }
 
     internal static bool TryReplaceKeybindingsSection(

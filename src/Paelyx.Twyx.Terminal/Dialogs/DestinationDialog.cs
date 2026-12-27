@@ -127,7 +127,7 @@ internal sealed class DestinationDialog : TwyxDialog
     {
         StopResolving();
         ResolvedDestination = null;
-        App?.RequestStop();
+        RequestClose();
     }
 
     private void CancelProbe()
@@ -223,7 +223,8 @@ internal sealed class DestinationDialog : TwyxDialog
         _pendingSubmitVersion = null;
         if (!resolution.IsValid || resolution.ResolvedPath is null)
         {
-            _input.SetFocus();
+            if (!IsNestedModalOpen)
+                _input.SetFocus();
             return;
         }
 
@@ -234,18 +235,22 @@ internal sealed class DestinationDialog : TwyxDialog
                 ? $"Press {key.Format()} again to confirm this target."
                 : "Confirm this target using the action button.";
             _errorLabel.Text = TerminalText.Clip(prompt, InnerWidth);
-            _input.SetFocus();
+            if (!IsNestedModalOpen)
+                _input.SetFocus();
             SetNeedsDraw();
             return;
         }
 
         StopResolving();
         ResolvedDestination = resolution.ResolvedPath;
-        App?.RequestStop();
+        RequestClose();
     }
 
     private void TrySubmit()
     {
+        if (_closed)
+            return;
+
         var currentText = _input.Text ?? "";
 
         // If the latest background probe is still running, queue submission for when it arrives (never block UI).
@@ -264,7 +269,7 @@ internal sealed class DestinationDialog : TwyxDialog
         // Confirm the exact previewed path without silently re-interpreting it on submit.
         StopResolving();
         ResolvedDestination = confirmed.ResolvedPath;
-        App?.RequestStop();
+        RequestClose();
     }
 
     private static string FormatDestinationError(DestinationResolution resolution) => resolution.ErrorCode switch

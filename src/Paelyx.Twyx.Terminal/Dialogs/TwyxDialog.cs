@@ -19,11 +19,15 @@ internal abstract class TwyxDialog : Dialog
     private static readonly HashSet<FileCommand> EmptyCommands = [];
 
     private List<(int Row, string Text)> _messageCaptions = [];
+    private int _nestedModalDepth;
+    private bool _closeRequested;
 
     protected int InnerWidth { get; }
     protected TerminalSettings Settings { get; }
     protected IReadOnlySet<FileCommand> AvailableCommands { get; }
     protected virtual bool AllowHelpDialog => true;
+    protected bool IsNestedModalOpen => _nestedModalDepth > 0;
+    protected bool IsCloseRequested => _closeRequested;
 
     protected TwyxDialog(
         string title,
@@ -269,9 +273,15 @@ internal abstract class TwyxDialog : Dialog
 
     protected virtual bool TryHandleDialogAction(KeyAction action) => false;
 
-    protected virtual void OnCancelRequested()
+    protected virtual void OnCancelRequested() => RequestClose();
+
+    protected void RequestClose()
     {
-        App?.RequestStop();
+        _closeRequested = true;
+        if (_nestedModalDepth > 0)
+            return;
+
+        App?.RequestStop(this);
     }
 
     protected override bool OnKeyDownNotHandled(Key key)
@@ -298,14 +308,14 @@ internal abstract class TwyxDialog : Dialog
         switch (action)
         {
             case KeyAction.ShowKeybindings:
-                if (!AllowHelpDialog || App is not { } helpApp)
+                if (_closeRequested || !AllowHelpDialog || App is not { } helpApp)
                     return true;
 
                 RunNestedModal(() => KeybindingsHelpDialog.Show(helpApp, Settings, AvailableCommands));
                 return true;
 
             case KeyAction.ShowFullPath:
-                if (FullPathPreview is not { } path || App is not { } pathApp)
+                if (_closeRequested || FullPathPreview is not { } path || App is not { } pathApp)
                     return false;
 
                 RunNestedModal(() => MessageDialog.Show(pathApp, "Full path", path, Settings, AvailableCommands));
@@ -429,7 +439,22 @@ internal abstract class TwyxDialog : Dialog
             insertionPoint = tf.InsertionPoint;
         }
 
-        show();
+        _nestedModalDepth++;
+        try
+        {
+            show();
+        }
+        finally
+        {
+            _nestedModalDepth--;
+        }
+
+        if (_closeRequested || !IsRunning)
+        {
+            if (_nestedModalDepth == 0)
+                App?.RequestStop(this);
+            return;
+        }
 
         if (previousFocus is not null && previousFocus.CanFocus)
         {

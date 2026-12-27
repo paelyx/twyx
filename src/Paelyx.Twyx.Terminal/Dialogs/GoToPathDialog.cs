@@ -158,7 +158,7 @@ internal sealed class GoToPathDialog : TwyxDialog
     private void CloseDialog()
     {
         StopNavigation();
-        App?.RequestStop();
+        RequestClose();
     }
 
     private void StopNavigation()
