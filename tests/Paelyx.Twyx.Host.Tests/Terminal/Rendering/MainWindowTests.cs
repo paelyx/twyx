@@ -9,9 +9,9 @@ using Terminal.Gui.App;
 using Terminal.Gui.Drawing;
 using Terminal.Gui.Drivers;
 using Xunit;
+using static Paelyx.Twyx.Application.Navigation.NavigationCommand;
 using Attribute = Terminal.Gui.Drawing.Attribute;
 using GuiApplication = Terminal.Gui.App.Application;
-using static Paelyx.Twyx.Application.Navigation.NavigationCommand;
 
 namespace Paelyx.Twyx.Host.Tests.Terminal.Rendering;
 
@@ -139,7 +139,8 @@ public class MainWindowTests : IDisposable
     [Fact]
     public async Task Draw_ReplacesEqualLengthListsAndRestoresTitleWithoutMoving()
     {
-        var original = new DirectoryListing([
+        var original = new DirectoryListing(
+        [
             new("folder-with-a-long-name-\U0001F469\u200D\U0001F4BB", true),
             new("file-\u0416\u6587e\u0301", false),
             new("A\uFF9E", false)
@@ -234,7 +235,8 @@ public class MainWindowTests : IDisposable
     [Fact]
     public async Task Draw_TreeExpandCollapseAndBackgroundCompletionMatchFullRedraw()
     {
-        var root = new DirectoryListing([
+        var root = new DirectoryListing(
+        [
             new("Folder1-文字", true),
             new("Folder2-👩‍💻", true),
             new("Folder3", true),
@@ -243,10 +245,12 @@ public class MainWindowTests : IDisposable
         await Prepare(root, width: 40, height: 12);
 
         // Expand Folder1 (loading -> loaded) without moving cursor
-        _reads.Enqueue(new DirectoryListing([
-            new("Nested-文字", true),
-            new("notes-e\u0301.txt", false)
-        ]));
+        _reads.Enqueue(
+            new DirectoryListing(
+            [
+                new("Nested-文字", true),
+                new("notes-e\u0301.txt", false)
+            ]));
         await Step(Expand);
         CompleteRead();
 
@@ -294,7 +298,8 @@ public class MainWindowTests : IDisposable
     [Fact]
     public async Task Draw_CollapseThreeLevelDeepBranchAfterScrollingMatchesFullRedraw()
     {
-        var root = new DirectoryListing([
+        var root = new DirectoryListing(
+        [
             new("0top0", true),
             new("0top1", true),
             new("A", true),
@@ -310,25 +315,31 @@ public class MainWindowTests : IDisposable
 
         // Expand A -> B -> C (3 levels with enough items to scroll)
         await Step(Up); // A
-        _reads.Enqueue(new DirectoryListing([
-            new("a0", true), new("a1", true), new("a2", true), new("B", true)
-        ]));
+        _reads.Enqueue(
+            new DirectoryListing(
+            [
+                new("a0", true), new("a1", true), new("a2", true), new("B", true)
+            ]));
         await Step(Expand);
         CompleteRead();
 
         for (var i = 0; i < 4; i++)
             await Step(Down); // B
-        _reads.Enqueue(new DirectoryListing([
-            new("b0", true), new("b1", true), new("b2", true), new("C", true)
-        ]));
+        _reads.Enqueue(
+            new DirectoryListing(
+            [
+                new("b0", true), new("b1", true), new("b2", true), new("C", true)
+            ]));
         await Step(Expand);
         CompleteRead();
 
         for (var i = 0; i < 4; i++)
             await Step(Down); // C
-        _reads.Enqueue(new DirectoryListing([
-            new("c0", false), new("c1", false), new("c2", false), new("D", false)
-        ]));
+        _reads.Enqueue(
+            new DirectoryListing(
+            [
+                new("c0", false), new("c1", false), new("c2", false), new("D", false)
+            ]));
         await Step(Expand);
         CompleteRead();
 
@@ -393,7 +404,8 @@ public class MainWindowTests : IDisposable
     {
         var created1 = new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.Zero);
         var created2 = new DateTimeOffset(2026, 12, 26, 15, 30, 0, TimeSpan.Zero);
-        var listing = new DirectoryListing([
+        var listing = new DirectoryListing(
+        [
             new("Docs", true, created1, null),
             new("notes.txt", false, created2, 740),
             new("archive.tar.gz", false, created1.AddDays(2), 1_500_000_000),
@@ -429,7 +441,8 @@ public class MainWindowTests : IDisposable
     public async Task Draw_AppliesCategoryColumnAndHiddenColorsInBothPanesAndUniformCursorStyle()
     {
         var created = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
-        var listing = new DirectoryListing([
+        var listing = new DirectoryListing(
+        [
             new("Docs", true, created, null),
             new(".github", true, created, null),
             new("build.zip", true, created, null),
@@ -497,7 +510,8 @@ public class MainWindowTests : IDisposable
             cells[4, x].Attribute.Should().Be(theme.Cursor, $"moved cursor cell ({x}, 4)");
 
         // Switching pane restores left row 1 colors and highlights right row 0 across full width
-        await Step(SwitchPane,
+        await Step(
+            SwitchPane,
             new Rectangle(layout.Left.X, 4, layout.Left.Width, 1),
             new Rectangle(layout.Right.X, 3, layout.Right.Width, 1));
         AssertSpanAttribute(cells, row: 4, startX: layout.Left.X + leftCols.NameX, length: "build.zip\\".Length, theme.Directory);
@@ -512,8 +526,12 @@ public class MainWindowTests : IDisposable
     public async Task Draw_ScrollingWideChildrenMatchesFullRedraw(int width)
     {
         await Prepare(new DirectoryListing([new("folder", true)]), width, height: 8);
-        _reads.Enqueue(new DirectoryListing([.. Enumerable.Range(1, 12).Select(i =>
-            new DirectoryEntry($"{i:00}-文字-👩‍💻-long-name.json", false))]));
+        _reads.Enqueue(
+            new DirectoryListing(
+            [
+                .. Enumerable.Range(1, 12).Select(i =>
+                    new DirectoryEntry($"{i:00}-文字-👩‍💻-long-name.json", false))
+            ]));
         await Step(Expand);
         CompleteRead();
 
@@ -529,7 +547,8 @@ public class MainWindowTests : IDisposable
     public async Task Draw_BranchLabelWithDateWideNamesColumnHidingAndHiddenRefreshMatchFullRedraw()
     {
         var created = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
-        var initial = new DirectoryListing([
+        var initial = new DirectoryListing(
+        [
             new("Folder-文字-👩‍💻", true, created, null),
             new("отчёт-очень-длинное-имя-文字-👩‍💻.json", false, created, 2_048),
             new("secret.cs", false, created, 128, IsHidden: false)
@@ -582,7 +601,8 @@ public class MainWindowTests : IDisposable
         cells = Buffer.Contents!;
 
         // Refresh changing ONLY IsHidden on secret.cs updates its color without changing name/date/size
-        var hiddenRefresh = new DirectoryListing([
+        var hiddenRefresh = new DirectoryListing(
+        [
             new("Folder-文字-👩‍💻", true, created, null),
             new("отчёт-очень-длинное-имя-文字-👩‍💻.json", false, created, 2_048),
             new("secret.cs", false, created, 128, IsHidden: true)
@@ -615,11 +635,13 @@ public class MainWindowTests : IDisposable
             w.Layout();
         }
 
-        _reads.Enqueue(new DirectoryListing([
-            new(".github", true),
-            new("src", true),
-            new("Program.cs", false)
-        ]));
+        _reads.Enqueue(
+            new DirectoryListing(
+            [
+                new(".github", true),
+                new("src", true),
+                new("Program.cs", false)
+            ]));
         await _session.StartAsync(_posted.Enqueue, customWindow.NavigationChanged);
         _posted.Dequeue()();
 
@@ -629,7 +651,12 @@ public class MainWindowTests : IDisposable
         var layout = PaneLayout.Create(driver.Screen, showKeyHints: true);
         var rightCols = PaneColumnLayout.Create(layout.Right.Width);
 
-        AssertSpanAttribute(cells, row: 3, startX: layout.Right.X + rightCols.NameX, length: ".github\\".Length, customTheme.HiddenDirectory);
+        AssertSpanAttribute(
+            cells,
+            row: 3,
+            startX: layout.Right.X + rightCols.NameX,
+            length: ".github\\".Length,
+            customTheme.HiddenDirectory);
         AssertSpanAttribute(cells, row: 4, startX: layout.Right.X + rightCols.NameX, length: "src\\".Length, customTheme.Directory);
         AssertSpanAttribute(cells, row: 5, startX: layout.Right.X + rightCols.NameX, length: "Program.cs".Length, customTheme.Source);
     }
@@ -641,8 +668,11 @@ public class MainWindowTests : IDisposable
     }
 
     private static DirectoryListing Listing(int count) =>
-        new([.. Enumerable.Range(0, count).Select(i =>
-            new DirectoryEntry($"file-{i}-\u6587A\uFF9E\U0001F469\u200D\U0001F4BBe\u0301", true))]);
+        new(
+        [
+            .. Enumerable.Range(0, count).Select(i =>
+                new DirectoryEntry($"file-{i}-\u6587A\uFF9E\U0001F469\u200D\U0001F4BBe\u0301", true))
+        ]);
 
     private async Task Prepare(DirectoryListing listing, int width = 80, int height = 24)
     {

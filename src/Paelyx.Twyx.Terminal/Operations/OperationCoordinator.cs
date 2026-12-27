@@ -138,7 +138,14 @@ internal sealed class OperationCoordinator : IDisposable
         _app.RequestStop();
     }
 
-    public void RunModal(Action showDialog) => _modals.Run(showDialog);
+    public void RunModal(Action showDialog)
+    {
+        if (_disposed || _exitPending)
+            return;
+
+        _modals.Run(showDialog);
+        TryFinishExit();
+    }
 
     private void StartRenameFlow(string? initialText = null, string? initialError = null, RenameContext? retryContext = null)
     {

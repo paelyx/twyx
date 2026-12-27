@@ -180,18 +180,36 @@ public sealed class DirectoryPane
 
     internal DirectoryReadRequest OpenPath(string path)
     {
+        CancelTransition();
         CancelPendingSort();
-        CancelPendingReadSort();
         OpenError = null;
-        _pendingChild = null;
-        if (_pendingRead is not null && _pendingRead != _initialRead)
-            _pendingRead.Cancel();
 
         var request = new DirectoryReadRequest(path, Sort, Complete);
         _pendingRead = request;
         ContentVersion++;
         UserNavigationVersion++;
         return request;
+    }
+
+    internal void ApplyPath(string path, DirectoryListing listing, int? fileIndex)
+    {
+        CancelTransition();
+        ReplaceTree(path, listing, Sort, clearOpenError: true);
+        if (fileIndex is int index)
+            _viewport.MoveToAndEnsureVisible(index, EntryCount, EffectiveEntryRows(_viewport.ContentRows, HasParent));
+
+        ContentVersion++;
+        UserNavigationVersion++;
+        FlushDeferredRefreshes(restoredTree: false);
+    }
+
+    private void CancelTransition()
+    {
+        CancelPendingReadSort();
+        _pendingChild = null;
+        if (_pendingRead is not null && _pendingRead != _initialRead)
+            _pendingRead.Cancel();
+        _pendingRead = null;
     }
 
     internal static int EffectiveEntryRows(int contentRows, bool hasParent)

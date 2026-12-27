@@ -62,10 +62,25 @@ public class SettingsLoaderTests : IDisposable
         var embedded = SettingsLoader.DefaultSettings;
 
         minimal.Warning.Should().BeNull();
+        minimal.KeyBindings.GetGesture(FileCommand.GoToPath)!.Value.Format().Should().Be("Ctrl+L");
         minimal.ShowKeyHints.Should().Be(embedded.ShowKeyHints);
         minimal.Colors.Should().Be(embedded.Colors);
         foreach (var command in Enum.GetValues<FileCommand>())
             minimal.KeyBindings.GetGesture(command).Should().Be(embedded.KeyBindings.GetGesture(command));
+    }
+
+    [Fact]
+    public void LegacyBindingOnCtrlL_KeepsOriginalActionAndWarnsWithoutResettingSettings()
+    {
+        var settings = SettingsLoader.Parse("""
+            { "schemaVersion": 1, "keybindings": { "copy": "Ctrl+L" }, "ui": { "showKeyHints": false } }
+            """, "settings.json");
+
+        settings.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("Ctrl+L");
+        settings.KeyBindings.GetGesture(FileCommand.GoToPath).Should().BeNull();
+        settings.Warning!.Reason.Should().ContainAll("Ctrl+L", "goToPath", "copy");
+        settings.Warning.UsedDefaults.Should().BeFalse();
+        settings.ShowKeyHints.Should().BeFalse();
     }
 
     [Fact]

@@ -1,6 +1,7 @@
 {
     "schemaVersion": 1,
     "keybindings": {
+        "goToPath": "Ctrl+L",
         "rename": "F2",
         "copy": "F5",
         "move": "F6",

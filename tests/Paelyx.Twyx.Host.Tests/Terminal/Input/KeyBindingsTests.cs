@@ -1,4 +1,5 @@
 using FluentAssertions;
+using Paelyx.Twyx.Terminal;
 using Paelyx.Twyx.Terminal.Input;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
@@ -9,11 +10,12 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Input;
 public class KeyBindingsTests
 {
     [Fact]
-    public void Default_BindsAllSevenCommands()
+    public void Default_BindsAllCommands()
     {
         var bindings = CommandKeyBindings.Default;
 
         bindings.GetGesture(FileCommand.Rename)!.Value.Format().Should().Be("F2");
+        bindings.GetGesture(FileCommand.GoToPath)!.Value.Format().Should().Be("Ctrl+L");
         bindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F5");
         bindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F6");
         bindings.GetGesture(FileCommand.NewFolder)!.Value.Format().Should().Be("F7");
@@ -21,6 +23,27 @@ public class KeyBindingsTests
         bindings.GetGesture(FileCommand.DeletePermanently)!.Value.Format().Should().Be("Shift+Del");
         bindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Alt+N");
         bindings.GetGesture(FileCommand.CancelOperation)!.Value.Format().Should().Be("Esc");
+    }
+
+    [Theory]
+    [InlineData(KeyCode.L, KeyCode.Null, false, false)]
+    [InlineData((KeyCode)'д', (KeyCode)'l', true, false)]
+    [InlineData((KeyCode)'д', (KeyCode)'l', false, true)]
+    public void GoToPath_UsesPhysicalKeyWithoutRequiringFileOperationsAndRespectsDriveSelection(
+        KeyCode code, KeyCode physical, bool hasCoordinator, bool selectingDrive)
+    {
+        var key = new Key(code | KeyCode.CtrlMask) { BaseLayoutKeyCode = physical };
+        var calls = new List<FileCommand>();
+
+        TerminalApp.HandleMainWindowKeyDown(key, CommandKeyBindings.Default, new HashSet<FileCommand> { FileCommand.GoToPath },
+            hasCoordinator, () => throw new InvalidOperationException(), _ => throw new InvalidOperationException(),
+            calls.Add, isSelectingDrive: selectingDrive);
+
+        key.Handled.Should().BeTrue();
+        if (selectingDrive)
+            calls.Should().BeEmpty();
+        else
+            calls.Should().Equal(FileCommand.GoToPath);
     }
 
     [Theory]
@@ -50,6 +73,7 @@ public class KeyBindingsTests
         bindings!.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F9");
         bindings.GetGesture(FileCommand.DeletePermanently).Should().BeNull();
         bindings.GetGesture(FileCommand.Rename)!.Value.Format().Should().Be("F2");
+        bindings.GetGesture(FileCommand.GoToPath)!.Value.Format().Should().Be("Ctrl+L");
 
         bindings.TryGetCommand(new Key(KeyCode.F9), out var cmd).Should().BeTrue();
         cmd.Should().Be(FileCommand.Copy);

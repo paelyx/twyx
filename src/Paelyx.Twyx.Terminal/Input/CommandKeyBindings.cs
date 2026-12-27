@@ -10,6 +10,7 @@ public sealed class CommandKeyBindings
     private static readonly FrozenDictionary<string, FileCommand> CommandNames =
         new Dictionary<string, FileCommand>(StringComparer.Ordinal)
         {
+            ["goToPath"] = FileCommand.GoToPath,
             ["rename"] = FileCommand.Rename,
             ["copy"] = FileCommand.Copy,
             ["move"] = FileCommand.Move,
@@ -28,6 +29,7 @@ public sealed class CommandKeyBindings
     private static readonly FrozenDictionary<FileCommand, KeyGesture> FallbackGestures =
         new Dictionary<FileCommand, KeyGesture>
         {
+            [FileCommand.GoToPath] = new(KeyCode.L, Ctrl: true),
             [FileCommand.Rename] = new(KeyCode.F2),
             [FileCommand.Copy] = new(KeyCode.F5),
             [FileCommand.Move] = new(KeyCode.F6),
@@ -42,7 +44,7 @@ public sealed class CommandKeyBindings
     // of these and already assigned its default key to another command, keep the user's binding, leave the
     // command unbound, and emit a warning instead of discarding the entire user config.
     private static readonly FrozenSet<FileCommand> BackwardCompatibleDefaults =
-        new HashSet<FileCommand> { FileCommand.NewFolder, FileCommand.NewFile }.ToFrozenSet();
+        new HashSet<FileCommand> { FileCommand.NewFolder, FileCommand.NewFile, FileCommand.GoToPath }.ToFrozenSet();
 
     private readonly FrozenDictionary<FileCommand, KeyGesture> _byCommand;
     private readonly FrozenDictionary<KeyGesture, FileCommand> _byGesture;
