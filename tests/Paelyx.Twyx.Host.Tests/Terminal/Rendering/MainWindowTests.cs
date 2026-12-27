@@ -110,8 +110,8 @@ public class MainWindowTests : IDisposable
         var actual = buffer.Contents!;
         Array.Clear(buffer.DirtyLines);
         for (var y = 0; y < buffer.Rows; y++)
-        for (var x = 0; x < buffer.Cols; x++)
-            actual[y, x].IsDirty = false;
+            for (var x = 0; x < buffer.Cols; x++)
+                actual[y, x].IsDirty = false;
 
         window.SetClipToScreen();
         window.Draw();
@@ -713,8 +713,8 @@ public class MainWindowTests : IDisposable
         var actual = buffer.Contents!;
         Array.Clear(buffer.DirtyLines);
         for (var y = 0; y < buffer.Rows; y++)
-        for (var x = 0; x < buffer.Cols; x++)
-            actual[y, x].IsDirty = false;
+            for (var x = 0; x < buffer.Cols; x++)
+                actual[y, x].IsDirty = false;
 
         _window.SetClipToScreen();
         _window.Draw();
@@ -738,12 +738,12 @@ public class MainWindowTests : IDisposable
         actual.GetLength(0).Should().Be(expected.GetLength(0));
         actual.GetLength(1).Should().Be(expected.GetLength(1));
         for (var y = 0; y < buffer.Rows; y++)
-        for (var x = 0; x < buffer.Cols; x++)
-        {
-            var a = actual[y, x];
-            var b = expected[y, x];
-            (a.Grapheme, a.Attribute).Should().Be((b.Grapheme, b.Attribute), $"Cell ({x}, {y})");
-        }
+            for (var x = 0; x < buffer.Cols; x++)
+            {
+                var a = actual[y, x];
+                var b = expected[y, x];
+                (a.Grapheme, a.Attribute).Should().Be((b.Grapheme, b.Attribute), $"Cell ({x}, {y})");
+            }
     }
 
     public void Dispose()

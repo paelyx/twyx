@@ -366,7 +366,7 @@ internal static class KeybindingsResetter
                 continue;
             }
 
-            if (b == (byte)',' )
+            if (b == (byte)',')
                 return true;
 
             if (b == (byte)'/' && i + 1 < end)

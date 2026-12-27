@@ -22,9 +22,9 @@ public class OperationFormattersTests
                 FileOperationErrorCode.PartialCompletion,
                 sourcePath: @"D:\empty-src",
                 targetPath: @"E:\empty-dst") with
-            {
-                MoveStopReason = reason
-            };
+        {
+            MoveStopReason = reason
+        };
 
         var (_, message) = OperationMessageFormatter.FormatErrorDialog(result);
 
