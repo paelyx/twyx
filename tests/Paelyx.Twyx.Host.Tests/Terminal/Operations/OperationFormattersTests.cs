@@ -16,8 +16,14 @@ public class OperationFormattersTests
     [InlineData(MoveStopReason.VerifiedFileRemovalFailed, "matched its copy")]
     public void PartialMove_ReportsFailureWithoutPromisingDestinationIsIntact(MoveStopReason reason, string expected)
     {
-        var result = FileOperationResult.Failure(FileOperationKind.Move, FileOperationErrorCode.PartialCompletion,
-            sourcePath: @"D:\empty-src", targetPath: @"E:\empty-dst") with { MoveStopReason = reason };
+        var result = FileOperationResult.Failure(
+                FileOperationKind.Move,
+                FileOperationErrorCode.PartialCompletion,
+                sourcePath: @"D:\empty-src",
+                targetPath: @"E:\empty-dst") with
+            {
+                MoveStopReason = reason
+            };
 
         var (_, message) = OperationMessageFormatter.FormatErrorDialog(result);
 
@@ -66,7 +72,9 @@ public class OperationFormattersTests
     [Fact]
     public void FormatErrorDialog_KeepsRemainingPathsSeparateFromSummary()
     {
-        var result = FileOperationResult.Failure(FileOperationKind.Move, FileOperationErrorCode.PartialCompletion,
+        var result = FileOperationResult.Failure(
+            FileOperationKind.Move,
+            FileOperationErrorCode.PartialCompletion,
             remainingPaths: [@"D:\first", @"D:\last"]);
         var (_, message) = OperationMessageFormatter.FormatErrorDialog(result);
 

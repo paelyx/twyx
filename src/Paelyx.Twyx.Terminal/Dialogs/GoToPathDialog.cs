@@ -67,7 +67,10 @@ internal sealed class GoToPathDialog : TwyxDialog
         var line = new Label
         {
             HotKeySpecifier = new System.Text.Rune(0xffff),
-            X = 1, Y = y, Width = Dim.Fill(1), Height = 1
+            X = 1,
+            Y = y,
+            Width = Dim.Fill(1),
+            Height = 1
         };
         Add(line);
         return line;

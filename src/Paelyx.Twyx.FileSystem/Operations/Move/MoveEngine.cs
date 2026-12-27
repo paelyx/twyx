@@ -318,7 +318,8 @@ internal static class MoveEngine
                 stoppedPath: stoppedPath,
                 cancelled: wasCancelled,
                 win32Error: failureWin32,
-                failedPhase: failurePhase) with { MoveStopReason = reason };
+                failedPhase: failurePhase) with
+            { MoveStopReason = reason };
         }
 
         return FileOperationResult.Success(
@@ -351,7 +352,8 @@ internal static class MoveEngine
             remainingPaths: originals,
             stoppedPath: stoppedPath,
             cancelled: reason is null,
-            failedPhase: FileOperationPhase.Verifying) with { MoveStopReason = reason };
+            failedPhase: FileOperationPhase.Verifying) with
+        { MoveStopReason = reason };
     }
 
     private static void CollectRemaining(
