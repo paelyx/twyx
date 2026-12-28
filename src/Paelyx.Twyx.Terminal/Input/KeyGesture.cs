@@ -123,6 +123,9 @@ public readonly record struct KeyGesture(KeyCode Key, bool Ctrl = false, bool Al
 
     internal static KeyCode NormalizePhysicalKey(Key key)
     {
+        if (key is AltGrKey)
+            return KeyCode.Null;
+
         var baseLayout = key.BaseLayoutKeyCode;
         if (baseLayout != KeyCode.Null)
         {

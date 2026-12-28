@@ -66,6 +66,42 @@ public class TerminalLoopTests
         field.Text.Should().Be(character.ToString());
     }
 
+    [Theory]
+    [InlineData(ConsoleKey.Q, '@', WindowsConsole.ControlKeyState.NoControlKeyPressed)]
+    [InlineData(ConsoleKey.E, '€', WindowsConsole.ControlKeyState.NumlockOn)]
+    [InlineData(ConsoleKey.A, 'Ą', WindowsConsole.ControlKeyState.ShiftPressed)]
+    [InlineData(ConsoleKey.Oem102, '|', WindowsConsole.ControlKeyState.NoControlKeyPressed)]
+    [InlineData(ConsoleKey.Spacebar, ' ', WindowsConsole.ControlKeyState.NoControlKeyPressed)]
+    public void ConsoleInput_AltGrTypesTextWithoutTriggeringPaneShortcuts(
+        ConsoleKey physical, char character, WindowsConsole.ControlKeyState extra)
+    {
+        const WindowsConsole.ControlKeyState altGr =
+            WindowsConsole.ControlKeyState.LeftControlPressed | WindowsConsole.ControlKeyState.RightAltPressed;
+        var bindings = TestSettings.WithKeybindings("""
+            { "clearMarks": ["Q", "Ctrl+Alt+Q", "E", "Ctrl+Alt+E", "Shift+A", "Ctrl+Alt+Shift+A"] }
+            """, out _);
+        using var field = new TextField();
+
+        var key = ProcessKey(KeyDown((VK)physical, character, altGr | extra));
+        field.NewKeyDownEvent(key);
+
+        field.Text.Should().Be(character.ToString());
+        Resolve(key, bindings).Kind.Should().Be(MainWindowResolutionKind.Unhandled);
+    }
+
+    [Theory]
+    [InlineData(WindowsConsole.ControlKeyState.LeftAltPressed, '@')]
+    [InlineData(WindowsConsole.ControlKeyState.RightAltPressed, '\0')]
+    public void ConsoleInput_PreservesCtrlAltShortcutOutsideAltGrText(
+        WindowsConsole.ControlKeyState alt, char character)
+    {
+        var bindings = TestSettings.WithKeybindings("""{ "clearMarks": "Ctrl+Alt+Q" }""", out _);
+
+        var key = ProcessKey(KeyDown((VK)ConsoleKey.Q, character, WindowsConsole.ControlKeyState.LeftControlPressed | alt));
+
+        Resolve(key, bindings).Navigation.Should().Be(NavigationCommand.ClearMarks);
+    }
+
     private static MainWindowKeyResolution Resolve(Key key, CommandKeyBindings bindings, bool isSelectingDrive = false) =>
         MainWindowInputResolver.Resolve(key, bindings, EmptyCommands, hasCoordinator: true, isSelectingDrive, canSelectDrive: true);
 

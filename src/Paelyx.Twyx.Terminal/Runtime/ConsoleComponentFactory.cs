@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Rendering;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
@@ -43,14 +44,21 @@ internal sealed class ConsoleComponentFactory(Action wake, TerminalTheme theme) 
     {
         private const ControlKeyState CtrlOrAlt = ControlKeyState.LeftControlPressed | ControlKeyState.RightControlPressed |
             ControlKeyState.LeftAltPressed | ControlKeyState.RightAltPressed;
+        private const ControlKeyState AltGr = ControlKeyState.LeftControlPressed | ControlKeyState.RightAltPressed;
 
         public Key ToKey(InputRecord record)
         {
             var input = record.KeyEvent;
+            if (char.IsControl(input.UnicodeChar) || char.IsSurrogate(input.UnicodeChar))
+                return windows.ToKey(record);
+
+            // Windows reports AltGr as left Ctrl + right Alt. Its character is text, not a shortcut.
+            var modifiers = input.dwControlKeyState & CtrlOrAlt;
+            if (modifiers == AltGr)
+                return new AltGrKey(input.UnicodeChar);
+
             var physical = (KeyCode)input.wVirtualKeyCode;
-            if (physical is not (>= KeyCode.A and <= KeyCode.Z or >= KeyCode.D0 and <= KeyCode.D9) ||
-                (input.dwControlKeyState & CtrlOrAlt) != 0 ||
-                char.IsControl(input.UnicodeChar) || char.IsSurrogate(input.UnicodeChar))
+            if (modifiers != 0 || physical is not (>= KeyCode.A and <= KeyCode.Z or >= KeyCode.D0 and <= KeyCode.D9))
                 return windows.ToKey(record);
 
             // Shift is part of the shortcut even when the layout produces a symbol such as '@'.
