@@ -22,8 +22,8 @@ internal sealed record ScannedDirectory(
         {
             var error = guard.HoldExpected(dir.FullPath, dir.Id, out var invalidated);
             if (error != FileOperationErrorCode.None)
-                return FileOperationResult.Failure(kind, error, sourcePath: dir.FullPath, failedPhase: phase,
-                    sourceInvalidated: dir.Parent is null && invalidated);
+                return FileOperationResult.Failure(kind, error, sourcePath: dir.FullPath, failedPhase: phase)
+                    .WithInvalidatedSource(invalidated ? dir.FullPath : null, dir.Parent is null);
         }
 
         return null;

@@ -11,18 +11,19 @@ internal static class VerifiedItemDeleter
         DeletePlanItem item,
         out FileOperationErrorCode errorCode,
         out int? win32Error,
-        out bool invalidated)
+        out string? invalidatedPath)
     {
         errorCode = FileOperationErrorCode.IoError;
         win32Error = null;
-        invalidated = false;
 
         // 1. Verify parent directory has NOT been swapped (e.g. replaced with a junction).
         using var parents = new DirectoryGuard();
-        var parentError = parents.HoldChain(item.ParentPath, expected: item.ExpectedParentId);
+        var parentError = item.HoldChain(parents, includeSelf: false, out invalidatedPath);
         if (parentError != FileOperationErrorCode.None)
         {
             errorCode = parentError;
+            if (parents.OpenError != 0)
+                win32Error = parents.OpenError;
             return false;
         }
 
@@ -43,7 +44,8 @@ internal static class VerifiedItemDeleter
         {
             var err = Marshal.GetLastPInvokeError();
             win32Error = err;
-            invalidated = Win32ErrorMapper.IsMissing(err);
+            if (Win32ErrorMapper.IsMissing(err))
+                invalidatedPath = item.FullPath;
             errorCode = err == Win32Constants.ErrorAccessDenied
                 ? FileOperationErrorCode.AccessDenied
                 : FileOperationErrorCode.IoError;
@@ -60,7 +62,7 @@ internal static class VerifiedItemDeleter
         var isDirNow = (actualId.Attributes & Win32Constants.FileAttributeDirectory) != 0;
         if (isDirNow != item.IsDirectory || !FileIdentity.SameId(actualId, item.ExpectedId))
         {
-            invalidated = true;
+            invalidatedPath = item.FullPath;
             errorCode = FileOperationErrorCode.VerificationMismatch;
             return false;
         }

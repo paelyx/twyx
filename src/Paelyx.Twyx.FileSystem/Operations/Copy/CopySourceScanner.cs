@@ -91,15 +91,15 @@ internal static class CopySourceScanner
                     return false;
                 }
 
-                if (!FileIdentity.TryGet(fullChild, out var childId))
+                if (!FileIdentity.TryGet(fullChild, out var childId, out var idErr))
                 {
-                    var idErr = Marshal.GetLastPInvokeError();
                     entryError = Win32ErrorMapper.MapFailure(
                         kind,
                         idErr == 0 ? Win32Constants.ErrorAccessDenied : idErr,
                         fullChild,
                         null,
-                        FileOperationPhase.Scanning);
+                        FileOperationPhase.Scanning)
+                        .WithInvalidatedSource(Win32ErrorMapper.IsMissing(idErr) ? fullChild : null, isRoot: false);
                     return false;
                 }
 

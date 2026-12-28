@@ -502,10 +502,9 @@ internal sealed class OperationCoordinator : IDisposable
                 return;
             }
 
-            var (batchTitle, batchBody, detailLines) = OperationMessageFormatter.FormatBatchReport(batchResult);
             _modals.EnqueueOrRun(() =>
             {
-                _modals.Run(() => MessageDialog.Show(_app, batchTitle, batchBody, _settings, _availableCommands, detailLines));
+                _modals.Run(() => MessageDialog.ShowBatch(_app, batchResult, _settings, _availableCommands));
                 TryFinishExit();
             });
             return;

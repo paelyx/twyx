@@ -1,9 +1,11 @@
 using FluentAssertions;
+using Microsoft.Win32.SafeHandles;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.Application.Operations.Batch;
 using Paelyx.Twyx.FileSystem;
 using Paelyx.Twyx.FileSystem.Inspection;
+using Paelyx.Twyx.FileSystem.Interop;
 using Paelyx.Twyx.FileSystem.Navigation;
 using Paelyx.Twyx.FileSystem.Operations.Move;
 using Paelyx.Twyx.IntegrationTests.Infrastructure;
@@ -704,6 +706,261 @@ public class BatchOperationsIntegrationTests : IDisposable
         result.ErrorCode.Should().Be(FileOperationErrorCode.VerificationMismatch);
         result.BatchResult!.Items.Should().ContainSingle().Which.Result!.SourceInvalidated.Should().BeTrue();
         File.ReadAllText(replacement).Should().Be("replacement");
+    }
+
+    [Theory]
+    [InlineData("replace")]
+    [InlineData("remove")]
+    [InlineData("lock")]
+    public async Task PartialDelete_ChecksParentIdentityBeforeClearingHiddenSubtree(string change)
+    {
+        var (src, folder, sub, child) = CreateNestedSource();
+        using var session = new NavigationSession(src, DirectoryReader.Read);
+        await MarkCollapsedBranches(session, markSubdirectoryOnRight: true);
+        var snapshot = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.DeletePermanently, true).Batch!.Prepare();
+        var plan = BatchDeletionPreparer.Prepare(snapshot, _ops, _ => { }, default).PreparedBatchDeletion!;
+        SafeFileHandle? held = null;
+
+        var result = BatchOperationExecutor.ExecuteDeletion(plan, _ops, null, progress =>
+        {
+            if (progress is not { Phase: FileOperationPhase.Deleting, ItemsProcessed: 1 })
+                return;
+            if (change == "lock")
+            {
+                held = FileIdentity.OpenForRename(sub);
+                return;
+            }
+
+            Directory.Move(sub, Path.Combine(_temp.RootPath, "original"));
+            if (change == "replace")
+            {
+                Directory.CreateDirectory(sub);
+                File.WriteAllText(child, "new");
+            }
+        }, default);
+
+        using var parentLock = held;
+        result.BatchResult!.Items.Single().Result.Should().BeEquivalentTo(
+            new { DeletedCount = 1, StoppedPath = child, SourceInvalidated = false });
+        result.RefreshPlan!.DeletedPaths.Should().Equal(Path.Combine(folder, "a"));
+        session.ApplyBatchMarkReconciliation(result.BatchResult);
+        await session.RefreshAfterOperationAsync(result.RefreshPlan);
+        var locked = change == "lock";
+        session.Left.GetMarksSnapshot().Select(m => m.NormalizedPath).Should().Equal(locked ? [folder, sub, child] : [folder]);
+        session.Right.GetMarksSnapshot().Select(m => m.NormalizedPath).Should().Equal(locked ? [sub, child] : []);
+        if (change == "replace")
+            File.ReadAllText(child).Should().Be("new");
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    public async Task BatchCopy_RefreshesChangedDescendantEvenWhenCleanupFails(bool directory, bool missing, bool failCleanup)
+    {
+        var (src, folder, sub, child) = CreateNestedSource();
+        var dst = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "dst")).FullName;
+        using var session = new NavigationSession(src, DirectoryReader.Read);
+        await MarkCollapsedBranches(session, directory);
+        var snapshot = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy).Batch!.Prepare();
+        var validation = BatchTransferValidator.Validate(snapshot, dst, _ops);
+        var changed = directory ? sub : child;
+        var backup = Path.Combine(_temp.RootPath, "original");
+        string? foreign = null;
+
+        var result = BatchOperationExecutor.ExecuteTransfer(new(snapshot, validation.Targets), _ops, progress =>
+        {
+            if (progress is { Phase: FileOperationPhase.Scanning, TotalItems: 4 })
+            {
+                if (directory)
+                    Directory.Move(sub, backup);
+                else
+                    File.Move(child, backup);
+                if (!missing)
+                {
+                    Directory.CreateDirectory(sub);
+                    File.WriteAllText(child, "new");
+                }
+            }
+            if (failCleanup && foreign is null && progress.Phase == FileOperationPhase.Copying)
+            {
+                foreign = Path.Combine(Directory.GetDirectories(dst).Single(), "foreign");
+                File.WriteAllText(foreign, "keep");
+            }
+        }, default);
+
+        var failure = result.BatchResult!.Items.Single().Result!;
+        failure.Should().BeEquivalentTo(new { SourcePath = changed, SourceInvalidated = false, Succeeded = false });
+        if (failCleanup)
+        {
+            File.ReadAllText(foreign!).Should().Be("keep");
+            failure.CleanupFailedPath.Should().Be(Path.GetDirectoryName(foreign));
+            result.RefreshPlan!.AffectedDirectories.Should().Contain(dst);
+        }
+        else
+            Directory.GetFileSystemEntries(dst).Should().BeEmpty();
+        result.RefreshPlan.Should().NotBeNull();
+        result.RefreshPlan!.InvalidatedMarkPaths.Should().Equal(changed);
+        session.ApplyBatchMarkReconciliation(result.BatchResult);
+        await session.RefreshAfterOperationAsync(result.RefreshPlan);
+        var first = Path.Combine(folder, "a");
+        session.Left.GetMarksSnapshot().Select(m => m.NormalizedPath).Should()
+            .BeEquivalentTo(directory ? new[] { folder, first } : [folder, sub, first]);
+        session.Right.GetMarksSnapshot().Should().BeEmpty();
+        if (!missing)
+            File.ReadAllText(child).Should().Be("new");
+    }
+
+    [Fact]
+    public async Task BatchCopy_LockedDescendantKeepsHiddenMarkForRetry()
+    {
+        var (src, _, _, child) = CreateNestedSource();
+        var dst = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "dst")).FullName;
+        using var session = new NavigationSession(src, DirectoryReader.Read);
+        await MarkCollapsedBranches(session, markSubdirectoryOnRight: false);
+        var marks = session.Left.GetMarksSnapshot();
+        var snapshot = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy).Batch!.Prepare();
+        var validation = BatchTransferValidator.Validate(snapshot, dst, _ops);
+        using var held = File.Open(child, FileMode.Open, FileAccess.Read, FileShare.None);
+
+        var result = BatchOperationExecutor.ExecuteTransfer(new(snapshot, validation.Targets), _ops, _ => { }, default);
+
+        result.BatchResult!.Items.Single().Result.Should().BeEquivalentTo(
+            new { ErrorCode = FileOperationErrorCode.AccessDenied, SourceInvalidated = false, SourcePath = child });
+        session.ApplyBatchMarkReconciliation(result.BatchResult);
+        if (result.RefreshPlan is { } plan)
+            await session.RefreshAfterOperationAsync(plan);
+        session.Left.GetMarksSnapshot().Should().Equal(marks);
+        await session.ExecuteAsync(NavigationCommand.SwitchPane);
+        var retry = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.DeletePermanently, true).Batch!.Prepare();
+        retry.EffectiveTargets.Should().ContainSingle().Which.SourcePath.Should().Be(child);
+    }
+
+    [Theory]
+    [InlineData(0, "replace")]
+    [InlineData(1, "replace")]
+    [InlineData(0, "remove")]
+    [InlineData(1, "remove")]
+    [InlineData(0, "resize")]
+    [InlineData(1, "resize")]
+    [InlineData(1, "lock")]
+    [InlineData(0, "destination")]
+    [InlineData(1, "destination")]
+    [InlineData(0, "directory")]
+    [InlineData(1, "directory")]
+    [InlineData(2, "directory")]
+    [InlineData(0, "missing directory")]
+    [InlineData(1, "missing directory")]
+    [InlineData(2, "missing directory")]
+    public async Task CrossVolumeMove_OnlyInvalidatesConfirmedSourceChanges(int afterRemovals, string change)
+    {
+        var (src, folder, sub, child) = CreateNestedSource();
+        var dst = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "dst")).FullName;
+        using var session = new NavigationSession(src, DirectoryReader.Read);
+        var directory = change is "directory" or "missing directory";
+        await MarkCollapsedBranches(session, directory);
+        var snapshot = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Move).Batch!.Prepare();
+        var validation = BatchTransferValidator.Validate(snapshot, dst, _ops);
+        FileStream? held = null;
+        void ChangeTree()
+        {
+            var backup = Path.Combine(_temp.RootPath, "original");
+            switch (change)
+            {
+                case "missing directory":
+                    Directory.Move(sub, backup);
+                    break;
+                case "directory":
+                    Directory.Move(sub, backup);
+                    Directory.CreateDirectory(sub);
+                    File.WriteAllText(child, "new");
+                    break;
+                case "lock":
+                    held = File.OpenRead(child);
+                    break;
+                case "resize":
+                    File.AppendAllText(child, "more");
+                    break;
+                default:
+                    var path = change == "destination" ? Path.Combine(dst, "folder", "sub", "b") : child;
+                    File.Move(path, backup);
+                    if (change != "remove")
+                        File.WriteAllText(path, "new");
+                    break;
+            }
+        }
+
+        var ops = new CrossVolumeMoveTestOps(_ops, _ =>
+        {
+            if (afterRemovals == 0)
+                ChangeTree();
+        });
+        var result = BatchOperationExecutor.ExecuteTransfer(new(snapshot, validation.Targets), ops, progress =>
+        {
+            if (progress.Phase == FileOperationPhase.RemovingOriginals && progress.ItemsProcessed == afterRemovals)
+                ChangeTree();
+        }, default);
+
+        using var fileLock = held;
+        result.BatchResult!.Items.Single().Result.Should().BeEquivalentTo(new
+        {
+            ErrorCode = FileOperationErrorCode.PartialCompletion,
+            DeletedCount = afterRemovals,
+            SourceInvalidated = false
+        });
+        session.ApplyBatchMarkReconciliation(result.BatchResult);
+        await session.RefreshAfterOperationAsync(result.RefreshPlan!);
+        var valid = change is "lock" or "resize" or "destination";
+        var expected = new List<string> { folder };
+        if (afterRemovals == 0)
+            expected.Add(Path.Combine(folder, "a"));
+        if (!directory)
+            expected.Add(sub);
+        if (valid)
+            expected.Add(child);
+        session.Left.GetMarksSnapshot().Select(m => m.NormalizedPath).Should().BeEquivalentTo(expected);
+        session.Right.GetMarksSnapshot().Select(m => m.NormalizedPath).Should().Equal(valid ? [child] : []);
+        if (change is "replace" or "directory")
+            File.ReadAllText(child).Should().Be("new");
+    }
+
+    private (string Source, string Folder, string Subdirectory, string Child) CreateNestedSource()
+    {
+        var src = Path.Combine(_temp.RootPath, "src");
+        var folder = Path.Combine(src, "folder");
+        var sub = Directory.CreateDirectory(Path.Combine(folder, "sub")).FullName;
+        var child = Path.Combine(sub, "b");
+        File.WriteAllText(Path.Combine(folder, "a"), "one");
+        File.WriteAllText(child, "old");
+        return (src, folder, sub, child);
+    }
+
+    private static async Task MarkCollapsedBranches(NavigationSession session, bool markSubdirectoryOnRight)
+    {
+        session.Resize(10);
+        await session.StartAsync(action => action(), () => { });
+        for (var pane = 0; pane < 2; pane++)
+        {
+            await session.ExecuteAsync(NavigationCommand.Expand);
+            await session.ExecuteAsync(NavigationCommand.Down);
+            await session.ExecuteAsync(NavigationCommand.Expand);
+            if (pane == 0)
+                await session.ExecuteAsync(NavigationCommand.MarkAll);
+            else
+            {
+                if (markSubdirectoryOnRight)
+                    await session.ExecuteAsync(NavigationCommand.ToggleMark);
+                await session.ExecuteAsync(NavigationCommand.Down);
+                await session.ExecuteAsync(NavigationCommand.ToggleMark);
+                await session.ExecuteAsync(NavigationCommand.Up);
+            }
+            await session.ExecuteAsync(NavigationCommand.Up);
+            await session.ExecuteAsync(NavigationCommand.Collapse);
+            session.Active.HiddenMarkCount.Should().Be(pane == 0 ? 3 : markSubdirectoryOnRight ? 2 : 1);
+            await session.ExecuteAsync(NavigationCommand.SwitchPane);
+        }
     }
 
     private static BatchOperationSnapshot CreateSnapshot(

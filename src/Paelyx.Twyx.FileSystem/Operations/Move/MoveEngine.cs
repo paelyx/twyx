@@ -190,7 +190,7 @@ internal static class MoveEngine
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             return StopBeforeRemoval(snapshot, displaySource, displayDest, sourceParent, destParent, displaySource,
-                reason: null, sourceInvalidated: MoveSnapshotVerifier.IsSourceRootInvalidated(snapshot));
+                reason: null, invalidatedSource: MoveSnapshotVerifier.IsSourceRootInvalidated(snapshot) ? displaySource : null);
         }
     }
 
@@ -217,7 +217,7 @@ internal static class MoveEngine
         MoveStopReason? reason = null;
         var failed = false;
         var wasCancelled = false;
-        var sourceInvalidated = false;
+        string? invalidatedSource = null;
         var failurePhase = FileOperationPhase.Verifying;
         int? failureWin32 = null;
         string? stoppedPath = null;
@@ -252,7 +252,7 @@ internal static class MoveEngine
                 reportProgress,
                 token,
                 out var fileWin32,
-                out sourceInvalidated);
+                out invalidatedSource);
 
             if (verifyResult != VerifiedFileRemovalOutcome.Deleted)
             {
@@ -307,7 +307,7 @@ internal static class MoveEngine
                     break;
                 }
 
-                if (!VerifiedDirectoryRemover.VerifyAndDelete(dir, out var dirWin32, out sourceInvalidated))
+                if (!VerifiedDirectoryRemover.VerifyAndDelete(dir, out var dirWin32, out invalidatedSource))
                 {
                     failed = true;
                     failurePhase = FileOperationPhase.RemovingOriginals;
@@ -352,7 +352,8 @@ internal static class MoveEngine
                 cancelled: wasCancelled,
                 win32Error: failureWin32,
                 failedPhase: failurePhase,
-                sourceInvalidated: sourceInvalidated || (wasCancelled && MoveSnapshotVerifier.IsSourceRootInvalidated(snapshot))) with
+                sourceInvalidated: wasCancelled && MoveSnapshotVerifier.IsSourceRootInvalidated(snapshot))
+                .WithInvalidatedSource(invalidatedSource, invalidatedSource == displaySource) with
             { MoveStopReason = reason };
         }
 
@@ -374,7 +375,7 @@ internal static class MoveEngine
         string destParent,
         string stoppedPath,
         MoveStopReason? reason,
-        bool sourceInvalidated = false)
+        string? invalidatedSource = null)
     {
         var originals = new List<string>();
         CollectRemaining(originals, snapshot.Files, 0, snapshot.DirectoriesBottomUp, 0);
@@ -387,8 +388,8 @@ internal static class MoveEngine
             remainingPaths: originals,
             stoppedPath: stoppedPath,
             cancelled: reason is null,
-            failedPhase: FileOperationPhase.Verifying,
-            sourceInvalidated: sourceInvalidated) with
+            failedPhase: FileOperationPhase.Verifying)
+            .WithInvalidatedSource(invalidatedSource, invalidatedSource == displaySource) with
         { MoveStopReason = reason };
     }
 

@@ -62,7 +62,7 @@ public class ReparsePointProtectionTests : IDisposable
         var deleted = VerifiedItemDeleter.TryDelete(item, out var error, out _, out var invalidated);
 
         deleted.Should().BeFalse();
-        invalidated.Should().BeFalse();
+        invalidated.Should().BeNull();
         error.Should().Be(FileOperationErrorCode.UnsupportedReparsePoint);
         Directory.Exists(junction).Should().BeTrue();
         Directory.Exists(target).Should().BeTrue();

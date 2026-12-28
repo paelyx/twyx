@@ -58,7 +58,7 @@ internal static class DeleteEngine
         {
             var scanErr = DeleteTreeScanner.Scan(displayTarget, parentDir, rootTargetId, rootParentId, items, reportProgress, token);
             if (scanErr is not null)
-                return scanErr with { SourceInvalidated = RootInvalidated() };
+                return scanErr with { SourceInvalidated = scanErr.SourceInvalidated || RootInvalidated() };
         }
 
         beforeDeleteHookForTest?.Invoke();
@@ -108,7 +108,7 @@ internal static class DeleteEngine
                     failedPhase: FileOperationPhase.Deleting);
             }
 
-            if (!VerifiedItemDeleter.TryDelete(item, out var itemErrCode, out var itemWin32, out var invalidated))
+            if (!VerifiedItemDeleter.TryDelete(item, out var itemErrCode, out var itemWin32, out var invalidatedPath))
             {
                 var code = deletedCount > 0 ? FileOperationErrorCode.PartialCompletion : itemErrCode;
 
@@ -119,13 +119,13 @@ internal static class DeleteEngine
                     refreshPlan: new OperationRefreshPlan(
                         [.. modifiedDirs, item.ParentPath],
                         SelectionKind: RefreshSelectionKind.PreserveCurrent,
-                        DeletedPaths: items.Take(deletedCount).Select(static entry => entry.FullPath).ToArray(),
-                        InvalidatedMarkPaths: invalidated && item.FullPath != displayTarget ? [item.FullPath] : null),
+                        DeletedPaths: items.Take(deletedCount).Select(static entry => entry.FullPath).ToArray()),
                     deletedCount: deletedCount,
                     stoppedPath: item.FullPath,
                     win32Error: itemWin32,
-                    sourceInvalidated: (item.FullPath == displayTarget && invalidated) || RootInvalidated(),
-                    failedPhase: FileOperationPhase.Deleting);
+                    sourceInvalidated: invalidatedPath != displayTarget && RootInvalidated(),
+                    failedPhase: FileOperationPhase.Deleting)
+                    .WithInvalidatedSource(invalidatedPath, invalidatedPath == displayTarget);
             }
 
             modifiedDirs.Add(item.ParentPath);

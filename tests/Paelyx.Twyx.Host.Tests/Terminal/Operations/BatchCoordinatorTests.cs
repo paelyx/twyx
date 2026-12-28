@@ -240,7 +240,8 @@ public class BatchCoordinatorTests
             Cancelled: false,
             StopReason: BatchStopReason.PartialCompletion);
 
-        var (title, body, details) = OperationMessageFormatter.FormatBatchReport(batch);
+        var (title, body) = OperationMessageFormatter.FormatBatchReport(batch);
+        var details = new BatchReportPages(batch).Render(0);
         title.Should().Be("Move Partially Completed");
         body.Should().Contain("Succeeded: 1").And.Contain("Partial: 1").And.Contain("No rollback");
         var detailText = string.Join('\n', details);
@@ -267,7 +268,7 @@ public class BatchCoordinatorTests
         var batch = new BatchExecutionResult(kind, snapshot,
             [new(snapshot.EffectiveTargets[0], null, BatchItemStatus.Failed, failure)], false, BatchStopReason.Failed);
 
-        var (_, _, lines) = OperationMessageFormatter.FormatBatchReport(batch);
+        var lines = new BatchReportPages(batch).Render(0);
 
         lines.Should().Contain("  Phase: Scanning");
         lines.Should().ContainSingle(line => line.Contains(path, StringComparison.Ordinal));
@@ -737,8 +738,75 @@ public class BatchCoordinatorTests
             Cancelled: true, BatchStopReason.Cancelled);
 
         batch.IsCleanCancellation.Should().BeFalse();
-        OperationMessageFormatter.FormatBatchReport(batch).DetailLines.Should()
+        new BatchReportPages(batch).Render(0).Should()
             .Contain(line => line.Contains(@"D:\out\temporary"));
+    }
+
+    [Theory]
+    [InlineData(62, 1)]
+    [InlineData(63, 2)]
+    [InlineData(130, 3)]
+    public void BatchReport_PagesRemainingOriginalsAndResumesWithNextTarget(int count, int pageCount)
+    {
+        var nav = new DirectoryNavigation(@"C:\work");
+        nav.InitialRead.Complete(new([new("folder", true), new("next", false)]));
+        nav.Execute(NavigationCommand.MarkAll, 10);
+        var snapshot = new BatchSelection(FileOperationKind.Move, nav.Left.CaptureAnchor(), @"D:\out").Prepare();
+        var paths = Enumerable.Range(1, count).Select(i => $@"C:\work\folder\file{i}").ToArray();
+        var partial = FileOperationResult.Failure(snapshot.Kind, FileOperationErrorCode.PartialCompletion, remainingPaths: paths);
+        var batch = new BatchExecutionResult(snapshot.Kind, snapshot,
+            [new(snapshot.EffectiveTargets[0], @"D:\out\folder", BatchItemStatus.Partial, partial),
+             new(snapshot.EffectiveTargets[1], @"D:\out\next", BatchItemStatus.NotStarted)],
+            false, BatchStopReason.PartialCompletion);
+
+        var pages = new BatchReportPages(batch);
+
+        pages.Count.Should().Be(pageCount);
+        pages.Render(pageCount - 1).Should().EndWith(@"[Not started] C:\work\next -> D:\out\next");
+        var lines = Enumerable.Range(0, pageCount).SelectMany(pages.Render).ToList();
+        lines.Where(line => line.StartsWith("    ", StringComparison.Ordinal)).Should().Equal(paths.Select(p => $"    {p}"));
+        lines.Should().ContainSingle(line => line.StartsWith("[Not started]", StringComparison.Ordinal));
+        pages.Render(0).Should().Contain($"    {paths[Math.Min(count, 63) - 1]}");
+        if (count > 63)
+            pages.Render(0).Should().NotContain($"    {paths[63]}");
+    }
+
+    [Fact]
+    public void BatchReport_ShowsOneStopReasonOnEachPageAndAllowsReturningToFirstPage()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(100, 30);
+        var nav = new DirectoryNavigation(@"C:\work");
+        nav.InitialRead.Complete(new([.. Enumerable.Range(1, 65).Select(i => new DirectoryEntry($"file{i:D2}", false))]));
+        nav.Execute(NavigationCommand.MarkAll, 10);
+        var snapshot = new BatchSelection(FileOperationKind.Copy, nav.Left.CaptureAnchor(), @"D:\out").Prepare();
+        var batch = new BatchExecutionResult(snapshot.Kind, snapshot,
+            snapshot.EffectiveTargets.Select(t => new BatchItemOutcome(t, null, BatchItemStatus.NotStarted)).ToArray(),
+            true, BatchStopReason.ValidationCancelled);
+        var visited = new List<string>();
+        MessageDialog? previous = null;
+        app.Iteration += (_, _) =>
+        {
+            if (app.TopRunnableView is not MessageDialog report || report == previous)
+                return;
+            previous = report;
+            visited.Add(report.Title);
+            var text = report.SubViews.OfType<Label>().SingleOrDefault()?.Text ??
+                string.Join('\n', Review(report).Source!.ToList().Cast<string>());
+            text.Should().Contain("Operation cancelled during validation.", Exactly.Once());
+            if (visited.Count == 2)
+                text.Should().Contain(@"[Not started] C:\work\file65").And.NotContain("file64");
+            else
+                text.Should().Contain(@"[Not started] C:\work\file64").And.NotContain("file65");
+            var action = visited.Count switch { 1 => "Next", 2 => "Prev", _ => "OK" };
+            report.Buttons.Single(b => b.Text == action).SetFocus();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        };
+
+        MessageDialog.ShowBatch(app, batch, TestSettings.Default, null);
+
+        visited.Should().Equal("Copy Cancelled (1/2)", "Copy Cancelled (2/2)", "Copy Cancelled (1/2)");
     }
 
     private static TextField Field(TwyxDialog dialog) => dialog.SubViews.OfType<TextField>().Single();

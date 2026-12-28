@@ -270,8 +270,7 @@ internal static class CopyEngine
         {
             var error = Marshal.GetLastPInvokeError();
             return Win32ErrorMapper.MapFailure(state.Kind, error, sourceFile, destFile, FileOperationPhase.Copying)
-                with
-            { SourceInvalidated = sourceFile == state.DisplaySource && Win32ErrorMapper.IsMissing(error) };
+                .WithInvalidatedSource(Win32ErrorMapper.IsMissing(error) ? sourceFile : null, file.Parent is null);
         }
 
         FileOperationResult Mismatch() => FileOperationResult.Failure(
@@ -282,7 +281,7 @@ internal static class CopyEngine
             !FileIdentity.TryGetFromHandle(source, out var actual))
             return Mismatch();
         if (!FileIdentity.SameId(file.Id, actual))
-            return Mismatch() with { SourceInvalidated = sourceFile == state.DisplaySource };
+            return Mismatch().WithInvalidatedSource(sourceFile, file.Parent is null);
         if (!DirectoryGuard.IsSupported(sourceFile, actual))
             return Mismatch();
 
@@ -314,7 +313,7 @@ internal static class CopyEngine
             var identified = FileIdentity.TryGetFromRawHandle(hSourceFile, out var readId);
             if (!identified || !FileIdentity.SameId(file.Id, readId))
             {
-                sourceInvalidated = identified && sourceFile == state.DisplaySource;
+                sourceInvalidated = identified;
                 sourceMismatch = true;
                 return Win32Constants.ProgressCancel;
             }
@@ -352,7 +351,7 @@ internal static class CopyEngine
         GC.KeepAlive(callback);
 
         if (sourceMismatch)
-            return Mismatch() with { SourceInvalidated = sourceInvalidated };
+            return Mismatch().WithInvalidatedSource(sourceInvalidated ? sourceFile : null, file.Parent is null);
 
         if (ok)
         {
@@ -420,10 +419,10 @@ internal static class CopyEngine
         var cleanupFailedPath = ownedTracker.CleanupAllOwned();
         if (cleanupFailedPath is not null)
         {
-            var destParent = PathComparison.GetParentPath(stagingPath);
-            var refreshPlan = failure.RefreshPlan ?? (!string.IsNullOrEmpty(destParent)
-                ? new OperationRefreshPlan([destParent], SelectionKind: RefreshSelectionKind.PreserveCurrent)
-                : null);
+            var destParent = PathComparison.GetParentPath(stagingPath)!;
+            var refreshPlan = failure.RefreshPlan ?? new OperationRefreshPlan([]);
+            if (!refreshPlan.AffectedDirectories.Contains(destParent, StringComparer.OrdinalIgnoreCase))
+                refreshPlan = refreshPlan with { AffectedDirectories = [.. refreshPlan.AffectedDirectories, destParent] };
             failure = failure with { CleanupFailedPath = cleanupFailedPath, RefreshPlan = refreshPlan };
         }
 

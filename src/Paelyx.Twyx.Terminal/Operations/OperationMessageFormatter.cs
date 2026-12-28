@@ -104,7 +104,7 @@ internal static class OperationMessageFormatter
         };
     }
 
-    public static (string Title, string Body, IReadOnlyList<string> DetailLines) FormatBatchReport(BatchExecutionResult batch)
+    public static (string Title, string Body) FormatBatchReport(BatchExecutionResult batch)
     {
         var kindName = FormatKindName(batch.Kind);
         var title = batch.SucceededCount > 0 || batch.PartialCount > 0
@@ -135,66 +135,55 @@ internal static class OperationMessageFormatter
         sb.AppendLine();
         sb.AppendLine("Item results:");
 
-        var details = new List<string>(batch.Items.Count * 2);
-        foreach (var item in batch.Items)
+        return (title, sb.ToString().TrimEnd());
+    }
+
+    public static void AppendBatchItem(List<string> details, BatchItemOutcome item)
+    {
+        var statusLabel = item.Status switch
         {
-            var statusLabel = item.Status switch
-            {
-                BatchItemStatus.Succeeded => "Succeeded",
-                BatchItemStatus.Failed => "Failed",
-                BatchItemStatus.Partial => "Partial",
-                BatchItemStatus.Cancelled => "Cancelled",
-                _ => "Not started"
-            };
+            BatchItemStatus.Succeeded => "Succeeded",
+            BatchItemStatus.Failed => "Failed",
+            BatchItemStatus.Partial => "Partial",
+            BatchItemStatus.Cancelled => "Cancelled",
+            _ => "Not started"
+        };
 
-            var line = item.DestinationPath is { Length: > 0 } dst
-                ? $"[{statusLabel}] {item.SourcePath} -> {dst}"
-                : $"[{statusLabel}] {item.SourcePath}";
-            details.Add(line);
+        var line = item.DestinationPath is { Length: > 0 } dst
+            ? $"[{statusLabel}] {item.SourcePath} -> {dst}"
+            : $"[{statusLabel}] {item.SourcePath}";
+        details.Add(line);
 
-            if (item.Status == BatchItemStatus.NotStarted && stopMessage is not null)
+        if (item.Result is { } res && item.Status != BatchItemStatus.Succeeded)
+        {
+            details.Add($"  Reason: {FormatEnglishErrorSummary(res)}");
+
+            if (res.FailedPhase is { } phase)
+                details.Add($"  Phase: {FormatPhaseName(phase)}");
+
+            if (res.SourcePath is { Length: > 0 } source && source != item.SourcePath && source != res.StoppedPath)
+                details.Add($"  Source: {source}");
+
+            if (res.Win32Error is int code && code != 0)
             {
-                details.Add($"  Reason: {stopMessage}");
-                continue;
+                var formattedCode = code < 0
+                    ? string.Create(CultureInfo.InvariantCulture, $"0x{code:X8}")
+                    : code.ToString(CultureInfo.InvariantCulture);
+                details.Add($"  System error code: {formattedCode}");
             }
 
-            if (item.Result is { } res && item.Status != BatchItemStatus.Succeeded)
-            {
-                details.Add($"  Reason: {FormatEnglishErrorSummary(res)}");
+            if (res.DeletedCount > 0)
+                details.Add(string.Create(CultureInfo.InvariantCulture, $"  Deleted items: {res.DeletedCount}"));
 
-                if (res.FailedPhase is { } phase)
-                    details.Add($"  Phase: {FormatPhaseName(phase)}");
+            if (!string.IsNullOrEmpty(res.StoppedPath))
+                details.Add($"  Stopped at: {res.StoppedPath}");
 
-                if (res.SourcePath is { Length: > 0 } source && source != item.SourcePath && source != res.StoppedPath)
-                    details.Add($"  Source: {source}");
+            if (!string.IsNullOrEmpty(res.CleanupFailedPath))
+                details.Add($"  Temporary item remaining: {res.CleanupFailedPath}");
 
-                if (res.Win32Error is int code && code != 0)
-                {
-                    var formattedCode = code < 0
-                        ? string.Create(CultureInfo.InvariantCulture, $"0x{code:X8}")
-                        : code.ToString(CultureInfo.InvariantCulture);
-                    details.Add($"  System error code: {formattedCode}");
-                }
-
-                if (res.DeletedCount > 0)
-                    details.Add(string.Create(CultureInfo.InvariantCulture, $"  Deleted items: {res.DeletedCount}"));
-
-                if (!string.IsNullOrEmpty(res.StoppedPath))
-                    details.Add($"  Stopped at: {res.StoppedPath}");
-
-                if (!string.IsNullOrEmpty(res.CleanupFailedPath))
-                    details.Add($"  Temporary item remaining: {res.CleanupFailedPath}");
-
-                if (res.RemainingPaths is { Count: > 0 } remaining)
-                {
-                    details.Add(string.Create(CultureInfo.InvariantCulture, $"  Remaining original items ({remaining.Count}):"));
-                    foreach (var rem in remaining)
-                        details.Add($"    {rem}");
-                }
-            }
+            if (res.RemainingPaths is { Count: > 0 } remaining)
+                details.Add(string.Create(CultureInfo.InvariantCulture, $"  Remaining original items ({remaining.Count}):"));
         }
-
-        return (title, sb.ToString().TrimEnd(), details);
     }
 
     public static string FormatBatchValidationIssue(BatchValidationIssue issue)
