@@ -151,17 +151,17 @@ public class TerminalLoopTests
 
     private static InputRecord KeyDown(VK key, char character = '\0', WindowsConsole.ControlKeyState modifiers = 0,
         ushort repeats = 1) => new()
-    {
-        EventType = WindowsConsole.EventType.Key,
-        KeyEvent = new WindowsConsole.KeyEventRecord
         {
-            bKeyDown = true,
-            wRepeatCount = repeats,
-            wVirtualKeyCode = key,
-            UnicodeChar = character,
-            dwControlKeyState = modifiers
-        }
-    };
+            EventType = WindowsConsole.EventType.Key,
+            KeyEvent = new WindowsConsole.KeyEventRecord
+            {
+                bKeyDown = true,
+                wRepeatCount = repeats,
+                wVirtualKeyCode = key,
+                UnicodeChar = character,
+                dwControlKeyState = modifiers
+            }
+        };
 
     [Fact]
     public async Task DirectoryCompletion_WakesDispatcherAndFollowingDrawWithoutKeyboardInput()

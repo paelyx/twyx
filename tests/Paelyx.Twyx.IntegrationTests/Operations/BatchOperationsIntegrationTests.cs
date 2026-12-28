@@ -355,7 +355,10 @@ public class BatchOperationsIntegrationTests : IDisposable
 
         result.Should().BeEquivalentTo(new
         {
-            SourceInvalidated = true, StoppedPath = src, MoveStopReason = MoveStopReason.SourceChanged, DeletedCount = 0
+            SourceInvalidated = true,
+            StoppedPath = src,
+            MoveStopReason = MoveStopReason.SourceChanged,
+            DeletedCount = 0
         });
         File.ReadAllText(destination).Should().Be("original");
         File.ReadAllText(Path.Combine(backup, "file")).Should().Be("original");
