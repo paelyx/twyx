@@ -98,6 +98,37 @@ public class BatchOperationPlannerTests
     }
 
     [Fact]
+    public async Task Workflow_PrioritizesMarksOnParentRowAndNeverFallsBackWhenDestinationIsLoading()
+    {
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"X:\root", (_, _) => new DirectoryListing([new("d", true), new("a", false)]));
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+        await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(Home);
+
+        var transfer = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Move);
+        transfer.Single.Should().BeNull();
+        transfer.Batch!.EffectiveTargets.Single().SourcePath.Should().Be(@"X:\root\a");
+        var deletion = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.Recycle, true);
+        deletion.Single.Should().BeNull();
+        deletion.Batch!.EffectiveTargets.Single().SourcePath.Should().Be(@"X:\root\a");
+
+        await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(Open);
+        await session.ExecuteAsync(SwitchPane);
+        session.Active.IsReadyForEntryOperation.Should().BeTrue();
+        session.Inactive.IsReadyForDirectoryOperation.Should().BeFalse();
+        var blocked = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy);
+        blocked.Single.Should().BeNull();
+        blocked.Batch.Should().BeNull();
+        Drain(posted);
+    }
+
+    [Fact]
     public void DeduplicateTargets_CollapsesMultiLevelAncestorsIntoOutermostDirectoryInDeterministicOrder()
     {
         var items = new[]

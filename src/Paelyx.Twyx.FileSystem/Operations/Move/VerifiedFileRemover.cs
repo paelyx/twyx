@@ -19,13 +19,15 @@ internal static class VerifiedFileRemover
         ref byte[]? dstBuf,
         Action<FileOperationProgress> reportProgress,
         CancellationToken token,
-        out int? win32Error)
+        out int? win32Error,
+        out bool sourceInvalidated)
     {
         win32Error = null;
+        sourceInvalidated = false;
         using var parents = new DirectoryGuard();
         if (record.Parent is not null &&
-            (record.Parent.VerifyAndHold(parents, destination: false) is not null ||
-             record.Parent.VerifyAndHold(parents, destination: true) is not null))
+            (record.Parent.VerifyAndHold(parents, destination: false, out sourceInvalidated) is not null ||
+             record.Parent.VerifyAndHold(parents, destination: true, out _) is not null))
         {
             if (parents.OpenError != 0)
                 win32Error = parents.OpenError;
@@ -49,6 +51,7 @@ internal static class VerifiedFileRemover
         if (srcHandle.IsInvalid)
         {
             win32Error = Marshal.GetLastPInvokeError();
+            sourceInvalidated = record.Parent is null && Win32ErrorMapper.IsMissing(win32Error);
             return VerifiedFileRemovalOutcome.Failed;
         }
 
@@ -68,8 +71,10 @@ internal static class VerifiedFileRemover
         }
 
         // Verify both handles still refer to the exact same object IDs captured at copy time.
-        if (!FileIdentity.TryGetFromHandle(srcHandle, out var currentSrcId) ||
-            !FileIdentity.SameId(currentSrcId, record.SourceId) ||
+        var identified = FileIdentity.TryGetFromHandle(srcHandle, out var currentSrcId);
+        var replaced = identified && !FileIdentity.SameId(currentSrcId, record.SourceId);
+        sourceInvalidated = record.Parent is null && replaced;
+        if (!identified || replaced ||
             (currentSrcId.Attributes & Win32Constants.FileAttributeDirectory) != 0 ||
             !DirectoryGuard.IsSupported(record.SourcePath, currentSrcId) ||
             (currentSrcId.Attributes & Win32Constants.FileAttributeReadOnly) != 0)

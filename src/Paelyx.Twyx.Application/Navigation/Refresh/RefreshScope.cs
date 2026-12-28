@@ -20,7 +20,7 @@ internal sealed class RefreshScope
                 _deleted.Add(PathComparison.Normalize(path));
         }
 
-        // Index only the highest removed directories and their surviving parents.
+        // Index only the highest removed paths and their surviving parents.
         var roots = new HashSet<string>(StringComparer.Ordinal);
         foreach (var deleted in _deleted)
         {
@@ -41,6 +41,7 @@ internal sealed class RefreshScope
         }
     }
 
+    public IReadOnlySet<string> DeletedRoots => _deleted;
     public PathRewriteIndex? Rewrites { get; }
     public OperationRefreshPlan Plan { get; }
     public bool Affects(string path) => _affected.Contains(PathComparison.Normalize(path));

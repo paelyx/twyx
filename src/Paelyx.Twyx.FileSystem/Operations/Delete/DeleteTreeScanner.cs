@@ -36,6 +36,7 @@ internal static class DeleteTreeScanner
                     FileOperationKind.DeletePermanently,
                     guardError,
                     sourcePath: currentDir,
+                    failedPhase: FileOperationPhase.Scanning,
                     refreshPlan: new OperationRefreshPlan([rootParentDir]));
             }
 

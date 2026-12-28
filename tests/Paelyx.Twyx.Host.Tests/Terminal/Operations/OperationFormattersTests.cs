@@ -37,7 +37,6 @@ public class OperationFormattersTests
         var result = FileOperationResult.Failure(
             FileOperationKind.Move,
             FileOperationErrorCode.AccessDenied,
-            detail: "Отказано в доступе (не должно попадать в UI)",
             sourcePath: @"D:\Документы\отчёт.txt",
             targetPath: @"E:\Архив\отчёт.txt",
             win32Error: 5,

@@ -54,8 +54,6 @@ internal sealed class OperationCoordinator : IDisposable
         _window.DriveSelectionChanged += OnDriveSelectionChanged;
     }
 
-    public bool IsOperationRunning => _runner.IsRunning;
-
     public void HandleCommand(FileCommand command)
     {
         if (_disposed || _exitPending)
@@ -168,7 +166,7 @@ internal sealed class OperationCoordinator : IDisposable
                 return;
 
             ctx = new RenameContext(
-                pane.CaptureAnchor(),
+                _session.CaptureOperationAnchor(),
                 selected.ParentPath,
                 selected.FullPath,
                 selected.Entry.Name,
@@ -207,7 +205,7 @@ internal sealed class OperationCoordinator : IDisposable
                 return;
 
             var targetDir = pane.SelectedEntry?.ParentPath ?? pane.Path;
-            ctx = new CreateItemContext(pane.CaptureAnchor(), targetDir, kind);
+            ctx = new CreateItemContext(_session.CaptureOperationAnchor(), targetDir, kind);
         }
 
         string? submitted = null;
@@ -231,13 +229,14 @@ internal sealed class OperationCoordinator : IDisposable
 
     private void StartTransferFlow(FileOperationKind kind)
     {
-        if (_session.Active.HasMarks)
+        var (plan, batch) = FileOperationWorkflow.PlanTransfer(_session, kind);
+        if (batch is not null)
         {
-            StartBatchTransferFlow(kind);
+            StartBatchTransferFlow(batch);
             return;
         }
 
-        if (!FileOperationWorkflow.TryPlanSingleTransfer(_session, out var plan))
+        if (plan is null)
             return;
 
         var title = kind == FileOperationKind.Copy ? "Copy" : "Move";
@@ -273,11 +272,9 @@ internal sealed class OperationCoordinator : IDisposable
             initialProgress);
     }
 
-    private void StartBatchTransferFlow(FileOperationKind kind)
+    private void StartBatchTransferFlow(BatchOperationSnapshot snapshot)
     {
-        if (!BatchOperationPlanner.TryCreateTransferSnapshot(_session, kind, out var snapshot))
-            return;
-
+        var kind = snapshot.Kind;
         BatchTransferPlan? confirmedPlan = null;
         _modals.Run(() =>
         {
@@ -312,13 +309,14 @@ internal sealed class OperationCoordinator : IDisposable
 
     private void StartDeletion(FileOperationKind kind)
     {
-        if (_session.Active.HasMarks)
+        var (plan, batch) = FileOperationWorkflow.PlanDeletion(_session, kind, _recycleBin is not null);
+        if (batch is not null)
         {
-            StartBatchDeletion(kind);
+            StartBatchDeletion(batch);
             return;
         }
 
-        if (!FileOperationWorkflow.TryPlanSingleDeletion(_session, kind, _recycleBin is not null, out var plan))
+        if (plan is null)
             return;
 
         ClearStatusTimer();
@@ -332,11 +330,9 @@ internal sealed class OperationCoordinator : IDisposable
         }
     }
 
-    private void StartBatchDeletion(FileOperationKind kind)
+    private void StartBatchDeletion(BatchOperationSnapshot snapshot)
     {
-        if (!BatchOperationPlanner.TryCreateDeletionSnapshot(_session, kind, _recycleBin is not null, out var snapshot))
-            return;
-
+        var kind = snapshot.Kind;
         ClearStatusTimer();
         if (_runner.TryStart(
                 kind,
@@ -502,7 +498,7 @@ internal sealed class OperationCoordinator : IDisposable
             if (FileOperationWorkflow.BuildRefreshPlan(result, ctx?.Anchor) is { } batchRefreshPlan)
                 _ = _session.RefreshAfterOperationAsync(batchRefreshPlan);
 
-            if (batchResult.AllSucceeded || batchResult.IsCleanCancellation)
+            if (batchResult.AllSucceeded || (batchResult.IsCleanCancellation && batchResult.NotStartedCount == 0))
             {
                 ShowTransientStatus(OperationMessageFormatter.FormatBatchSuccessStatus(batchResult));
                 TryFinishExit();

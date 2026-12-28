@@ -137,7 +137,6 @@ public class OperationCoordinatorTests
         using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, bin, posted.Add);
         coordinator.HandleCommand(command);
 
-        coordinator.IsOperationRunning.Should().BeFalse();
         posted.Should().BeEmpty();
         ops.DeleteCalls.Should().BeEmpty();
         bin.Calls.Should().BeEmpty();
@@ -222,7 +221,6 @@ public class OperationCoordinatorTests
         });
         coordinator.HandleCommand(FileCommand.Copy);
         startedGate.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
-        coordinator.IsOperationRunning.Should().BeTrue();
 
         // Trigger Q -> select "Cancel and exit" (Tab + Enter)
         app.Invoke(() =>
@@ -239,13 +237,13 @@ public class OperationCoordinatorTests
 
         // Run Terminal.Gui timed events so app.Invoke completion callback executes on UI thread!
         var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (coordinator.IsOperationRunning && DateTime.UtcNow < deadline)
+        while (window.FooterText != "Copy cancelled" && DateTime.UtcNow < deadline)
         {
             app.TimedEvents?.RunTimers();
             await Task.Delay(10);
         }
 
-        coordinator.IsOperationRunning.Should().BeFalse();
+        window.FooterText.Should().Be("Copy cancelled");
         ops.WasCancelled.Should().BeTrue();
     }
 
@@ -629,7 +627,6 @@ public class OperationCoordinatorTests
         retried.Should().Be(!exit);
         if (!exit)
             CompleteFolderCreation(posted);
-        coordinator.IsOperationRunning.Should().BeFalse();
         ops.CreateDirCalls.Select(call => call.Name).Should().Equal(exit ? ["exists"] : new[] { "exists", "unique" });
     }
 

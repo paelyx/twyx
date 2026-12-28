@@ -44,6 +44,7 @@ public sealed class DirectoryPane
     public DirectoryReadError? RefreshError { get; private set; }
     public PaneSort Sort { get; private set; } = PaneSort.Default;
     public long ContentVersion { get; private set; }
+    internal long LastMarkId => _marks.LastId;
     public long MarkVersion => _marks.Version;
     public int MarkCount => _marks.Count;
     public bool HasMarks => !_marks.IsEmpty;
@@ -99,9 +100,9 @@ public sealed class DirectoryPane
         return true;
     }
 
-    internal bool ReconcileDeletedPaths(IReadOnlyCollection<string> deletedPaths)
+    internal bool ReconcileDeletedPaths(IReadOnlySet<string> deletedPaths, long lastId)
     {
-        if (!_marks.RemoveConfirmedDeletedSubtrees(deletedPaths))
+        if (!_marks.RemoveConfirmedDeletedSubtrees(deletedPaths, lastId))
             return false;
 
         _lastSingleToggledRow = null;
@@ -133,9 +134,6 @@ public sealed class DirectoryPane
             SelectedEntry?.Entry.Name,
             Cursor,
             UserNavigationVersion);
-
-    internal void SetFollowUpEnqueuer(Action<DirectoryReadRequest> enqueueFollowUp) =>
-        _enqueueFollowUp = enqueueFollowUp;
 
     internal void SetBackgroundEnqueuers(
         Action<DirectoryReadRequest> enqueueFollowUp,
@@ -285,7 +283,7 @@ public sealed class DirectoryPane
         return contentRows == 1 ? 1 : Math.Max(0, contentRows - 1);
     }
 
-    internal bool ApplyPathRewrites(PathRewriteIndex index)
+    internal bool ApplyPathRewrites(PathRewriteIndex index, long lastId = long.MaxValue)
     {
         if (_pendingRead is not null || _tree is null || index.Renames.Count == 0)
             return false;
@@ -299,7 +297,7 @@ public sealed class DirectoryPane
             SetPath(updatedRoot);
 
         var changed = _tree.ApplyPathRewrites(index);
-        var marksChanged = _marks.ApplyPathRewrites(index, Path);
+        var marksChanged = _marks.ApplyPathRewrites(index, Path, lastId);
         if (marksChanged)
             _lastSingleToggledRow = null;
 
@@ -563,7 +561,7 @@ public sealed class DirectoryPane
             if (restoredTree)
             {
                 if (scope.Rewrites is { } rewrites)
-                    ApplyPathRewrites(rewrites);
+                    ApplyPathRewrites(rewrites, scope.Plan.OriginAnchor?.MarkLimitFor(this) ?? long.MaxValue);
             }
 
             foreach (var request in PrepareSilentRefresh(scope, _enqueueFollowUp))
@@ -1004,7 +1002,7 @@ public sealed class DirectoryPane
         if (_tree is null || !_tree.TryCompleteBranch(node, request, listing, out var branchRow, out var insertedRows))
             return false;
 
-        if (listing.Error is null && _marks.ReconcileDirectory(node.Path, oldListing: null, listing))
+        if (!node.NeedsRefreshAfterLoad && listing.Error is null && _marks.ReconcileDirectory(node.Path, oldListing: null, listing))
             _lastSingleToggledRow = null;
 
         if (listing.Error is null && sortedWith != _appliedSort)
@@ -1025,6 +1023,17 @@ public sealed class DirectoryPane
         return true;
     }
 
+    private bool PrepareVisibleMarkChange()
+    {
+        if (!_marks.IsEmpty)
+            return _cachedHiddenMarkVersion == _marks.Version && _cachedHiddenContentVersion == ContentVersion;
+
+        // Adding visible rows to an empty set cannot create hidden marks.
+        _cachedHiddenMarkCount = 0;
+        _cachedHiddenContentVersion = ContentVersion;
+        return true;
+    }
+
     private void ToggleMarkAtCursor(bool advance, int rows)
     {
         if (_tree is null || VisibleListing is not { Error: null } || IsParentSelected || Cursor is not int index)
@@ -1034,7 +1043,7 @@ public sealed class DirectoryPane
             return;
 
         var entry = EntryAt(index);
-        var hadCachedHidden = _cachedHiddenMarkVersion == _marks.Version && _cachedHiddenContentVersion == ContentVersion;
+        var hadCachedHidden = PrepareVisibleMarkChange();
         if (!_marks.Toggle(entry.FullPath, entry.Entry.IsDirectory))
             return;
 
@@ -1062,7 +1071,7 @@ public sealed class DirectoryPane
         if (_tree is null || VisibleListing is not { Error: null } || EntryCount == 0)
             return;
 
-        var hadCachedHidden = _cachedHiddenMarkVersion == _marks.Version && _cachedHiddenContentVersion == ContentVersion;
+        var hadCachedHidden = PrepareVisibleMarkChange();
         if (_marks.AddRange(_projection.EligibleEntries()))
         {
             if (hadCachedHidden)

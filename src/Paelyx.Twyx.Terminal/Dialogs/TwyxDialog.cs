@@ -28,7 +28,6 @@ internal abstract class TwyxDialog : Dialog
     protected virtual bool AllowHelpDialog => true;
     protected virtual bool AllowListCloseConfirm => true;
     protected bool IsNestedModalOpen => _nestedModalDepth > 0;
-    protected bool IsCloseRequested => _closeRequested;
 
     protected TwyxDialog(
         string title,

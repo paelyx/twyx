@@ -9,6 +9,7 @@ internal sealed class PaneMarks
     private List<string> _order = [];
     private long _nextMarkId;
 
+    public long LastId => _nextMarkId;
     public long Version { get; private set; }
     public int Count => _byExactPath.Count;
     public bool IsEmpty => _byExactPath.Count == 0;
@@ -104,14 +105,16 @@ internal sealed class PaneMarks
         return removed > 0;
     }
 
-    public bool RemoveConfirmedDeletedSubtrees(IReadOnlyCollection<string> deletedPaths)
+    public bool RemoveConfirmedDeletedSubtrees(IReadOnlySet<string> deleted, long lastId)
     {
-        if (_byExactPath.Count == 0 || deletedPaths.Count == 0)
+        if (_byExactPath.Count == 0 || deleted.Count == 0)
             return false;
 
-        var deleted = deletedPaths.Select(PathComparison.Normalize).ToHashSet(StringComparer.Ordinal);
         var removed = _order.RemoveAll(path =>
         {
+            if (_byExactPath[path].Id > lastId)
+                return false;
+
             for (var current = path; current is not null; current = PathComparison.GetParentPath(current))
             {
                 if (deleted.Contains(current))
@@ -126,7 +129,7 @@ internal sealed class PaneMarks
         return removed > 0;
     }
 
-    public bool ApplyPathRewrites(PathRewriteIndex index, string root)
+    public bool ApplyPathRewrites(PathRewriteIndex index, string root, long lastId)
     {
         if (IsEmpty)
             return false;
@@ -138,10 +141,23 @@ internal sealed class PaneMarks
         foreach (var path in _order)
         {
             var mark = _byExactPath[path];
-            if (index.TryRewrite(path, out var rewritten))
+            if (mark.Id > lastId)
+            {
+                // A redirected pane can no longer own a fresh mark under its previous root.
+                if (!PathComparison.IsExactSameOrDescendant(path, root))
+                {
+                    changed = true;
+                    continue;
+                }
+            }
+            else if (index.TryRewrite(path, out var rewritten))
             {
                 changed = true;
                 if (rewritten == root || !PathComparison.IsExactSameOrDescendant(rewritten, root))
+                    continue;
+
+                // A mark placed on the destination after the operation began takes precedence.
+                if (_byExactPath.TryGetValue(rewritten, out var existing) && existing.Id > lastId)
                     continue;
 
                 mark = mark with { NormalizedPath = rewritten };

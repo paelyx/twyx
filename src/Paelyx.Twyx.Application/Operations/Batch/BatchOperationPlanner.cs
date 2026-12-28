@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Application.Navigation.Refresh;
 using Paelyx.Twyx.Application.Paths;
 
 namespace Paelyx.Twyx.Application.Operations.Batch;
@@ -20,7 +21,7 @@ public static class BatchOperationPlanner
         if (!active.HasMarks || !active.IsReadyForDirectoryOperation || !inactive.IsReadyForDirectoryOperation)
             return false;
 
-        snapshot = CreateSnapshotCore(kind, active, inactive.Path);
+        snapshot = CreateSnapshotCore(kind, active, inactive.Path, session.CaptureOperationAnchor());
         return snapshot is not null;
     }
 
@@ -42,14 +43,15 @@ public static class BatchOperationPlanner
             return false;
         }
 
-        snapshot = CreateSnapshotCore(kind, active, baseDestinationDirectory: null);
+        snapshot = CreateSnapshotCore(kind, active, null, session.CaptureOperationAnchor());
         return snapshot is not null;
     }
 
     internal static BatchOperationSnapshot? CreateSnapshotCore(
         FileOperationKind kind,
         DirectoryPane sourcePane,
-        string? baseDestinationDirectory)
+        string? baseDestinationDirectory,
+        PaneSelectionAnchor? anchor = null)
     {
         var marks = sourcePane.GetMarksSnapshot();
         if (marks.Count == 0)
@@ -67,7 +69,7 @@ public static class BatchOperationPlanner
             kind,
             sourcePane,
             PathComparison.Normalize(sourcePane.Path),
-            sourcePane.CaptureAnchor(),
+            anchor ?? sourcePane.CaptureAnchor(),
             orderedItems,
             effectiveTargets,
             baseDestinationDirectory is null ? null : PathComparison.Normalize(baseDestinationDirectory));

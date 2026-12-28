@@ -15,17 +15,6 @@ internal static class DirectoryPaneFormatter
     private const int TitlePaddingWidth = 4;
     private const int MinOffsetBeforeHeaders = 10;
 
-    public static string Title(DirectoryPane pane, int maxWidth, string? retryKeyText = null)
-    {
-        if (pane.OpenError is { } openError)
-            return TerminalText.Clip(ErrorMessage(openError), maxWidth);
-
-        if (pane.RefreshError is { } refreshError)
-            return TerminalText.Clip(FormatRefreshError(refreshError, retryKeyText), maxWidth);
-
-        return TerminalText.Clip(pane.LoadingPath ?? pane.Path, maxWidth, keepEnd: true);
-    }
-
     public static PaneHeaderLayout Header(DirectoryPane pane, int width, string? retryKeyText = null)
     {
         if (width < MinTitleWidth)
@@ -134,23 +123,6 @@ internal static class DirectoryPaneFormatter
 
         var coarseScientific = string.Create(CultureInfo.InvariantCulture, $"{gb:0e0} GB");
         return coarseScientific.Length <= maxColumns ? coarseScientific : TerminalText.Clip(whole, maxColumns);
-    }
-
-    public static string Entry(DirectoryEntry entry, int width, bool selected, TimeZoneInfo? timeZone = null) =>
-        Entry(new PaneEntry("", entry), width, selected, timeZone);
-
-    public static string Entry(PaneEntry entry, int width, bool selected, TimeZoneInfo? timeZone = null)
-    {
-        var layout = PaneColumnLayout.Create(width);
-        var parts = FormatRowParts(entry, layout, timeZone);
-        return BuildRow(parts, layout, selected);
-    }
-
-    public static PaneRowParts FormatRowParts(PaneEntry entry, PaneColumnLayout layout, TimeZoneInfo? timeZone = null, bool isMarked = false)
-    {
-        var cachedUtcMinute = long.MinValue;
-        var cachedDate = "";
-        return FormatRowParts(entry, layout, timeZone, ref cachedUtcMinute, ref cachedDate, isMarked);
     }
 
     public static PaneRowParts FormatRowParts(

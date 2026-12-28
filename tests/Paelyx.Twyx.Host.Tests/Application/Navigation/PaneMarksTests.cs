@@ -391,6 +391,25 @@ public class PaneMarksTests
     }
 
     [Fact]
+    public async Task Move_RedirectedRootKeepsOnlyMarksKnownBeforeTheMove()
+    {
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\Work", (_, _) => new DirectoryListing(
+            [new("original", false), new("recent", false)]));
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+        await session.ExecuteAsync(ToggleMarkAndAdvance);
+        var original = session.Left.GetMarksSnapshot().Single();
+        var anchor = session.CaptureOperationAnchor();
+        await session.ExecuteAsync(ToggleMark);
+        session.Left.MarkCount.Should().Be(2);
+
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan([], anchor, RenamedPath: new(@"D:\Work", @"E:\new")));
+
+        session.Left.GetMarksSnapshot().Should().Equal(original with { NormalizedPath = @"E:\new\original" });
+    }
+
+    [Fact]
     public async Task Move_OnlyRetainsMarksInsideFinalPaneRoot()
     {
         var posted = new Queue<Action>();

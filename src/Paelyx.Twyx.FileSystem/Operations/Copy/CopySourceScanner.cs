@@ -24,7 +24,8 @@ internal static class CopySourceScanner
         {
             token.ThrowIfCancellationRequested();
             if (!TryInspectFileMetadata(displaySource, out var size, out var lastWrite, out var id, out var isRo, out var metaErr))
-                return CopyScanResult.Failed(Win32ErrorMapper.MapFailure(kind, metaErr, displaySource, null, FileOperationPhase.Scanning));
+                return CopyScanResult.Failed(Win32ErrorMapper.MapFailure(kind, metaErr, displaySource, null, FileOperationPhase.Scanning)
+                    with { SourceInvalidated = Win32ErrorMapper.IsMissing(metaErr) });
 
             if (!FileIdentity.SameId(id, rootId))
                 return CopyScanResult.Failed(FileOperationResult.Failure(kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource, sourceInvalidated: true));

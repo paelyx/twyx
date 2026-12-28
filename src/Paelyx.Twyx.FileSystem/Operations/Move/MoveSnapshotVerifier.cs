@@ -9,8 +9,9 @@ internal static class MoveSnapshotVerifier
 {
     // Walk only directories whose identities match the snapshot, starting at the root.
     // Removing each observed name detects both unexpected entries and missing children.
-    public static string? FindMismatch(CopySnapshot snapshot, bool destination, CancellationToken token)
+    public static string? FindMismatch(CopySnapshot snapshot, bool destination, CancellationToken token, out bool sourceInvalidated)
     {
+        sourceInvalidated = false;
         var expected = new Dictionary<string, (FileObjectId Id, long? Size)>(StringComparer.Ordinal);
         foreach (var dir in snapshot.DirectoriesBottomUp)
         {
@@ -29,8 +30,13 @@ internal static class MoveSnapshotVerifier
         }
 
         var root = destination ? snapshot.DestinationRootPath : snapshot.SourceRootPath;
-        if (!expected.Remove(root, out var rootEntry) || !Matches(root, rootEntry.Id, snapshot.SourceIsDirectory))
+        if (!expected.Remove(root, out var rootEntry))
             return root;
+        if (!Matches(root, rootEntry.Id, snapshot.SourceIsDirectory, out var invalidated))
+        {
+            sourceInvalidated = !destination && invalidated;
+            return root;
+        }
 
         foreach (var dir in snapshot.DirectoriesBottomUp.Reverse())
         {
@@ -40,7 +46,7 @@ internal static class MoveSnapshotVerifier
                 return path;
 
             using var guard = new DirectoryGuard();
-            if (dir.VerifyAndHold(guard, destination) is { } failedPath)
+            if (dir.VerifyAndHold(guard, destination, out sourceInvalidated) is { } failedPath)
                 return failedPath;
 
             string? mismatch = null;
@@ -49,7 +55,7 @@ internal static class MoveSnapshotVerifier
                 var child = Path.Combine(path, data.GetFileName());
                 if (expected.Remove(child, out var entry) &&
                     (entry.Size is null || entry.Size == data.FileSize) &&
-                    Matches(child, entry.Id, entry.Size is null))
+                    Matches(child, entry.Id, entry.Size is null, out _))
                     return true;
 
                 mismatch = child;
@@ -67,9 +73,16 @@ internal static class MoveSnapshotVerifier
             ? MoveStopReason.DestinationMissing
             : fallback;
 
-    private static bool Matches(string path, FileObjectId expected, bool directory) =>
-        FileIdentity.TryGet(path, out var actual) &&
-        FileIdentity.SameId(actual, expected) &&
-        ((actual.Attributes & Win32Constants.FileAttributeDirectory) != 0) == directory &&
-        DirectoryGuard.IsSupported(path, actual);
+    private static bool Matches(string path, FileObjectId expected, bool directory, out bool invalidated)
+    {
+        if (!FileIdentity.TryGet(path, out var actual, out var error))
+        {
+            invalidated = Win32ErrorMapper.IsMissing(error);
+            return false;
+        }
+
+        invalidated = !FileIdentity.SameId(actual, expected) ||
+            ((actual.Attributes & Win32Constants.FileAttributeDirectory) != 0) != directory;
+        return !invalidated && DirectoryGuard.IsSupported(path, actual);
+    }
 }

@@ -12,8 +12,9 @@ internal sealed record CopiedDirectoryRecord(
     int Depth,
     CopiedDirectoryRecord? Parent = null)
 {
-    public string? VerifyAndHold(DirectoryGuard guard, bool destination)
+    public string? VerifyAndHold(DirectoryGuard guard, bool destination, out bool sourceInvalidated)
     {
+        sourceInvalidated = false;
         var chain = new Stack<CopiedDirectoryRecord>();
         for (var dir = this; dir is not null; dir = dir.Parent)
             chain.Push(dir);
@@ -22,9 +23,11 @@ internal sealed record CopiedDirectoryRecord(
         {
             var path = destination ? dir.DestinationPath : dir.SourcePath;
             var expected = destination ? dir.DestinationId : dir.SourceId;
-            if (guard.Hold(path, out var actual) != FileOperationErrorCode.None ||
-                !FileIdentity.SameId(expected, actual))
+            if (guard.HoldExpected(path, expected, out var invalidated) != FileOperationErrorCode.None)
+            {
+                sourceInvalidated = !destination && dir.Parent is null && invalidated;
                 return path;
+            }
         }
 
         return null;

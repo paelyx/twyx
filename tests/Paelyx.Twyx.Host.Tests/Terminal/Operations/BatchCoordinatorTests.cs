@@ -251,6 +251,28 @@ public class BatchCoordinatorTests
         detailText.Should().Contain("Remaining original items (1):");
     }
 
+    [Theory]
+    [InlineData(FileOperationErrorCode.ReadOnlyProtected, @"C:\work\d\locked.txt", false)]
+    [InlineData(FileOperationErrorCode.AccessDenied, @"C:\work\d\private", false)]
+    [InlineData(FileOperationErrorCode.UnsupportedReparsePoint, @"C:\work\d\link", true)]
+    public void BatchReport_IdentifiesNestedFailureOnce(FileOperationErrorCode error, string path, bool stopped)
+    {
+        var nav = new DirectoryNavigation(@"C:\work");
+        nav.InitialRead.Complete(new([new("d", true)]));
+        nav.Execute(NavigationCommand.MarkAll, 10);
+        var kind = FileOperationKind.DeletePermanently;
+        var snapshot = BatchOperationPlanner.CreateSnapshotCore(kind, nav.Left, null)!;
+        var failure = FileOperationResult.Failure(kind, error, sourcePath: path, stoppedPath: stopped ? path : null,
+            failedPhase: FileOperationPhase.Scanning);
+        var batch = new BatchExecutionResult(kind, snapshot,
+            [new(snapshot.EffectiveTargets[0], null, BatchItemStatus.Failed, failure)], false, BatchStopReason.Failed);
+
+        var (_, _, lines) = OperationMessageFormatter.FormatBatchReport(batch);
+
+        lines.Should().Contain("  Phase: Scanning");
+        lines.Should().ContainSingle(line => line.Contains(path, StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task BatchDelete_CancelBeforePreparedReachesUiSkipsDialogAndPreservesMarks()
     {
@@ -279,8 +301,10 @@ public class BatchCoordinatorTests
         window.FooterText.Should().Be("Delete permanently cancelled");
     }
 
-    [Fact]
-    public async Task BatchCopy_MidBatchCancelShowsReportClearsSucceededMarkAndKeepsRemainingMark()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BatchCopy_CancellationShowsUnstartedTargetsAndClearsOnlySuccesses(bool firstSucceeded)
     {
         using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
         app.Keyboard.KeyBindings.Clear();
@@ -297,6 +321,8 @@ public class BatchCoordinatorTests
                 {
                     firstDoneGate.Set();
                     resumeGate.Wait(TimeSpan.FromSeconds(5));
+                    if (!firstSucceeded)
+                        token.ThrowIfCancellationRequested();
                 }
                 else
                 {
@@ -336,22 +362,27 @@ public class BatchCoordinatorTests
         {
             if (app.TopRunnableView is MessageDialog report)
             {
-                sawReportDialog = report.Title.Contains("Partially Completed", StringComparison.Ordinal);
+                var text = report.SubViews.OfType<Label>().Single().Text;
+                text.Should().Contain(@"[Not started] C:\work\b.txt");
+                sawReportDialog = report.Title.Contains(firstSucceeded ? "Partially Completed" : "Cancelled", StringComparison.Ordinal);
                 app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
             }
         };
 
         var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (coordinator.IsOperationRunning && DateTime.UtcNow < deadline)
+        while (!sawReportDialog && DateTime.UtcNow < deadline)
         {
             if (posted.TryTake(out var action, TimeSpan.FromMilliseconds(50)))
                 action();
         }
 
         sawReportDialog.Should().BeTrue();
-        ops.CopyCalls.Should().ContainSingle().Which.Src.Should().Be(@"C:\work\a.txt");
-        // a.txt mark cleared; b.txt remains marked for review/retry!
-        session.Active.GetMarksSnapshot().Select(m => m.NormalizedPath).Should().Equal(@"C:\work\b.txt");
+        if (firstSucceeded)
+            ops.CopyCalls.Should().ContainSingle().Which.Src.Should().Be(@"C:\work\a.txt");
+        else
+            ops.CopyCalls.Should().BeEmpty();
+        var expected = firstSucceeded ? new[] { @"C:\work\b.txt" } : [@"C:\work\a.txt", @"C:\work\b.txt"];
+        session.Active.GetMarksSnapshot().Select(m => m.NormalizedPath).Should().Equal(expected);
     }
 
     [Fact]

@@ -13,7 +13,8 @@ internal static class TransferPreconditions
         string displayDest,
         DirectoryGuard parents,
         out PathInspection sourceInspection,
-        out FileObjectId sourceId)
+        out FileObjectId sourceId,
+        Func<string, PathInspection>? inspectDestination = null)
     {
         sourceId = default;
         sourceInspection = ReparsePointInspector.Inspect(displaySource);
@@ -79,10 +80,14 @@ internal static class TransferPreconditions
         if (error != FileOperationErrorCode.None)
             return FileOperationResult.Failure(kind, error, sourcePath: displaySource);
 
-        if (!FileIdentity.TryGet(displaySource, out sourceId) ||
-            !DirectoryGuard.IsSupported(displaySource, sourceId) ||
-            ((sourceId.Attributes & Win32Constants.FileAttributeDirectory) != 0) != sourceInspection.IsDirectory)
-            return FileOperationResult.Failure(kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource);
+        if (!FileIdentity.TryGet(displaySource, out sourceId, out var openError))
+            return FileOperationResult.Failure(kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource,
+                sourceInvalidated: Win32ErrorMapper.IsMissing(openError));
+
+        var typeChanged = ((sourceId.Attributes & Win32Constants.FileAttributeDirectory) != 0) != sourceInspection.IsDirectory;
+        if (typeChanged || !DirectoryGuard.IsSupported(displaySource, sourceId))
+            return FileOperationResult.Failure(kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource,
+                sourceInvalidated: typeChanged);
 
         error = parents.HoldChain(destParent, sourceInspection.IsDirectory ? sourceId : null);
         if (error == FileOperationErrorCode.None && sourceInspection.IsDirectory)
@@ -101,13 +106,21 @@ internal static class TransferPreconditions
         if (error != FileOperationErrorCode.None)
             return FileOperationResult.Failure(kind, error, sourcePath: displaySource, targetPath: displayDest);
 
-        if (ReparsePointInspector.Inspect(displayDest).Exists)
+        var destination = (inspectDestination ?? ReparsePointInspector.Inspect)(displayDest);
+        if (destination.Exists)
         {
             return FileOperationResult.Failure(
                 kind,
                 FileOperationErrorCode.NameAlreadyExists,
                 sourcePath: displaySource,
                 targetPath: displayDest);
+        }
+
+        if (!Win32ErrorMapper.IsMissing(destination.Win32Error))
+        {
+            return FileOperationResult.Failure(kind, FileOperationErrorCode.DestinationInspectionFailed,
+                sourcePath: displaySource, targetPath: displayDest, win32Error: destination.Win32Error,
+                failedPhase: FileOperationPhase.Scanning);
         }
 
         return null;

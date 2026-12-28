@@ -8,7 +8,6 @@ public sealed record FileOperationResult(
     bool Succeeded,
     bool Cancelled = false,
     FileOperationErrorCode ErrorCode = FileOperationErrorCode.None,
-    string? Detail = null,
     string? SourcePath = null,
     string? TargetPath = null,
     OperationRefreshPlan? RefreshPlan = null,
@@ -39,7 +38,6 @@ public sealed record FileOperationResult(
     public static FileOperationResult Failure(
         FileOperationKind kind,
         FileOperationErrorCode errorCode,
-        string? detail = null,
         string? sourcePath = null,
         string? targetPath = null,
         OperationRefreshPlan? refreshPlan = null,
@@ -51,7 +49,7 @@ public sealed record FileOperationResult(
         int? win32Error = null,
         FileOperationPhase? failedPhase = null,
         bool sourceInvalidated = false) =>
-        new(kind, Succeeded: false, Cancelled: cancelled, ErrorCode: errorCode, Detail: detail,
+        new(kind, Succeeded: false, Cancelled: cancelled, ErrorCode: errorCode,
             SourcePath: sourcePath, TargetPath: targetPath, RefreshPlan: refreshPlan,
             RemainingPaths: remainingPaths, DeletedCount: deletedCount,
             StoppedPath: stoppedPath, CleanupFailedPath: cleanupFailedPath,

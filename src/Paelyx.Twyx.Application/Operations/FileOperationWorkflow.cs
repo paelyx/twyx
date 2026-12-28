@@ -1,52 +1,50 @@
-using System.Diagnostics.CodeAnalysis;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Navigation.Refresh;
+using Paelyx.Twyx.Application.Operations.Batch;
 
 namespace Paelyx.Twyx.Application.Operations;
 
 public static class FileOperationWorkflow
 {
-    public static bool TryPlanSingleTransfer(
-        NavigationSession session,
-        [NotNullWhen(true)] out TransferRequestPlan? plan)
+    public static (TransferRequestPlan? Single, BatchOperationSnapshot? Batch) PlanTransfer(
+        NavigationSession session, FileOperationKind kind)
     {
-        plan = null;
+        if (kind is not (FileOperationKind.Copy or FileOperationKind.Move))
+            return default;
+
         var active = session.Active;
-        var inactive = session.Inactive;
-        if (!active.IsReadyForEntryOperation || !inactive.IsReadyForDirectoryOperation)
-            return false;
-
-        if (active.SelectedEntry is not { } selected)
-            return false;
-
-        plan = new TransferRequestPlan(
-            active.CaptureAnchor(),
-            selected.FullPath,
-            inactive.Path);
-        return true;
-    }
-
-    public static bool TryPlanSingleDeletion(
-        NavigationSession session,
-        FileOperationKind kind,
-        bool recycleAvailable,
-        [NotNullWhen(true)] out DeletionPreparationPlan? plan)
-    {
-        plan = null;
-        var active = session.Active;
-        if ((kind == FileOperationKind.Recycle && !recycleAvailable) ||
-            !active.IsReadyForEntryOperation ||
-            active.SelectedEntry is not { } selected)
+        if (active.HasMarks)
         {
-            return false;
+            BatchOperationPlanner.TryCreateTransferSnapshot(session, kind, out var snapshot);
+            return (null, snapshot);
         }
 
-        plan = new DeletionPreparationPlan(
-            kind,
-            active.CaptureAnchor(),
-            selected.FullPath,
-            selected.Entry.IsDirectory);
-        return true;
+        if (!active.IsReadyForEntryOperation || !session.Inactive.IsReadyForDirectoryOperation ||
+            active.SelectedEntry is not { } selected)
+            return default;
+
+        return (new TransferRequestPlan(session.CaptureOperationAnchor(), selected.FullPath, session.Inactive.Path), null);
+    }
+
+    public static (DeletionPreparationPlan? Single, BatchOperationSnapshot? Batch) PlanDeletion(
+        NavigationSession session, FileOperationKind kind, bool recycleAvailable)
+    {
+        if (kind is not (FileOperationKind.Recycle or FileOperationKind.DeletePermanently))
+            return default;
+
+        var active = session.Active;
+        if (active.HasMarks)
+        {
+            BatchOperationPlanner.TryCreateDeletionSnapshot(session, kind, recycleAvailable, out var snapshot);
+            return (null, snapshot);
+        }
+
+        if ((kind == FileOperationKind.Recycle && !recycleAvailable) ||
+            !active.IsReadyForEntryOperation || active.SelectedEntry is not { } selected)
+            return default;
+
+        return (new DeletionPreparationPlan(kind, session.CaptureOperationAnchor(), selected.FullPath,
+            selected.Entry.IsDirectory), null);
     }
 
     public static FileOperationResult PrepareDeletion(

@@ -11,6 +11,9 @@ namespace Paelyx.Twyx.Host.Tests.Application.Navigation;
 
 public class SilentRefreshTests
 {
+    private static void SetFollowUpEnqueuer(DirectoryPane pane, List<DirectoryReadRequest> followUps) =>
+        pane.SetBackgroundEnqueuers(followUps.Add, _ => throw new InvalidOperationException(), _ => throw new InvalidOperationException());
+
     [Fact]
     public void Refresh_FailedExpansionDiscardsDeferredRefresh()
     {
@@ -55,6 +58,32 @@ public class SilentRefreshTests
             destination.Complete(new([new("item", false)]));
 
         pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\src\next");
+    }
+
+    [Fact]
+    public void Refresh_StaleDestinationExpansionDoesNotDiscardMovedMark()
+    {
+        var nav = new DirectoryNavigation(@"D:\root");
+        nav.InitialRead.Complete(new([new("d", true), new("a", false)]));
+        var pending = nav.Execute(Expand, 10)!;
+        nav.Execute(Down, 10);
+        nav.Execute(ToggleMark, 10);
+        var pane = nav.Active;
+        var mark = pane.GetMarksSnapshot().Single();
+        var rename = new PathRename(mark.NormalizedPath, @"D:\root\d\a");
+        var scope = new RefreshScope(new([pane.Path, pending.Path], RenamedPath: rename));
+        var followUps = new List<DirectoryReadRequest>();
+        pane.ApplyPathRewrites(scope.Rewrites!);
+        var refresh = pane.PrepareSilentRefresh(scope, followUps.Add).Single();
+
+        pending.Complete(new([]));
+        var moved = mark with { NormalizedPath = rename.NewPath };
+        pane.GetMarksSnapshot().Should().Equal(moved);
+        refresh.Complete(new([new("d", true)]));
+        followUps.Single().Complete(new([new("a", false)]));
+
+        pane.GetMarksSnapshot().Should().Equal(moved);
+        pane.IsMarked(pane.EntryAt(1)).Should().BeTrue();
     }
 
     [Fact]
@@ -572,7 +601,7 @@ public class SilentRefreshTests
         nav.InitialRead.Complete(new([new("old", true)]));
         var pane = nav.Active;
         var followUps = new List<DirectoryReadRequest>();
-        pane.SetFollowUpEnqueuer(followUps.Add);
+        SetFollowUpEnqueuer(pane, followUps);
         var old = nav.Execute(Expand, 10)!;
         if (!loading)
         {
@@ -642,7 +671,7 @@ public class SilentRefreshTests
         var nav = new DirectoryNavigation(@"D:\root");
         nav.InitialRead.Complete(new([new("old", true)]));
         var followUps = new List<DirectoryReadRequest>();
-        nav.Active.SetFollowUpEnqueuer(followUps.Add);
+        SetFollowUpEnqueuer(nav.Active, followUps);
         nav.Execute(Expand, 10)!.Complete(new([new("child", true)]));
         nav.Execute(Down, 10);
         var old = nav.Execute(Expand, 10)!;

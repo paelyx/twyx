@@ -55,7 +55,11 @@ internal static class MoveEngine
         using (var source = FileIdentity.OpenForRename(displaySource))
         {
             if (source.IsInvalid)
-                return Win32ErrorMapper.MapFailure(FileOperationKind.Move, Marshal.GetLastPInvokeError(), displaySource, displayDest, FileOperationPhase.Moving);
+            {
+                var error = Marshal.GetLastPInvokeError();
+                return Win32ErrorMapper.MapFailure(FileOperationKind.Move, error, displaySource, displayDest, FileOperationPhase.Moving)
+                    with { SourceInvalidated = Win32ErrorMapper.IsMissing(error) };
+            }
 
             var identified = FileIdentity.TryGetFromHandle(source, out var actual);
             if (!identified || !FileIdentity.SameId(sourceId, actual) ||
@@ -156,10 +160,11 @@ internal static class MoveEngine
 
         try
         {
-            if (MoveSnapshotVerifier.FindMismatch(snapshot, destination: false, token) is { } sourceMismatch)
-                return StopBeforeRemoval(snapshot, displaySource, displayDest, sourceParent, destParent, sourceMismatch, MoveStopReason.SourceChanged);
+            if (MoveSnapshotVerifier.FindMismatch(snapshot, destination: false, token, out var invalidated) is { } sourceMismatch)
+                return StopBeforeRemoval(snapshot, displaySource, displayDest, sourceParent, destParent, sourceMismatch,
+                    MoveStopReason.SourceChanged, invalidated);
 
-            if (MoveSnapshotVerifier.FindMismatch(snapshot, destination: true, token) is { } destMismatch)
+            if (MoveSnapshotVerifier.FindMismatch(snapshot, destination: true, token, out _) is { } destMismatch)
             {
                 return StopBeforeRemoval(
                     snapshot,
@@ -196,12 +201,12 @@ internal static class MoveEngine
         var removedCount = 0;
         var remaining = new List<string>();
         var modifiedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { sourceParent, destParent };
-        var deletedSubtrees = new List<string>();
         var totalVerifyBytes = snapshot.Files.Sum(static f => f.Size);
         long verifiedBytesSoFar = 0;
         MoveStopReason? reason = null;
         var failed = false;
         var wasCancelled = false;
+        var sourceInvalidated = false;
         var failurePhase = FileOperationPhase.Verifying;
         int? failureWin32 = null;
         string? stoppedPath = null;
@@ -235,7 +240,8 @@ internal static class MoveEngine
                 ref dstBuf,
                 reportProgress,
                 token,
-                out var fileWin32);
+                out var fileWin32,
+                out sourceInvalidated);
 
             if (verifyResult != VerifiedFileRemovalOutcome.Deleted)
             {
@@ -290,7 +296,7 @@ internal static class MoveEngine
                     break;
                 }
 
-                if (!VerifiedDirectoryRemover.VerifyAndDelete(dir, out var dirWin32))
+                if (!VerifiedDirectoryRemover.VerifyAndDelete(dir, out var dirWin32, out sourceInvalidated))
                 {
                     failed = true;
                     failurePhase = FileOperationPhase.RemovingOriginals;
@@ -301,7 +307,6 @@ internal static class MoveEngine
                     break;
                 }
 
-                deletedSubtrees.Add(dir.SourcePath);
                 if (PathComparison.GetParentPath(dir.SourcePath) is { } dirParent)
                     modifiedDirs.Add(dirParent);
 
@@ -327,13 +332,16 @@ internal static class MoveEngine
                 refreshPlan: new OperationRefreshPlan(
                     [.. modifiedDirs],
                     SelectionKind: RefreshSelectionKind.PreserveCurrent,
-                    DeletedPaths: deletedSubtrees.Count > 0 ? deletedSubtrees : null),
+                    DeletedPaths: snapshot.Files.Select(static file => file.SourcePath)
+                        .Concat(snapshot.DirectoriesBottomUp.Select(static dir => dir.SourcePath))
+                        .Take(removedCount).ToArray()),
                 remainingPaths: remaining,
                 deletedCount: removedCount,
                 stoppedPath: stoppedPath,
                 cancelled: wasCancelled,
                 win32Error: failureWin32,
-                failedPhase: failurePhase) with
+                failedPhase: failurePhase,
+                sourceInvalidated: sourceInvalidated) with
             { MoveStopReason = reason };
         }
 
@@ -354,7 +362,8 @@ internal static class MoveEngine
         string sourceParent,
         string destParent,
         string stoppedPath,
-        MoveStopReason? reason)
+        MoveStopReason? reason,
+        bool sourceInvalidated = false)
     {
         var originals = new List<string>();
         CollectRemaining(originals, snapshot.Files, 0, snapshot.DirectoriesBottomUp, 0);
@@ -367,7 +376,8 @@ internal static class MoveEngine
             remainingPaths: originals,
             stoppedPath: stoppedPath,
             cancelled: reason is null,
-            failedPhase: FileOperationPhase.Verifying) with
+            failedPhase: FileOperationPhase.Verifying,
+            sourceInvalidated: sourceInvalidated) with
         { MoveStopReason = reason };
     }
 

@@ -478,6 +478,127 @@ public class BatchOperationsTests
         nav.Left.SelectedEntry!.Value.Entry.Name.Should().Be(userMoved ? "c" : "b");
     }
 
+    [Theory]
+    [InlineData(FileOperationKind.Move)]
+    [InlineData(FileOperationKind.Recycle)]
+    public async Task Completion_KeepsFreshMarksOnRecreatedNameInBothPanes(FileOperationKind kind)
+    {
+        const string root = @"X:\work";
+        const string original = @"X:\work\a";
+        const string destination = @"X:\work\d\a";
+        var listing = new DirectoryListing([new("d", true), new("a", false), new("b", false)]);
+        var posted = new System.Collections.Concurrent.ConcurrentQueue<Action>();
+        using var session = new NavigationSession(root, (_, _) => listing);
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        void DrainQueue()
+        {
+            while (posted.TryDequeue(out var action)) action();
+        }
+        DrainQueue();
+        await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(ToggleMarkAndAdvance);
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(SwitchPane);
+        var snapshot = kind == FileOperationKind.Move
+            ? FileOperationWorkflow.PlanTransfer(session, kind).Batch!
+            : FileOperationWorkflow.PlanDeletion(session, kind, true).Batch!;
+        var plan = kind == FileOperationKind.Move
+            ? new OperationRefreshPlan([root, @"X:\work\d"], RenamedPath: new PathRename(original, destination))
+            : new OperationRefreshPlan([root], DeletedPath: original);
+        var batch = new BatchExecutionResult(kind, snapshot,
+            [new(snapshot.EffectiveTargets[0], null, BatchItemStatus.Succeeded, FileOperationResult.Success(kind, original, refreshPlan: plan)),
+             new(snapshot.EffectiveTargets[1], null, BatchItemStatus.Failed)], false);
+
+        var before = listing;
+        foreach (var entries in new[] { new DirectoryListing([new("d", true), new("b", false)]), before })
+        {
+            listing = entries;
+            await session.RefreshPaneAsync(session.Left);
+            await session.RefreshPaneAsync(session.Right);
+            DrainQueue();
+        }
+
+        for (var pane = 0; pane < 2; pane++)
+        {
+            await session.ExecuteAsync(Home);
+            await session.ExecuteAsync(Down);
+            await session.ExecuteAsync(Down);
+            await session.ExecuteAsync(ToggleMark);
+            await session.ExecuteAsync(SwitchPane);
+        }
+        var freshLeft = session.Left.GetMarksSnapshot().Single(mark => mark.NormalizedPath == original);
+        var freshRight = session.Right.GetMarksSnapshot().Single();
+        freshLeft.Id.Should().BeGreaterThan(snapshot.EffectiveTargets[0].RootMark.Id);
+
+        session.ApplyBatchMarkReconciliation(batch);
+        await session.RefreshAfterOperationAsync(plan with { OriginAnchor = snapshot.Anchor });
+        DrainQueue();
+
+        var retry = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.DeletePermanently, true).Batch!;
+        retry.EffectiveTargets.Select(target => target.RootMark).Should().Equal(freshLeft, snapshot.EffectiveTargets[1].RootMark);
+        session.Right.GetMarksSnapshot().Should().Equal(freshRight);
+        session.Left.HiddenMarkCount.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Removal_ClearsOnlyConfirmedHiddenFilesInOtherPane(bool partial)
+    {
+        var posted = new System.Collections.Concurrent.ConcurrentQueue<Action>();
+        using var session = new NavigationSession(@"X:\root", (path, _) => path == @"X:\root"
+            ? new DirectoryListing([new("d", true)])
+            : new DirectoryListing([new("A", false), new("a", false)]));
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        while (posted.TryDequeue(out var start)) start();
+        await session.ExecuteAsync(Expand);
+        while (posted.TryDequeue(out var load)) load();
+        await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(ToggleMarkAndAdvance);
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(Home);
+        await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(Collapse);
+        session.Left.HiddenMarkCount.Should().Be(2);
+        await session.ExecuteAsync(SwitchPane);
+
+        const string path = @"X:\root\d\A";
+        var plan = new OperationRefreshPlan([@"X:\root\d"], session.CaptureOperationAnchor(),
+            DeletedPath: partial ? null : path, DeletedPaths: partial ? [path] : null);
+        await session.RefreshAfterOperationAsync(plan);
+        while (posted.TryDequeue(out var refresh)) refresh();
+
+        session.Left.HiddenMarkCount.Should().Be(1);
+        session.Left.GetMarksSnapshot().Should().ContainSingle().Which.NormalizedPath.Should().Be(@"X:\root\d\a");
+    }
+
+    [Fact]
+    public async Task CancelDuringValidation_ReportsCancelledAndUnstartedTargetsWithoutWrites()
+    {
+        var snapshot = await CreateTwoFileSnapshotAsync(FileOperationKind.Copy);
+        var ops = new FakeBatchFileOperations { ProbeOverride = _ => PathProbeKind.Directory };
+        var validation = BatchTransferValidator.Validate(snapshot, @"D:\out", ops);
+        using var cancel = new CancellationTokenSource();
+        ops.ValidateOverride = (_, _, _, _) =>
+        {
+            cancel.Cancel();
+            throw new OperationCanceledException(cancel.Token);
+        };
+
+        var result = BatchOperationExecutor.ExecuteTransfer(new(snapshot, validation.Targets), ops, _ => { }, cancel.Token);
+
+        ops.CopyCalls.Should().BeEmpty();
+        var batch = result.BatchResult!;
+        batch.StopReason.Should().Be(BatchStopReason.ValidationCancelled);
+        batch.Items.Select(item => item.Status).Should().Equal(BatchItemStatus.Cancelled, BatchItemStatus.NotStarted);
+        batch.Items[1].SourcePath.Should().Be(@"C:\work\b.txt");
+    }
+
     private static async Task<BatchOperationSnapshot> CreateTwoFileSnapshotAsync(FileOperationKind kind)
     {
         var listing = new DirectoryListing([new("a.txt", false), new("b.txt", false)]);

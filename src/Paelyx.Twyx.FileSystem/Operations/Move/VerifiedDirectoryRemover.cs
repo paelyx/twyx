@@ -7,14 +7,16 @@ namespace Paelyx.Twyx.FileSystem.Operations.Move;
 
 internal static class VerifiedDirectoryRemover
 {
-    public static bool VerifyAndDelete(CopiedDirectoryRecord dir, out int? win32Error)
+    public static bool VerifyAndDelete(CopiedDirectoryRecord dir, out int? win32Error,
+        out bool sourceInvalidated)
     {
         win32Error = null;
+        sourceInvalidated = false;
 
         // Pin source ancestors (excluding dir itself so DeleteAccess succeeds) and destination chain including dir.
         using var parents = new DirectoryGuard();
-        if ((dir.Parent is not null && dir.Parent.VerifyAndHold(parents, destination: false) is not null) ||
-            dir.VerifyAndHold(parents, destination: true) is not null)
+        if ((dir.Parent is not null && dir.Parent.VerifyAndHold(parents, destination: false, out sourceInvalidated) is not null) ||
+            dir.VerifyAndHold(parents, destination: true, out _) is not null)
         {
             if (parents.OpenError != 0)
                 win32Error = parents.OpenError;
@@ -43,11 +45,14 @@ internal static class VerifiedDirectoryRemover
         if (srcHandle.IsInvalid)
         {
             win32Error = Marshal.GetLastPInvokeError();
+            sourceInvalidated = dir.Parent is null && Win32ErrorMapper.IsMissing(win32Error);
             return false;
         }
 
-        if (!FileIdentity.TryGetFromHandle(srcHandle, out var currentSrcId) ||
-            !FileIdentity.SameId(currentSrcId, dir.SourceId) ||
+        var identified = FileIdentity.TryGetFromHandle(srcHandle, out var currentSrcId);
+        var replaced = identified && !FileIdentity.SameId(currentSrcId, dir.SourceId);
+        sourceInvalidated = dir.Parent is null && replaced;
+        if (!identified || replaced ||
             (currentSrcId.Attributes & Win32Constants.FileAttributeDirectory) == 0 ||
             !DirectoryGuard.IsSupported(dir.SourcePath, currentSrcId))
         {

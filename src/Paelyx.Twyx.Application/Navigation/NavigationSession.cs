@@ -149,6 +149,9 @@ public sealed class NavigationSession : IDisposable
             _onChanged?.Invoke();
     }
 
+    public PaneSelectionAnchor CaptureOperationAnchor() =>
+        Active.CaptureAnchor() with { OtherPaneLastMarkId = Inactive.LastMarkId };
+
     public void ReconcileInvalidatedMarks(BatchOperationSnapshot snapshot, IReadOnlySet<long> ids)
     {
         if (!_disposed && snapshot.SourcePane.ClearMarksByIds(ids))
@@ -172,13 +175,19 @@ public sealed class NavigationSession : IDisposable
         _operationRefreshVersion++;
         var loader = _loader;
         var scope = new RefreshScope(plan);
-        if (scope.Rewrites is { } renames)
+        bool ApplyChanges(DirectoryPane pane)
         {
-            var rewrote = Left.ApplyPathRewrites(renames);
-            rewrote |= Right.ApplyPathRewrites(renames);
-            if (rewrote)
-                _onChanged?.Invoke();
+            var limit = plan.OriginAnchor?.MarkLimitFor(pane) ?? long.MaxValue;
+            var changed = pane.ReconcileDeletedPaths(scope.DeletedRoots, limit);
+            if (scope.Rewrites is { } renames)
+                changed |= pane.ApplyPathRewrites(renames, limit);
+            return changed;
         }
+
+        var panesChanged = ApplyChanges(Left);
+        panesChanged |= ApplyChanges(Right);
+        if (panesChanged)
+            _onChanged?.Invoke();
 
         var tasks = new List<Task>();
         EnqueuePaneRefresh(Left, scope, loader, tasks);

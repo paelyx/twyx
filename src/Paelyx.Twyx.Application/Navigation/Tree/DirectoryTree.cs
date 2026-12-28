@@ -25,7 +25,6 @@ internal sealed class DirectoryTree
     public BranchNode Root => _root;
     public DirectoryListing Listing => _root.Listing!;
     public int Count => _index.Count;
-    public bool HasExpandedBranches => _index.HasExpandedBranches;
     private bool IsFlat => _root.Children.Count == 0;
 
     public PaneEntry EntryAt(int row)

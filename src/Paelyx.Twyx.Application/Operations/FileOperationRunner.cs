@@ -43,24 +43,6 @@ public sealed class FileOperationRunner : IDisposable
         }
     }
 
-    public bool IsCancelling
-    {
-        get
-        {
-            lock (_sync)
-                return _isCancelling;
-        }
-    }
-
-    public FileOperationKind? ActiveKind
-    {
-        get
-        {
-            lock (_sync)
-                return _activeKind;
-        }
-    }
-
     public bool TryStart(
         FileOperationKind kind,
         Func<Action<FileOperationProgress>, CancellationToken, FileOperationResult> work,

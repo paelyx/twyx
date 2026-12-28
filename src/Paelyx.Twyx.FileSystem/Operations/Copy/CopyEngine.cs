@@ -267,7 +267,11 @@ internal static class CopyEngine
             srcWin32, Win32Constants.GenericRead, Win32Constants.FileShareRead, 0,
             Win32Constants.OpenExisting, Win32Constants.FileFlagOpenReparsePoint, 0);
         if (source.IsInvalid)
-            return Win32ErrorMapper.MapFailure(state.Kind, Marshal.GetLastPInvokeError(), sourceFile, destFile, FileOperationPhase.Copying);
+        {
+            var error = Marshal.GetLastPInvokeError();
+            return Win32ErrorMapper.MapFailure(state.Kind, error, sourceFile, destFile, FileOperationPhase.Copying)
+                with { SourceInvalidated = sourceFile == state.DisplaySource && Win32ErrorMapper.IsMissing(error) };
+        }
 
         FileOperationResult Mismatch() => FileOperationResult.Failure(
             state.Kind, FileOperationErrorCode.VerificationMismatch, sourcePath: sourceFile,
@@ -282,6 +286,7 @@ internal static class CopyEngine
             return Mismatch();
 
         var sourceMismatch = false;
+        var sourceInvalidated = false;
         var dstWin32 = Win32PathHelper.ToExtendedPath(destFile);
         var cancelFlag = 0;
         FileObjectId? capturedId = null;
@@ -305,8 +310,10 @@ internal static class CopyEngine
                 state.OwnedTracker.RecordCreated(destFile, id, isDirectory: false);
             }
 
-            if (!FileIdentity.TryGetFromRawHandle(hSourceFile, out var readId) || !FileIdentity.SameId(file.Id, readId))
+            var identified = FileIdentity.TryGetFromRawHandle(hSourceFile, out var readId);
+            if (!identified || !FileIdentity.SameId(file.Id, readId))
             {
+                sourceInvalidated = identified && sourceFile == state.DisplaySource;
                 sourceMismatch = true;
                 return Win32Constants.ProgressCancel;
             }
@@ -344,7 +351,7 @@ internal static class CopyEngine
         GC.KeepAlive(callback);
 
         if (sourceMismatch)
-            return Mismatch();
+            return Mismatch() with { SourceInvalidated = sourceInvalidated };
 
         if (ok)
         {

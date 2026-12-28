@@ -33,7 +33,17 @@ internal sealed class DirectoryGuard : IDisposable
         return FileOperationErrorCode.None;
     }
 
-    public FileOperationErrorCode Hold(string path, out FileObjectId id, bool allowWrite = true)
+    public FileOperationErrorCode HoldExpected(string path, FileObjectId expected, out bool invalidated)
+    {
+        var error = Hold(path, out var actual, out var identified, allowWrite: true);
+        invalidated = Win32ErrorMapper.IsMissing(OpenError) || (identified && !FileIdentity.SameId(expected, actual));
+        return invalidated && error == FileOperationErrorCode.None ? FileOperationErrorCode.VerificationMismatch : error;
+    }
+
+    public FileOperationErrorCode Hold(string path, out FileObjectId id, bool allowWrite = true) =>
+        Hold(path, out id, out _, allowWrite);
+
+    private FileOperationErrorCode Hold(string path, out FileObjectId id, out bool identified, bool allowWrite)
     {
         var handle = Kernel32.CreateFileW(
             Win32PathHelper.ToExtendedPath(path),
@@ -44,8 +54,8 @@ internal sealed class DirectoryGuard : IDisposable
         OpenError = handle.IsInvalid ? Marshal.GetLastPInvokeError() : 0;
         _handles.Add(handle);
         id = default;
-        if (handle.IsInvalid || !FileIdentity.TryGetFromHandle(handle, out id) ||
-            (id.Attributes & Win32Constants.FileAttributeDirectory) == 0)
+        identified = !handle.IsInvalid && FileIdentity.TryGetFromHandle(handle, out id);
+        if (!identified || (id.Attributes & Win32Constants.FileAttributeDirectory) == 0)
             return FileOperationErrorCode.VerificationMismatch;
 
         return IsSupported(path, id) ? FileOperationErrorCode.None : FileOperationErrorCode.UnsupportedReparsePoint;

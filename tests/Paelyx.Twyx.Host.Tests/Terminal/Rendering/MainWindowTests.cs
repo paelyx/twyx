@@ -574,7 +574,10 @@ public class MainWindowTests : IDisposable
         // "▾ " (2 cols) uses theme.Text
         AssertSpanAttribute(cells, y0, nameStartX, 2, theme.Text);
         // Folder name + '\' is clipped/measured in columns and uses theme.Directory, followed by "  " + label in theme.Text
-        var parts = DirectoryPaneFormatter.FormatRowParts(_session.Left.EntryAt(0), cols, TimeZoneInfo.Local);
+        var cachedUtcMinute = long.MinValue;
+        var cachedDate = "";
+        var parts = DirectoryPaneFormatter.FormatRowParts(_session.Left.EntryAt(0), cols, TimeZoneInfo.Local,
+            ref cachedUtcMinute, ref cachedDate);
         var prefixCols = TerminalText.MeasureColumns(parts.Prefix);
         var dirNameCols = TerminalText.MeasureColumns(parts.Name);
         var tailCols = TerminalText.MeasureColumns(parts.Label);

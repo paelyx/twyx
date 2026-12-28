@@ -10,6 +10,13 @@ namespace Paelyx.Twyx.FileSystem;
 
 public sealed class FileSystemOperations : IFileOperations
 {
+    private readonly Func<string, PathInspection> _inspectDestination;
+
+    public FileSystemOperations() : this(ReparsePointInspector.Inspect) { }
+
+    internal FileSystemOperations(Func<string, PathInspection> inspectDestination) =>
+        _inspectDestination = inspectDestination;
+
     public PathProbeKind ProbePath(string path)
     {
         var inspection = ReparsePointInspector.Inspect(path);
@@ -39,7 +46,8 @@ public sealed class FileSystemOperations : IFileOperations
         var displayDest = Win32PathHelper.ToDisplayPath(destinationPath);
 
         using var parents = new DirectoryGuard();
-        var failure = TransferPreconditions.Validate(kind, displaySource, displayDest, parents, out var sourceInspection, out var sourceId);
+        var failure = TransferPreconditions.Validate(kind, displaySource, displayDest, parents,
+            out var sourceInspection, out var sourceId, _inspectDestination);
         if (failure is not null)
             return TransferPrecheckResult.Invalid(failure.ErrorCode, failure.Win32Error, failure.SourceInvalidated);
 

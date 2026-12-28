@@ -73,7 +73,6 @@ internal static class DeleteEngine
         var total = items.Count;
         var deletedCount = 0;
         var modifiedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { parentDir };
-        var deletedDirs = new List<string>();
 
         for (var i = 0; i < total; i++)
         {
@@ -97,7 +96,7 @@ internal static class DeleteEngine
                     refreshPlan: new OperationRefreshPlan(
                         [.. modifiedDirs],
                         SelectionKind: RefreshSelectionKind.PreserveCurrent,
-                        DeletedPaths: deletedDirs.Count > 0 ? deletedDirs : null),
+                        DeletedPaths: items.Take(deletedCount).Select(static entry => entry.FullPath).ToArray()),
                     deletedCount: deletedCount,
                     stoppedPath: item.FullPath,
                     cancelled: true,
@@ -115,7 +114,7 @@ internal static class DeleteEngine
                     refreshPlan: new OperationRefreshPlan(
                         [.. modifiedDirs, item.ParentPath],
                         SelectionKind: RefreshSelectionKind.PreserveCurrent,
-                        DeletedPaths: deletedDirs.Count > 0 ? deletedDirs : null),
+                        DeletedPaths: items.Take(deletedCount).Select(static entry => entry.FullPath).ToArray()),
                     deletedCount: deletedCount,
                     stoppedPath: item.FullPath,
                     win32Error: itemWin32,
@@ -123,8 +122,6 @@ internal static class DeleteEngine
             }
 
             modifiedDirs.Add(item.ParentPath);
-            if (item.IsDirectory)
-                deletedDirs.Add(item.FullPath);
 
             deletedCount++;
             reportProgress(new FileOperationProgress(
@@ -143,7 +140,7 @@ internal static class DeleteEngine
             refreshPlan: new OperationRefreshPlan(
                 [parentDir],
                 SelectionKind: RefreshSelectionKind.KeepPositionAfterRemoval,
-                DeletedPath: target.IsDirectory ? displayTarget : null),
+                DeletedPath: displayTarget),
             deletedCount: deletedCount);
     }
 }

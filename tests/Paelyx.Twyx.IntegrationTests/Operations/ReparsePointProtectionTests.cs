@@ -140,6 +140,7 @@ public class ReparsePointProtectionTests : IDisposable
             ? MoveEngine.ExecuteCrossVolumeMove(src, target, true, Replace, CancellationToken.None)
             : _ops.Copy(src, target, Replace, CancellationToken.None);
 
+        result.SourceInvalidated.Should().BeFalse();
         result.ErrorCode.Should().Be(replacement == "junction"
             ? FileOperationErrorCode.UnsupportedReparsePoint
             : FileOperationErrorCode.VerificationMismatch);

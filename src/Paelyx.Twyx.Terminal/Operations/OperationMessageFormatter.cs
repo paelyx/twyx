@@ -162,6 +162,12 @@ internal static class OperationMessageFormatter
             {
                 details.Add($"  Reason: {FormatEnglishErrorSummary(res)}");
 
+                if (res.FailedPhase is { } phase)
+                    details.Add($"  Phase: {FormatPhaseName(phase)}");
+
+                if (res.SourcePath is { Length: > 0 } source && source != item.SourcePath && source != res.StoppedPath)
+                    details.Add($"  Source: {source}");
+
                 if (res.Win32Error is int code && code != 0)
                 {
                     var formattedCode = code < 0
@@ -206,6 +212,8 @@ internal static class OperationMessageFormatter
                 $"Duplicate destination '{issue.DestinationPath}' for '{issue.ConflictingSourcePath}' and '{issue.SourcePath}'. Rename one item or unmark duplicates.",
             _ => issue.ErrorCode switch
             {
+                FileOperationErrorCode.DestinationInspectionFailed =>
+                    $"Cannot check destination '{issue.DestinationPath}'. Check permissions or choose another folder.",
                 FileOperationErrorCode.NameAlreadyExists =>
                     $"Destination already exists: '{issue.DestinationPath}' (from '{issue.SourcePath}'). Choose another folder or remove the existing item.",
                 FileOperationErrorCode.SameObject =>
@@ -270,6 +278,7 @@ internal static class OperationMessageFormatter
             FileOperationErrorCode.Cancelled => "Operation cancelled.",
             FileOperationErrorCode.OperationInProgress => "Operation in progress.",
             FileOperationErrorCode.InvalidPath => "Invalid path or item name.",
+            FileOperationErrorCode.DestinationInspectionFailed => "Could not check the destination. Check permissions or choose another folder.",
             FileOperationErrorCode.IoError => "A file system I/O error occurred.",
             _ => "Operation failed."
         };

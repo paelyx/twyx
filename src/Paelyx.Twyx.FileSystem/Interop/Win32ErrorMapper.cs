@@ -4,6 +4,9 @@ namespace Paelyx.Twyx.FileSystem.Interop;
 
 internal static class Win32ErrorMapper
 {
+    public static bool IsMissing(int? error) =>
+        error is Win32Constants.ErrorFileNotFound or Win32Constants.ErrorPathNotFound;
+
     public static FileOperationResult MapFailure(
         FileOperationKind kind,
         int win32Error,
