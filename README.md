@@ -91,7 +91,9 @@ To restore all default shortcuts from the command line (even if navigation or qu
 twyx --reset-keybindings
 ```
 
-`--reset-keybindings` runs before launching the TUI, atomically replaces only the root `keybindings` section with the shipped defaults (or creates `settings.json` if absent), preserves `ui`, `colors`, comments, trailing commas, and unknown properties, prints the absolute path of the updated file to `stdout`, and exits with code `0`. As a compatibility guard, `--reset-keybindings` only modifies valid JSON objects with `schemaVersion: 1`; on any path, syntax, version, or I/O error it leaves the original file untouched, prints diagnostics to `stderr`, and exits nonzero. Run `twyx --help` to view CLI usage.
+`--reset-keybindings` runs before launching the TUI, atomically replaces only the root `keybindings` section with the shipped defaults (or creates `settings.json` if absent), preserves `ui`, `colors`, comments, trailing commas, and unknown properties, prints the absolute path of the updated file to `stdout`, and exits with code `0`. It accepts valid JSON objects with `schemaVersion: 1` and preserves the original encoding for UTF-8 and BOM-marked UTF-16 or UTF-32 files.
+
+Errors before replacement leave the original file untouched. If replacement is interrupted, Twyx attempts to restore the displaced file without overwriting a concurrent save. If verification fails after replacement, the reset may already be active. On failure, Twyx exits nonzero and prints diagnostics to `stderr`. Check `settings.json` and any reported backup paths for recent edits before retrying. Run `twyx --help` to view CLI usage.
 
 Both `F7` (`newFolder`) and `Ctrl+N` (`newFile`) create inside `SelectedEntry.ParentPath ?? Active.Path`. Set `ui.showKeyHints` to `false` to hide shortcut hints and reclaim the bottom row for the file lists while keeping status, progress, Go to path match counters, and `F1` help available.
 

@@ -50,6 +50,7 @@ internal sealed class OperationCoordinator : IDisposable
         _post = post;
         _modals = new ModalDialogHost(window.RequestFullRedraw);
         _runner = new FileOperationRunner(post, HandleProgress, HandleCompleted);
+        _window.DriveSelectionChanged += OnDriveSelectionChanged;
     }
 
     public bool IsOperationRunning => _runner.IsRunning;
@@ -360,6 +361,12 @@ internal sealed class OperationCoordinator : IDisposable
         DrawProgress();
     }
 
+    private void OnDriveSelectionChanged()
+    {
+        if (_latestProgress is not null && _statusTimeout is null)
+            DrawProgress();
+    }
+
     private void DrawProgress()
     {
         if (_latestProgress is not { } progress)
@@ -370,7 +377,8 @@ internal sealed class OperationCoordinator : IDisposable
 
         _spinnerTick++;
         var maxWidth = Math.Max(10, _window.Viewport.Width - 6);
-        var formatted = OperationProgressFormatter.FormatProgress(progress, _settings.KeyBindings, maxWidth, _spinnerTick, _settings.ShowKeyHints);
+        var showCancelHint = _settings.ShowKeyHints && !_session.DriveBar.IsSelecting;
+        var formatted = OperationProgressFormatter.FormatProgress(progress, _settings.KeyBindings, maxWidth, _spinnerTick, showCancelHint);
         _window.SetFooterText(formatted);
     }
 
@@ -478,6 +486,7 @@ internal sealed class OperationCoordinator : IDisposable
     public void Dispose()
     {
         _disposed = true;
+        _window.DriveSelectionChanged -= OnDriveSelectionChanged;
         ClearStatusTimer();
         _runner.Dispose();
     }

@@ -68,6 +68,88 @@ public class KeybindingsHelpDialogTests
     }
 
     [Fact]
+    public void Help_ShowsOrderedKeysByContextWhenOnlyThePaneHasAConflict()
+    {
+        var settings = TestSettings.ParseJson("""
+            { "schemaVersion": 1, "keybindings": { "showKeybindings": ["F4", "F8"], "copy": "F4" } }
+            """);
+        var bindings = settings.KeyBindings;
+        var general = KeybindingsHelpFormatter.BuildSections(bindings, AllCommands)
+            .Single(section => section.GroupTitle == "General");
+        general.Entries.Where(entry => entry.Description.StartsWith("Show keyboard shortcuts", StringComparison.Ordinal))
+            .Should().Equal(
+                ("F8", "Show keyboard shortcuts (Pane)"),
+                ("F4, F8", "Show keyboard shortcuts (Drive selector, Dialog buttons, Dialog text field, Scrollable list, Go to path)"));
+
+        MainWindowInputResolver.Resolve(new Key(KeyCode.F4), bindings, AllCommands, true, false, true)
+            .Kind.Should().Be(MainWindowResolutionKind.Unhandled);
+        MainWindowInputResolver.Resolve(new Key(KeyCode.F8), bindings, AllCommands, true, false, true)
+            .Kind.Should().Be(MainWindowResolutionKind.ShowKeybindings);
+
+        using var app = CreateApp();
+        var opened = 0;
+        app.Iteration += (_, _) =>
+        {
+            if (app.TopRunnableView is not KeybindingsHelpDialog)
+                return;
+            opened++;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        };
+        app.Invoke(() =>
+        {
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.F4));
+            opened.Should().Be(1);
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.F8));
+            opened.Should().Be(2);
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+        RenameDialog.Show(app, @"D:\Work", "report.txt", false, settings).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("""{"dialogActivate":"F3"}""", "")]
+    [InlineData("""{"dialogActivate":"F3","showFullPath":["F3","F8"]}""", " [F8 Full path]")]
+    public void PathHint_OnlyAdvertisesKeysSharedByFieldAndButtons(string bindings, string hint)
+    {
+        var settings = TestSettings.Default with { KeyBindings = TestSettings.WithKeybindings(bindings, out _) };
+        using var app = CreateApp();
+        using var dialog = new NewFolderDialog(@"D:\" + new string('a', 100) + "Work", settings, "folder");
+        app.Invoke(() =>
+        {
+            var label = dialog.SubViews.OfType<Label>().Single(l => l.Text.Contains("Work"));
+            label.Text.Should().EndWith("Work" + hint);
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+            dialog.MostFocused.Should().BeOfType<Button>();
+            label.Text.Should().EndWith("Work" + hint);
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab | KeyCode.ShiftMask));
+            dialog.InputField.HasFocus.Should().BeTrue();
+            label.Text.Should().EndWith("Work" + hint);
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+        app.Run(dialog);
+    }
+
+    [Theory]
+    [InlineData("{}", 2)]
+    [InlineData("""{"listDown":"B"}""", 1)]
+    public void MessageList_SearchesByPrefixUnlessTheLetterIsBound(string bindings, int expectedRow)
+    {
+        var settings = TestSettings.Default with { KeyBindings = TestSettings.WithKeybindings(bindings, out _) };
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(80, 14);
+        app.Invoke(() =>
+        {
+            var list = ((MessageDialog)app.TopRunnableView!).SubViews.OfType<ListView>().Single();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+            list.SelectedItem = 0;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.B));
+            list.SelectedItem.Should().Be(expectedRow);
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+        MessageDialog.Show(app, "Files", "Alpha\nCharlie\nBravo\n" + new string('x', 500), settings);
+    }
+
+    [Fact]
     public void HelpDialog_ScrollsWithConfiguredKeysDoesNotReopenOnHelpKeyAndClosesWithRemappedCancel()
     {
         var settings = SettingsLoader.Parse("""

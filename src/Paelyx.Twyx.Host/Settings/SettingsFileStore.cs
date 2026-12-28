@@ -6,6 +6,9 @@ namespace Paelyx.Twyx.Host.Settings;
 
 internal sealed class SettingsFileStore
 {
+    private const int UnableToMoveReplacement2 = unchecked((int)0x80070499);
+    private const int SharingViolation = unchecked((int)0x80070020);
+
     public static SettingsFileStore Default { get; } = new();
 
     private readonly Func<string, bool> _fileExists;
@@ -226,6 +229,13 @@ internal sealed class SettingsFileStore
                 _replaceExistingFile(tempPath, path, backupPath);
                 tempPath = null;
             }
+            catch (IOException ex) when (ex.HResult == UnableToMoveReplacement2)
+            {
+                stage = "write settings file";
+                error = FormatEnglishIoReason("replace", ex) + " " + RestoreAfterPartialReplace(path, backupPath);
+                remediation = "Check settings.json and restore any missing settings from the indicated backup before retrying.";
+                return false;
+            }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
             {
                 stage = "write settings file";
@@ -250,7 +260,7 @@ internal sealed class SettingsFileStore
 
             if (!TryReadDisplacedBackup(backupPath, out var displacedBytes, out var backupReadError))
             {
-                stage = "write settings file";
+                stage = "verify settings after replacement";
                 error = $"The settings file was replaced, but the displaced backup at '{backupPath}' could not be verified ({backupReadError}).";
                 remediation = "Inspect both files to ensure no recent changes were lost, then retry 'twyx --reset-keybindings'.";
                 return false;
@@ -263,19 +273,11 @@ internal sealed class SettingsFileStore
             }
 
             // A concurrent writer replaced or modified the file between verification and File.Replace.
-            // The displaced newer version is safely preserved in backupPath; restore it without overwriting
-            // any even newer changes written after our replace.
             _beforeRollback?.Invoke(path);
             stage = "write settings file";
-            remediation = "Close any editor or sync tool modifying settings.json and retry 'twyx --reset-keybindings'.";
-
-            if (TryRestoreDisplacedBackup(path, backupPath, updatedBytes, out var preservedPath))
-            {
-                error = "The settings file was modified concurrently during publish; the newer version was restored and the reset was aborted.";
-                return false;
-            }
-
-            error = $"The settings file was modified concurrently during publish; a concurrent version was preserved at '{preservedPath ?? backupPath}' without overwriting newer changes.";
+            remediation = "Close any editor, check settings.json and recover any missing edits from the indicated backups before retrying 'twyx --reset-keybindings'.";
+            error = "The settings file was modified concurrently during publish. " +
+                    RestoreDisplacedBackup(path, backupPath, updatedBytes);
             return false;
         }
         finally
@@ -334,28 +336,45 @@ internal sealed class SettingsFileStore
 
     private static bool TryReadDisplacedBackup(string backupPath, out byte[]? bytes, out string? error)
     {
-        try
+        for (var attempt = 0; ; attempt++)
         {
-            using var stream = new FileStream(backupPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            bytes = ReadAllBytesFromStream(stream);
-            error = null;
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            bytes = null;
-            error = FormatEnglishIoReason("verify backup", ex);
-            return false;
+            try
+            {
+                using var stream = new FileStream(backupPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                bytes = ReadAllBytesFromStream(stream);
+                error = null;
+                return true;
+            }
+            catch (IOException ex) when (ex.HResult == SharingViolation && attempt < 3)
+            {
+                Thread.Sleep(50);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                bytes = null;
+                error = FormatEnglishIoReason("verify backup", ex);
+                return false;
+            }
         }
     }
 
-    private bool TryRestoreDisplacedBackup(
-        string targetPath,
-        string backupPath,
-        byte[] publishedBytes,
-        out string? preservedPath)
+    // ReplaceFileW error 1177 leaves the displaced file under the backup name.
+    private string RestoreAfterPartialReplace(string targetPath, string backupPath)
     {
-        preservedPath = backupPath;
+        try
+        {
+            _moveNewFile(backupPath, targetPath);
+            return "The displaced file was restored to settings.json.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+        {
+            return $"Could not restore settings.json. The displaced file was preserved at '{backupPath}'.";
+        }
+    }
+
+    private string RestoreDisplacedBackup(string targetPath, string backupPath, byte[] publishedBytes)
+    {
+        var rollbackBackupPath = CreateBackupPath(targetPath);
         try
         {
             // Refuse to overwrite targetPath if another writer already saved an even newer version.
@@ -363,28 +382,35 @@ internal sealed class SettingsFileStore
             {
                 var currentTargetBytes = ReadAllBytesFromStream(targetStream);
                 if (!currentTargetBytes.AsSpan().SequenceEqual(publishedBytes))
-                    return false;
+                    return $"A later edit remains in settings.json. The earlier edit was preserved at '{backupPath}'.";
             }
 
-            var rollbackBackupPath = CreateBackupPath(targetPath);
             _replaceExistingFile(backupPath, targetPath, rollbackBackupPath);
 
-            if (TryReadDisplacedBackup(rollbackBackupPath, out var displacedDuringRollback, out _) &&
-                displacedDuringRollback!.AsSpan().SequenceEqual(publishedBytes))
+            if (!TryReadDisplacedBackup(rollbackBackupPath, out var displacedDuringRollback, out var readError))
+                return $"The concurrent edit was restored. Check the unverified rollback backup at '{rollbackBackupPath}'. {readError}";
+            if (!displacedDuringRollback!.AsSpan().SequenceEqual(publishedBytes))
+                return $"Rollback restored the earlier edit to settings.json. A later edit was preserved at '{rollbackBackupPath}'.";
+
+            TryDeleteQuietly(rollbackBackupPath);
+            return "The newer version was restored and the reset was aborted.";
+        }
+        catch (IOException ex) when (ex.HResult == UnableToMoveReplacement2)
+        {
+            // If only our reset was displaced, finish restoring the editor's version.
+            if (TryReadDisplacedBackup(rollbackBackupPath, out var displaced, out _) &&
+                displaced!.AsSpan().SequenceEqual(publishedBytes))
             {
                 TryDeleteQuietly(rollbackBackupPath);
-                preservedPath = null;
-                return true;
+                return "Rollback was interrupted. " + RestoreAfterPartialReplace(targetPath, backupPath);
             }
 
-            // A third concurrent write arrived right before rollback; keep it intact in rollbackBackupPath.
-            preservedPath = rollbackBackupPath;
-            return false;
+            return $"Rollback failed. The concurrent edit was preserved at '{backupPath}'. " +
+                   RestoreAfterPartialReplace(targetPath, rollbackBackupPath);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
-            // Leave backupPath intact so the user's concurrent edit is never lost.
-            return false;
+            return $"Rollback failed. The concurrent edit was preserved at '{backupPath}'.";
         }
     }
 

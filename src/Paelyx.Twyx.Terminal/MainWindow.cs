@@ -25,7 +25,9 @@ internal sealed class MainWindow : Runnable
     private bool _panesDirty;
     private bool _footerDirty;
     private InputContext _lastHintsContext = InputContext.None;
+    private bool _selectingDrive;
 
+    internal event Action? DriveSelectionChanged;
     internal string? FooterText { get; private set; }
     internal bool IsDriveBarVisible => PaneLayout.Create(Viewport, _settings.ShowKeyHints).ShowDriveBar;
 
@@ -66,6 +68,12 @@ internal sealed class MainWindow : Runnable
 
     public void NavigationChanged()
     {
+        if (_selectingDrive != _navigation.DriveBar.IsSelecting)
+        {
+            _selectingDrive = _navigation.DriveBar.IsSelecting;
+            DriveSelectionChanged?.Invoke();
+        }
+
         _panesDirty = true;
         // Keep any pending full refresh. Multiple commands are compared with the last drawn frame.
         if (!NeedsDraw)

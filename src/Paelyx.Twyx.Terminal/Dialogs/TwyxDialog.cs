@@ -128,7 +128,7 @@ internal abstract class TwyxDialog : Dialog
             KeyBindings.Clear();
         }
 
-        protected override bool OnKeyDown(Key key) => _handleKey(key);
+        protected override bool OnKeyDown(Key key) => _handleKey(key) || base.OnKeyDown(key);
     }
 
     protected void AddActionButton(Button button)
@@ -239,8 +239,8 @@ internal abstract class TwyxDialog : Dialog
         if (TerminalText.MeasureColumns(path) <= width)
             return path;
 
-        if (!Settings.ShowKeyHints ||
-            Settings.KeyBindings.GetPrimaryGesture(InputContext.DialogTextField, KeyAction.ShowFullPath) is not { } fullPathGesture)
+        // The same preview stays visible when focus moves between the field and the buttons.
+        if (!Settings.ShowKeyHints || GetSharedPreviewGesture() is not { } fullPathGesture)
             return TerminalText.Clip(path, width, keepEnd: true);
 
         var key = fullPathGesture.Format();
@@ -258,6 +258,16 @@ internal abstract class TwyxDialog : Dialog
         return hint.Length == 0
             ? TerminalText.Clip(path, width, keepEnd: true)
             : TerminalText.Clip(path, width - TerminalText.MeasureColumns(hint), keepEnd: true) + hint;
+    }
+
+    private KeyGesture? GetSharedPreviewGesture()
+    {
+        var bindings = Settings.KeyBindings;
+        foreach (var gesture in bindings.GetGestures(InputContext.DialogTextField, KeyAction.ShowFullPath))
+            if (bindings.TryGetAction(InputContext.DialogButton, gesture, out var action) && action == KeyAction.ShowFullPath)
+                return gesture;
+
+        return null;
     }
 
     protected virtual InputContext ResolveInputContext() => MostFocused switch

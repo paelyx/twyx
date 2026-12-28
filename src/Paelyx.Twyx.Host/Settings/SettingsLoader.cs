@@ -41,8 +41,16 @@ internal static class SettingsLoader
                 return Fallback(path, stillNotFound ? "Settings file was not found." : readError!);
         }
 
-        var json = DecodeUtf8(bytes!);
-        return Parse(json, path);
+        var encoding = SettingsEncoding.DetectBom(bytes);
+        try
+        {
+            var body = bytes.AsSpan(encoding?.Preamble.Length ?? 0);
+            return Parse((encoding ?? Encoding.UTF8).GetString(body), path);
+        }
+        catch (DecoderFallbackException)
+        {
+            return Fallback(path, "Invalid Unicode in settings file.");
+        }
     }
 
     internal static TerminalSettings Parse(string json, string path, TerminalSettings? baseDefaults = null) =>
@@ -58,14 +66,6 @@ internal static class SettingsLoader
             throw new InvalidOperationException($"Embedded default settings are invalid: {warning.Reason}");
 
         return parsed;
-    }
-
-    private static string DecodeUtf8(byte[] bytes)
-    {
-        var span = bytes.AsSpan();
-        if (span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
-            span = span[3..];
-        return Encoding.UTF8.GetString(span);
     }
 
     private static TerminalSettings Fallback(string path, string reason) =>

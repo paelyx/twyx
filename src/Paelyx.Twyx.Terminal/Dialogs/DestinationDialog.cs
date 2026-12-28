@@ -230,10 +230,11 @@ internal sealed class DestinationDialog : TwyxDialog
 
         if (!string.Equals(inputText, resolution.ResolvedPath, StringComparison.Ordinal))
         {
-            var submitKey = Settings.KeyBindings.GetPrimaryGesture(InputContext.DialogTextField, KeyAction.DialogSubmit);
-            var prompt = submitKey is { } key
-                ? $"Press {key.Format()} again to confirm this target."
-                : "Confirm this target using the action button.";
+            var prompt = !Settings.ShowKeyHints
+                ? "Review the resolved destination and confirm again."
+                : Settings.KeyBindings.GetPrimaryGesture(InputContext.DialogTextField, KeyAction.DialogSubmit) is { } key
+                    ? $"Press {key.Format()} again to confirm this target."
+                    : "Confirm this target using the action button.";
             _errorLabel.Text = TerminalText.Clip(prompt, InnerWidth);
             if (!IsNestedModalOpen)
                 _input.SetFocus();

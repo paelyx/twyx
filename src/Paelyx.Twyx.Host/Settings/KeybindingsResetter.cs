@@ -84,9 +84,26 @@ internal static class KeybindingsResetter
     {
         updatedBytes = null;
 
-        var hasBom = HasUtf8Bom(originalBytes);
-        var originalBody = hasBom ? originalBytes[3..] : originalBytes;
-        var embeddedBody = HasUtf8Bom(embeddedDefaultBytes) ? embeddedDefaultBytes[3..] : embeddedDefaultBytes;
+        var encoding = SettingsEncoding.DetectBom(originalBytes);
+        var originalBody = originalBytes;
+        try
+        {
+            if (encoding is not null)
+            {
+                var offset = encoding.Preamble.Length;
+                originalBody = encoding.CodePage == Encoding.UTF8.CodePage
+                    ? originalBytes[offset..]
+                    : Encoding.Convert(encoding, Encoding.UTF8, originalBytes, offset, originalBytes.Length - offset);
+            }
+        }
+        catch (DecoderFallbackException)
+        {
+            error = "Invalid Unicode in settings file.";
+            return false;
+        }
+        var embeddedBody = embeddedDefaultBytes.AsSpan().StartsWith(Encoding.UTF8.Preamble)
+            ? embeddedDefaultBytes[Encoding.UTF8.Preamble.Length..]
+            : embeddedDefaultBytes;
 
         if (!TryValidateDocumentForReset(originalBody, out error))
             return false;
@@ -120,18 +137,9 @@ internal static class KeybindingsResetter
         if (!TryValidateUpdatedDocument(updatedBody, embeddedBody, out error))
             return false;
 
-        if (hasBom)
-        {
-            updatedBytes = new byte[3 + updatedBody.Length];
-            updatedBytes[0] = 0xEF;
-            updatedBytes[1] = 0xBB;
-            updatedBytes[2] = 0xBF;
-            Buffer.BlockCopy(updatedBody, 0, updatedBytes, 3, updatedBody.Length);
-        }
-        else
-        {
-            updatedBytes = updatedBody;
-        }
+        if (encoding is not null && encoding.CodePage != Encoding.UTF8.CodePage)
+            updatedBody = Encoding.Convert(Encoding.UTF8, encoding, updatedBody);
+        updatedBytes = encoding is null ? updatedBody : [.. encoding.Preamble, .. updatedBody];
 
         error = null;
         return true;
@@ -374,7 +382,7 @@ internal static class KeybindingsResetter
                 if (body[i + 1] == (byte)'/')
                 {
                     i += 2;
-                    while (i < end && body[i] != (byte)'\n')
+                    while (i < end && body[i] is not ((byte)'\n' or (byte)'\r'))
                         i++;
                     continue;
                 }
@@ -454,7 +462,4 @@ internal static class KeybindingsResetter
 
         return sb.ToString();
     }
-
-    private static bool HasUtf8Bom(byte[] bytes) =>
-        bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
 }

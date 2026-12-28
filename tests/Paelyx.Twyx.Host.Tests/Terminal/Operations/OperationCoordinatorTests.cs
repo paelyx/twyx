@@ -315,6 +315,35 @@ public class OperationCoordinatorTests
         dialog.ResolvedDestination.Should().Be(expected);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DestinationDialog_HiddenHintsKeepEarlyConfirmationPromptKeyFree(bool submitByKey)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        using var posted = new BlockingCollection<Action>();
+        var bindings = submitByKey ? """{"dialogSubmit":"F8"}""" : """{"dialogSubmit":null}""";
+        var settings = new TerminalSettings(TestSettings.WithKeybindings(bindings, out _), ShowKeyHints: false);
+        using var dialog = new DestinationDialog("Copy", "Copy", @"C:\Work\a.txt", @"E:\Backup",
+            path => path == @"E:\Backup" ? PathProbeKind.Directory : PathProbeKind.Missing, posted.Add, settings);
+        app.Invoke(() =>
+        {
+            posted.TryTake(out var initial, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            initial!();
+            dialog.InputField.Text = "new.txt";
+            if (!submitByKey)
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+            app.Keyboard.RaiseKeyDownEvent(new Key(submitByKey ? KeyCode.F8 : KeyCode.Enter));
+            posted.TryTake(out var updated, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            updated!();
+            dialog.ErrorText.Should().Be("Review the resolved destination and confirm again.");
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+        app.Run(dialog);
+        dialog.ResolvedDestination.Should().BeNull();
+    }
+
     [Fact]
     public void DestinationDialog_NarrowPreviewKeepsEndOfPathAndF3Hint()
     {
@@ -698,7 +727,8 @@ public class OperationCoordinatorTests
         app.Keyboard.KeyBindings.Clear();
         using var started = new ManualResetEventSlim();
         using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("big.bin", false)]));
-        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default)
+            { App = app, Frame = new System.Drawing.Rectangle(0, 0, 80, 24) };
         await session.StartAsync(action => action(), window.NavigationChanged);
         using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default,
             new BlockingCopyOperations(started), null, app.Invoke);
@@ -712,6 +742,11 @@ public class OperationCoordinatorTests
         coordinator.HandleCommand(FileCommand.Copy);
         started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
         await WaitForFooter(text => text.StartsWith("Scanning"));
+        window.FooterText.Should().Contain("Esc Cancel");
+        await session.BeginDriveSelectionAsync(PaneSide.Left);
+        window.FooterText.Should().StartWith("Scanning").And.NotContain("Cancel");
+        session.CancelDriveSelection();
+        window.FooterText.Should().Contain("Esc Cancel");
         coordinator.HandleCommand(FileCommand.Copy);
         window.FooterText.Should().Be("Operation in progress");
         await WaitForFooter(text => text.StartsWith("Scanning"));
