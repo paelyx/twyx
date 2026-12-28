@@ -1056,10 +1056,11 @@ public sealed class DirectoryPane
 
         var entry = EntryAt(index);
         var hadCachedHidden = PrepareVisibleMarkChange();
-        if (!_marks.Toggle(entry.FullPath, entry.Entry.IsDirectory))
+        if (!_marks.Toggle(entry.FullPath, entry.Entry.IsDirectory, out var replaced))
             return;
 
-        if (hadCachedHidden)
+        // A stale mark of another type was hidden even though its replacement is visible.
+        if (hadCachedHidden && !replaced)
             _cachedHiddenMarkVersion = _marks.Version;
         _lastSingleToggledRow = index;
         _lastSingleToggledMarkVersion = _marks.Version;
@@ -1077,9 +1078,9 @@ public sealed class DirectoryPane
             return;
 
         var hadCachedHidden = PrepareVisibleMarkChange();
-        if (_marks.AddRange(_projection.EligibleEntries()))
+        if (_marks.AddRange(_projection.EligibleEntries(), out var replaced))
         {
-            if (hadCachedHidden)
+            if (hadCachedHidden && !replaced)
                 _cachedHiddenMarkVersion = _marks.Version;
             _lastSingleToggledRow = null;
         }

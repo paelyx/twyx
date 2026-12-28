@@ -2,6 +2,8 @@ using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Navigation.Loading;
 using Paelyx.Twyx.Application.Navigation.Refresh;
+using Paelyx.Twyx.Application.Operations;
+using Paelyx.Twyx.Application.Operations.Batch;
 using Paelyx.Twyx.Application.Paths;
 using Paelyx.Twyx.Host.Tests.Infrastructure;
 using Xunit;
@@ -13,6 +15,40 @@ public class SilentRefreshTests
 {
     private static void SetFollowUpEnqueuer(DirectoryPane pane, List<DirectoryReadRequest> followUps) =>
         pane.SetBackgroundEnqueuers(followUps.Add, _ => throw new InvalidOperationException(), _ => throw new InvalidOperationException());
+
+    [Theory]
+    [InlineData(ToggleMark)]
+    [InlineData(ToggleMarkAndAdvance)]
+    [InlineData(ToggleMarkAndRetreat)]
+    [InlineData(MarkAll)]
+    public void Refresh_MarkingReplacementBeforeFollowUpReplacesHiddenId(NavigationCommand command)
+    {
+        var nav = new DirectoryNavigation(@"X:\");
+        nav.InitialRead.Complete(new([new("item", false), new("other", false)]));
+        var pane = nav.Active;
+        nav.Execute(MarkAll, 10);
+        var original = pane.GetMarksSnapshot()[0];
+        var pending = pane.OpenPath(pane.Path);
+        var followUps = new List<DirectoryReadRequest>();
+        pane.PrepareSilentRefresh(new RefreshScope(new([pane.Path])), followUps.Add).Should().BeEmpty();
+        var changed = new DirectoryListing([new("item", true), new("other", false)]);
+        pending.Complete(changed);
+        var before = new BatchSelection(FileOperationKind.Copy, pane.CaptureAnchor(), @"D:\");
+        before.HiddenMarkCount.Should().Be(1);
+        pane.IsMarked(pane.EntryAt(0)).Should().BeFalse();
+
+        nav.Execute(command, 10);
+
+        pane.IsMarked(pane.EntryAt(0)).Should().BeTrue();
+        pane.GetMarksSnapshot().Should().HaveCount(2).And.NotContain(mark => mark.Id == original.Id);
+        pane.HiddenMarkCount.Should().Be(0);
+        var after = new BatchSelection(FileOperationKind.Copy, pane.CaptureAnchor(), @"D:\");
+        after.HiddenMarkCount.Should().Be(0);
+        after.Prepare().HiddenMarkCount.Should().Be(0);
+        before.Prepare().HiddenMarkCount.Should().Be(1);
+        followUps.Single().Complete(changed);
+        pane.MarkCount.Should().Be(2);
+    }
 
     [Fact]
     public void Refresh_FailedExpansionDiscardsDeferredRefresh()

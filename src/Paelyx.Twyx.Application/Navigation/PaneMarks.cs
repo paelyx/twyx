@@ -34,28 +34,36 @@ internal sealed class PaneMarks
         return result;
     }
 
-    public bool Toggle(string fullPath, bool isDirectory)
+    public bool Toggle(string fullPath, bool isDirectory, out bool replaced)
     {
+        replaced = false;
         var normalized = PathComparison.Normalize(fullPath);
         if (normalized.Length == 0)
             return false;
 
-        if (_byExactPath.Remove(normalized))
+        if (_byExactPath.TryGetValue(normalized, out var existing))
         {
-            _order.Remove(normalized);
-            Version++;
-            return true;
-        }
+            if (existing.IsDirectory == isDirectory)
+            {
+                _byExactPath.Remove(normalized);
+                _order.Remove(normalized);
+                Version++;
+                return true;
+            }
 
-        var mark = new PaneMark(++_nextMarkId, normalized, isDirectory);
-        _byExactPath[normalized] = mark;
-        _order.Add(normalized);
+            replaced = true;
+        }
+        else
+            _order.Add(normalized);
+
+        _byExactPath[normalized] = new PaneMark(++_nextMarkId, normalized, isDirectory);
         Version++;
         return true;
     }
 
-    public bool AddRange(IEnumerable<(string FullPath, bool IsDirectory)> entries)
+    public bool AddRange(IEnumerable<(string FullPath, bool IsDirectory)> entries, out bool replaced)
     {
+        replaced = false;
         var changed = false;
         foreach (var (fullPath, isDirectory) in entries)
         {
@@ -68,13 +76,12 @@ internal sealed class PaneMarks
                 if (existing.IsDirectory == isDirectory)
                     continue;
 
-                _byExactPath[normalized] = new PaneMark(++_nextMarkId, normalized, isDirectory);
-                changed = true;
-                continue;
+                replaced = true;
             }
+            else
+                _order.Add(normalized);
 
             _byExactPath[normalized] = new PaneMark(++_nextMarkId, normalized, isDirectory);
-            _order.Add(normalized);
             changed = true;
         }
 
@@ -309,12 +316,16 @@ internal sealed class PaneMarks
     public IReadOnlySet<long>? CollectHiddenMarkIdsInTree(DirectoryTree? tree)
     {
         var hiddenIds = new HashSet<long>(Count);
-        var parentsWithMarks = new HashSet<string>(StringComparer.Ordinal);
+        var byParent = new Dictionary<string, Dictionary<string, PaneMark>>(StringComparer.Ordinal);
         foreach (var mark in _byExactPath.Values)
         {
             hiddenIds.Add(mark.Id);
-            if (PathComparison.GetParentPath(mark.NormalizedPath) is { Length: > 0 } parent)
-                parentsWithMarks.Add(parent);
+            if (PathComparison.GetParentPath(mark.NormalizedPath) is not { Length: > 0 } parent)
+                continue;
+
+            if (!byParent.TryGetValue(parent, out var children))
+                byParent[parent] = children = new(StringComparer.Ordinal);
+            children.Add(mark.Name, mark);
         }
 
         if (tree is null)
@@ -329,16 +340,20 @@ internal sealed class PaneMarks
                 continue;
 
             var normNodePath = PathComparison.Normalize(node.Path);
-            if (node.Listing is { Error: null } listing && parentsWithMarks.Contains(normNodePath))
+            if (node.Listing is { Error: null } listing && byParent.TryGetValue(normNodePath, out var marks))
             {
-                var entries = listing.Entries;
-                for (var i = 0; i < entries.Length; i++)
+                var remaining = marks.Count;
+                foreach (var entry in listing.Entries)
                 {
-                    var entry = entries[i];
-                    var fullPath = PathComparison.Normalize(Path.Combine(normNodePath, entry.Name));
-                    if (_byExactPath.TryGetValue(fullPath, out var mark) && mark.IsDirectory == entry.IsDirectory)
-                        hiddenIds.Remove(mark.Id);
+                    if (!marks.TryGetValue(entry.Name, out var mark) || mark.IsDirectory != entry.IsDirectory)
+                        continue;
+                    hiddenIds.Remove(mark.Id);
+                    if (--remaining == 0)
+                        break;
                 }
+
+                if (hiddenIds.Count == 0)
+                    return null;
             }
 
             foreach (var child in node.Children)
@@ -347,9 +362,6 @@ internal sealed class PaneMarks
                     pending.Push(child);
             }
         }
-
-        if (hiddenIds.Count == 0)
-            return null;
 
         hiddenIds.TrimExcess();
         return hiddenIds;

@@ -7,20 +7,45 @@ using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Rendering;
 using Paelyx.Twyx.Terminal.Runtime;
 using Terminal.Gui.Drivers;
+using Terminal.Gui.Time;
 using Xunit;
+using InputRecord = Terminal.Gui.Drivers.WindowsConsole.InputRecord;
 
 namespace Paelyx.Twyx.Host.Tests.Terminal.Runtime;
 
 [Collection(nameof(HeadlessTerminal))]
 public class TerminalLoopTests
 {
+    [Theory]
+    [InlineData(WindowsConsole.ControlKeyState.LeftControlPressed, NavigationCommand.MarkAll)]
+    [InlineData(WindowsConsole.ControlKeyState.LeftControlPressed | WindowsConsole.ControlKeyState.ShiftPressed, NavigationCommand.ClearMarks)]
+    [InlineData(WindowsConsole.ControlKeyState.RightControlPressed | WindowsConsole.ControlKeyState.ShiftPressed, NavigationCommand.ClearMarks)]
+    public void ConsoleInput_PreservesShiftForIdenticalControlCharacters(
+        WindowsConsole.ControlKeyState modifiers, NavigationCommand expected)
+    {
+        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }, TerminalTheme.Default));
+        using var output = factory.CreateOutput();
+        var queue = new ConcurrentQueue<InputRecord>();
+        var processor = factory.CreateInputProcessor(queue, new SystemTimeProvider());
+        var commands = new List<NavigationCommand?>();
+        processor.KeyDown += (_, key) => commands.Add(MainWindowInputResolver.Resolve(
+            key, TestSettings.DefaultBindings, new HashSet<FileCommand>(), true, false, true).Navigation);
+        queue.Enqueue(KeyDown((VK)ConsoleKey.A, '\u0001', modifiers));
+
+        processor.ProcessQueue();
+
+        commands.Should().Equal(expected);
+    }
+
     [Fact]
     public async Task Run_AlreadyCancelledReturnsWithoutReadingOrWaking()
     {
         var wakes = 0;
-        var queue = new ConcurrentQueue<char>();
+        var queue = new ConcurrentQueue<InputRecord>();
         using var cancel = new CancellationTokenSource();
-        using IInput<char> input = HeadlessTerminal.Create(() => new ConsoleInput(() => wakes++));
+        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => wakes++, TerminalTheme.Default));
+        using var output = factory.CreateOutput();
+        using var input = HeadlessTerminal.Create(factory.CreateInput);
         input.Initialize(queue);
         cancel.Cancel();
 
@@ -34,11 +59,11 @@ public class TerminalLoopTests
     public async Task Pump_CancelledAtRegistrationSkipsReadyInput()
     {
         using var ready = new AutoResetEvent(true);
-        var queue = new ConcurrentQueue<char>();
+        var queue = new ConcurrentQueue<InputRecord>();
         var cancelled = new CancellationToken(canceled: true);
         var woken = false;
 
-        await Task.Run(() => ConsoleInput.Pump(ready, () => "q", () => { }, queue,
+        await Task.Run(() => ConsoleInput.Pump(ready, () => new[] { KeyDown(VK.DOWN) }, () => { }, queue,
             () => woken = true, cancelled)).WaitAsync(TimeSpan.FromSeconds(5));
 
         woken.Should().BeFalse("Unexpected wake");
@@ -66,11 +91,11 @@ public class TerminalLoopTests
         attempts.Should().BeGreaterThanOrEqualTo(2);
         wakes.Should().Be(0);
 
-        IEnumerable<char> Read()
+        ReadOnlyMemory<InputRecord> Read()
         {
             reading.SetResult();
             wasInterrupted = interrupted.Wait(timeout);
-            return [];
+            return default;
         }
 
         void Interrupt()
@@ -82,20 +107,20 @@ public class TerminalLoopTests
     }
 
     [Fact]
-    public void Pump_PublishesEachBatchBeforeWakingAndPreservesSplitSequences()
+    public void Pump_PublishesEachBatchBeforeWakingAndPreservesCombinedRepeats()
     {
         using var cancel = new CancellationTokenSource();
         using var ready = new AutoResetEvent(true);
-        var batches = new Queue<string>(["\x1b[B\x1b[", "A\x1b[B"]);
-        var queue = new ConcurrentQueue<char>();
-        var processor = new AnsiInputProcessor(queue);
+        var batches = new Queue<InputRecord[]>([[KeyDown(VK.DOWN, repeats: 2)], [KeyDown(VK.UP), KeyDown(VK.DOWN)]]);
+        var queue = new ConcurrentQueue<InputRecord>();
+        var processor = new WindowsComponentFactory().CreateInputProcessor(queue, new SystemTimeProvider());
         var bindings = TestSettings.DefaultBindings;
         var emptyCommands = new HashSet<FileCommand>();
         var commands = new List<NavigationCommand?>();
         processor.KeyDown += (_, key) => commands.Add(
             MainWindowInputResolver.Resolve(key, bindings, emptyCommands, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true).Navigation);
 
-        ConsoleInput.Pump(ready, batches.Dequeue, () => { }, queue, () =>
+        ConsoleInput.Pump(ready, () => batches.Dequeue(), () => { }, queue, () =>
         {
             processor.ProcessQueue();
             if (batches.Count == 0)
@@ -104,7 +129,7 @@ public class TerminalLoopTests
                 ready.Set();
         }, cancel.Token);
 
-        commands.Should().Equal(NavigationCommand.Down, NavigationCommand.Up, NavigationCommand.Down);
+        commands.Should().Equal(NavigationCommand.Down, NavigationCommand.Down, NavigationCommand.Up, NavigationCommand.Down);
     }
 
     [Fact]
@@ -113,15 +138,30 @@ public class TerminalLoopTests
         using var cancel = new CancellationTokenSource();
         using var ready = new AutoResetEvent(true);
         var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var queue = new ConcurrentQueue<char>();
-        var pump = Task.Run(() => ConsoleInput.Pump(ready, () => "q", () => { }, queue, published.SetResult, cancel.Token));
+        var queue = new ConcurrentQueue<InputRecord>();
+        var key = KeyDown(VK.DOWN);
+        var pump = Task.Run(() => ConsoleInput.Pump(ready, () => new[] { key }, () => { }, queue, published.SetResult, cancel.Token));
 
         await published.Task.WaitAsync(TimeSpan.FromSeconds(5));
         cancel.Cancel();
         await pump.WaitAsync(TimeSpan.FromSeconds(5));
 
-        queue.Should().Equal('q');
+        queue.Should().Equal(key);
     }
+
+    private static InputRecord KeyDown(VK key, char character = '\0', WindowsConsole.ControlKeyState modifiers = 0,
+        ushort repeats = 1) => new()
+    {
+        EventType = WindowsConsole.EventType.Key,
+        KeyEvent = new WindowsConsole.KeyEventRecord
+        {
+            bKeyDown = true,
+            wRepeatCount = repeats,
+            wVirtualKeyCode = key,
+            UnicodeChar = character,
+            dwControlKeyState = modifiers
+        }
+    };
 
     [Fact]
     public async Task DirectoryCompletion_WakesDispatcherAndFollowingDrawWithoutKeyboardInput()

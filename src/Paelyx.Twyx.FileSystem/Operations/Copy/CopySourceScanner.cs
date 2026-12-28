@@ -175,9 +175,8 @@ internal static class CopySourceScanner
         lastWriteUtc = data.ftLastWriteTime.ToDateTimeUtc();
         isReadOnly = (data.dwFileAttributes & Win32Constants.FileAttributeReadOnly) != 0;
 
-        if (!FileIdentity.TryGet(path, out id))
+        if (!FileIdentity.TryGet(path, out id, out error))
         {
-            error = Marshal.GetLastPInvokeError();
             if (error == 0)
                 error = Win32Constants.ErrorAccessDenied;
             return false;

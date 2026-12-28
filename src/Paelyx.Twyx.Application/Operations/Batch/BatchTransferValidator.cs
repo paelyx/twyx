@@ -79,19 +79,6 @@ public static class BatchTransferValidator
             plannedTargets.Add(new BatchTransferTarget(effective, resolvedDest));
         }
 
-        // Check destination directory against every marked directory target (cannot place batch inside any source folder).
-        foreach (var effective in snapshot.EffectiveTargets)
-        {
-            if (effective.IsDirectory && PathComparison.IsSameOrDescendant(destDir, effective.SourcePath))
-            {
-                issues.Add(new BatchValidationIssue(
-                    BatchConflictKind.TargetConflict,
-                    FileOperationErrorCode.DestinationInsideSource,
-                    effective.SourcePath,
-                    destDir));
-            }
-        }
-
         // Validate every (source, destination) pair against the filesystem port (identity, reparse points, existing targets, physical aliases).
         var validatedTargets = new List<BatchTransferTarget>(plannedTargets.Count);
         foreach (var planned in plannedTargets)
@@ -110,6 +97,17 @@ public static class BatchTransferValidator
                 planned.IsDirectory,
                 planned.DestinationPath,
                 token);
+
+            // A physical alias can hide a descendant, or both checks can find the same conflict.
+            if (precheck.ErrorCode != FileOperationErrorCode.DestinationInsideSource &&
+                planned.IsDirectory && PathComparison.IsSameOrDescendant(destDir, planned.SourcePath))
+            {
+                issues.Add(new BatchValidationIssue(
+                    BatchConflictKind.TargetConflict,
+                    FileOperationErrorCode.DestinationInsideSource,
+                    planned.SourcePath,
+                    destDir));
+            }
 
             if (!precheck.IsValid || precheck.SourceIdentity is null)
             {

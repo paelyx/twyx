@@ -21,6 +21,79 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Operations;
 [Collection(nameof(HeadlessTerminal))]
 public class BatchCoordinatorTests
 {
+    [Theory]
+    [InlineData(FileOperationKind.Copy, false)]
+    [InlineData(FileOperationKind.Move, false)]
+    [InlineData(FileOperationKind.Copy, true)]
+    [InlineData(FileOperationKind.Move, true)]
+    public void BatchTransferDialog_FieldEnterConfirmsVisibleTargetsOnceValidated(FileOperationKind kind, bool early)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(92, 24);
+        using var posted = new BlockingCollection<Action>();
+        using var dialog = CreateVisibleTransfer(kind, posted.Add);
+
+        app.Invoke(() =>
+        {
+            Field(dialog).HasFocus.Should().BeTrue();
+            posted.TryTake(out var validated, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            if (!early)
+                validated!();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            if (early)
+            {
+                dialog.ConfirmedPlan.Should().BeNull();
+                validated!();
+            }
+            if (dialog.ConfirmedPlan is null)
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        app.Run(dialog);
+
+        dialog.ConfirmedPlan.Should().NotBeNull();
+        dialog.ConfirmedPlan!.Targets.Select(t => t.DestinationPath).Should().Equal(@"D:\out\a", @"D:\out\b");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BatchTransferDialog_EditingOrLeavingFieldCancelsPendingSubmit(bool edit)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(92, 24);
+        using var posted = new BlockingCollection<Action>();
+        using var dialog = CreateVisibleTransfer(FileOperationKind.Move, posted.Add);
+
+        app.Invoke(() =>
+        {
+            posted.TryTake(out var current, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            if (edit)
+            {
+                Field(dialog).Text = @"D:\new";
+                current!();
+                dialog.CanConfirm.Should().BeFalse();
+                posted.TryTake(out current, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            }
+            else
+            {
+                Review(dialog).SetFocus();
+                Field(dialog).SetFocus();
+            }
+
+            current!();
+            dialog.CanConfirm.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        app.Run(dialog);
+
+        dialog.ConfirmedPlan.Should().BeNull();
+    }
+
     [Fact]
     public async Task BatchTransferDialog_BlocksConfirmOnFieldEnterListCloseAndConflictsAndRequiresExplicitConfirmForHidden()
     {
@@ -154,7 +227,6 @@ public class BatchCoordinatorTests
             dialog.CanConfirm.Should().BeTrue();
             previewLines = Review(dialog).Source!.ToList().Cast<object>().Select(x => x.ToString() ?? "").ToArray();
 
-            Confirm(dialog).SetFocus();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
         });
 
@@ -561,6 +633,25 @@ public class BatchCoordinatorTests
     }
 
     [Theory]
+    [InlineData(FileOperationKind.Copy, "Copy")]
+    [InlineData(FileOperationKind.Move, "Move")]
+    public void CompactTransfer_KeepsLargeHiddenCountInWarningWhenButtonIsTooNarrow(FileOperationKind kind, string verb)
+    {
+        var nav = new DirectoryNavigation(@"X:\root");
+        nav.InitialRead.Complete(new([new("folder", true)]));
+        nav.Execute(NavigationCommand.Expand, 10)!.Complete(
+            new([.. Enumerable.Range(1, 100_000).Select(n => new DirectoryEntry($"file{n}", false))]));
+        nav.Execute(NavigationCommand.MarkAll, 10);
+        nav.Execute(NavigationCommand.Collapse, 10);
+        var selection = new BatchSelection(kind, nav.Left.CaptureAnchor(), @"D:\out");
+
+        using var dialog = new BatchTransferDialog(selection, new BatchStubOps(), _ => { }, TestSettings.Default, 40, 20);
+
+        Confirm(dialog).Text.Should().Be(verb);
+        dialog.SubViews.OfType<Label>().Should().Contain(label => label.Text.Contains("100000 hidden"));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void CompactRecycle_AllowsExplicitConfirmationOfTenThousandHiddenFiles(bool enlarge)
@@ -872,6 +963,16 @@ public class BatchCoordinatorTests
         MessageDialog.ShowBatch(app, batch, TestSettings.Default, null);
 
         visited.Should().Equal("Copy Cancelled (1/2)", "Copy Cancelled (2/2)", "Copy Cancelled (1/2)");
+    }
+
+    private static BatchTransferDialog CreateVisibleTransfer(FileOperationKind kind, Action<Action> post)
+    {
+        var nav = new DirectoryNavigation(@"X:\root");
+        nav.InitialRead.Complete(new([new("a", false), new("b", false)]));
+        nav.Execute(NavigationCommand.MarkAll, 10);
+        var selection = new BatchSelection(kind, nav.Left.CaptureAnchor(), @"D:\out");
+        var ops = new BatchStubOps { ProbeOverride = _ => PathProbeKind.Directory };
+        return new BatchTransferDialog(selection, ops, post, TestSettings.Default, 88, 20);
     }
 
     private static TextField Field(TwyxDialog dialog) => dialog.SubViews.OfType<TextField>().Single();

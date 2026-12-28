@@ -4,7 +4,6 @@ using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.Application.Operations.Batch;
 using Paelyx.Twyx.FileSystem;
-using Paelyx.Twyx.FileSystem.Inspection;
 using Paelyx.Twyx.FileSystem.Interop;
 using Paelyx.Twyx.FileSystem.Navigation;
 using Paelyx.Twyx.FileSystem.Operations.Move;
@@ -335,34 +334,48 @@ public class BatchOperationsIntegrationTests : IDisposable
     }
 
     [Theory]
-    [InlineData(5)]
-    [InlineData(1117)]
-    public void BatchCopy_UncertainLastDestinationBlocksAllWrites(int error)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CrossVolumeMove_ChangedSourceParentInvalidatesOriginalBeforeRemoval(bool replace)
     {
         var src = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "src")).FullName;
-        var dst = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "dst")).FullName;
-        var first = Path.Combine(src, "a");
-        var last = Path.Combine(src, "b");
-        File.WriteAllText(first, "one");
-        File.WriteAllText(last, "two");
-        var snapshot = CreateSnapshot(FileOperationKind.Copy, src, dst, (first, false), (last, false));
-        var validation = BatchTransferValidator.Validate(snapshot, dst, _ops);
-        validation.IsValid.Should().BeTrue();
-        var ops = new FileSystemOperations(path => path == Path.Combine(dst, "b")
-            ? new PathInspection(false, false, false, false, 0, error)
-            : ReparsePointInspector.Inspect(path));
+        var source = Path.Combine(src, "file");
+        var backup = Path.Combine(_temp.RootPath, "backup");
+        var destination = Path.Combine(_temp.RootPath, "copy");
+        File.WriteAllText(source, "original");
 
-        var preview = BatchTransferValidator.Validate(snapshot, dst, ops);
-        preview.Issues.Should().ContainSingle().Which.ErrorCode.Should().Be(FileOperationErrorCode.DestinationInspectionFailed);
-        preview.InvalidatedMarkIds.Should().BeEmpty();
-        var result = BatchOperationExecutor.ExecuteTransfer(new(snapshot, validation.Targets), ops, _ => { }, default);
+        var result = MoveEngine.ExecuteCrossVolumeMove(source, destination, false, _ => { }, default, _ =>
+        {
+            Directory.Move(src, backup);
+            if (!replace)
+                return;
+            Directory.CreateDirectory(src);
+            File.WriteAllText(source, "replacement");
+        });
 
-        result.BatchResult!.Items[0].Status.Should().Be(BatchItemStatus.NotStarted);
-        var failure = result.BatchResult.Items[1].Result!;
-        failure.ErrorCode.Should().Be(FileOperationErrorCode.DestinationInspectionFailed);
-        failure.Win32Error.Should().Be(error);
-        failure.SourceInvalidated.Should().BeFalse();
-        Directory.EnumerateFileSystemEntries(dst).Should().BeEmpty();
+        result.Should().BeEquivalentTo(new
+        {
+            SourceInvalidated = true, StoppedPath = src, MoveStopReason = MoveStopReason.SourceChanged, DeletedCount = 0
+        });
+        File.ReadAllText(destination).Should().Be("original");
+        File.ReadAllText(Path.Combine(backup, "file")).Should().Be("original");
+        if (replace)
+            File.ReadAllText(source).Should().Be("replacement");
+    }
+
+    [Theory]
+    [InlineData(FileOperationKind.Copy)]
+    [InlineData(FileOperationKind.Move)]
+    public void BatchTransfer_DestinationUnderMarkedDirectoryReportsOneConflict(FileOperationKind kind)
+    {
+        var src = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "src")).FullName;
+        var dst = Directory.CreateDirectory(Path.Combine(src, "child")).FullName;
+        var snapshot = CreateSnapshot(kind, _temp.RootPath, dst, (src, true));
+
+        var preview = BatchTransferValidator.Validate(snapshot, dst, _ops);
+
+        preview.IsValid.Should().BeFalse();
+        preview.Issues.Should().ContainSingle().Which.ErrorCode.Should().Be(FileOperationErrorCode.DestinationInsideSource);
     }
 
     [Theory]

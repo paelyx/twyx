@@ -129,8 +129,16 @@ internal static class MoveEngine
         beforeVerificationHook?.Invoke(snapshot);
 
         using var parents = new DirectoryGuard();
-        if (parents.HoldChain(sourceParent, expected: snapshot.SourceParentId) != FileOperationErrorCode.None)
-            return StopBeforeRemoval(snapshot, displaySource, displayDest, sourceParent, destParent, sourceParent, MoveStopReason.SourceChanged);
+        var parentError = parents.HoldChain(sourceParent, out var currentParent);
+        if (parentError != FileOperationErrorCode.None || !FileIdentity.SameId(snapshot.SourceParentId, currentParent))
+        {
+            // Only inspect the root through a safe parent chain, even if the parent itself changed.
+            var invalidated = parentError == FileOperationErrorCode.None
+                ? MoveSnapshotVerifier.IsSourceRootInvalidated(snapshot)
+                : Win32ErrorMapper.IsMissing(parents.OpenError) || parentError == FileOperationErrorCode.UnsupportedReparsePoint;
+            return StopBeforeRemoval(snapshot, displaySource, displayDest, sourceParent, destParent, sourceParent,
+                MoveStopReason.SourceChanged, invalidatedSource: invalidated ? displaySource : null);
+        }
 
         if (parents.HoldChain(destParent, expected: snapshot.DestinationParentId) != FileOperationErrorCode.None)
         {

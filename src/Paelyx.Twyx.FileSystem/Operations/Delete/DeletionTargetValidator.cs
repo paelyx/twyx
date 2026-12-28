@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using Paelyx.Twyx.Application.Navigation.Refresh;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.Application.Paths;
@@ -53,8 +52,9 @@ internal static class DeletionTargetValidator
         if (inspection.IsUnsupportedReparsePoint)
             return Failure(FileOperationErrorCode.UnsupportedReparsePoint);
 
-        if (!FileIdentity.TryGet(display, out var id))
-            return Failure(FileOperationErrorCode.IoError, Marshal.GetLastPInvokeError());
+        if (!FileIdentity.TryGet(display, out var id, out var openError))
+            return Failure(Win32ErrorMapper.IsMissing(openError) ? FileOperationErrorCode.NotFound : FileOperationErrorCode.IoError,
+                openError == 0 ? null : openError);
 
         if (inspection.IsDirectory != isDirectory || ((id.Attributes & Win32Constants.FileAttributeDirectory) != 0) != isDirectory)
             return Failure(FileOperationErrorCode.VerificationMismatch) with { SourceInvalidated = true };

@@ -13,8 +13,7 @@ internal static class TransferPreconditions
         string displayDest,
         DirectoryGuard parents,
         out PathInspection sourceInspection,
-        out FileObjectId sourceId,
-        Func<string, PathInspection>? inspectDestination = null)
+        out FileObjectId sourceId)
     {
         sourceId = default;
         sourceInspection = ReparsePointInspector.Inspect(displaySource);
@@ -106,7 +105,7 @@ internal static class TransferPreconditions
         if (error != FileOperationErrorCode.None)
             return FileOperationResult.Failure(kind, error, sourcePath: displaySource, targetPath: displayDest);
 
-        var destination = (inspectDestination ?? ReparsePointInspector.Inspect)(displayDest);
+        var destination = ReparsePointInspector.Inspect(displayDest);
         if (destination.Exists)
         {
             return FileOperationResult.Failure(

@@ -34,6 +34,7 @@ internal sealed class BatchTransferDialog : TwyxDialog
     private readonly SemaphoreSlim _validateSlot = new(1, 1);
     private CancellationTokenSource? _pendingValidation;
     private long _inputVersion;
+    private bool _submitAfterValidation;
     private long _validatedVersion;
     private string? _validatedInput;
     private BatchTransferValidationResult? _validatedResult;
@@ -146,11 +147,17 @@ internal sealed class BatchTransferDialog : TwyxDialog
             ? string.Create(CultureInfo.InvariantCulture, $"{verb} incl. {selection.HiddenMarkCount} hidden")
             : verb;
 
-        if (confirmText.Length + 18 > width - 3)
+        const string cancelLabel = "Cancel";
+        var maxConfirmLength = width - 3 - 12 - cancelLabel.Length;
+        if (selection.HasHiddenMarks && confirmText.Length > maxConfirmLength)
+        {
             confirmText = string.Create(CultureInfo.InvariantCulture, $"{verb} ({selection.HiddenMarkCount} hidden)");
+            if (confirmText.Length > maxConfirmLength)
+                confirmText = verb;
+        }
 
         _confirmButton = new Button { Text = confirmText };
-        _cancelButton = new Button { Text = "Cancel" };
+        _cancelButton = new Button { Text = cancelLabel };
 
         _confirmButton.Accepting += (_, args) =>
         {
@@ -181,6 +188,7 @@ internal sealed class BatchTransferDialog : TwyxDialog
         AddPageButtons(_prevPageButton, _nextPageButton, row - 1);
 
         _input.TextChanged += (_, _) => ScheduleValidate();
+        _input.HasFocusChanged += (_, _) => _submitAfterValidation = false;
 
         IsRunningChanged += (_, args) =>
         {
@@ -206,16 +214,19 @@ internal sealed class BatchTransferDialog : TwyxDialog
         };
     }
 
-    // Pressing Enter in the destination field never executes a batch operation; move focus to review or Cancel.
     protected override bool OnFieldSubmitRequested()
     {
-        if (CanConfirm)
+        if (_selection.HasHiddenMarks)
         {
-            if (_selection.HasHiddenMarks)
+            if (CanConfirm)
                 _cancelButton.SetFocus();
-            else
-                _reviewList.SetFocus();
+            return true;
         }
+
+        if (_validatedVersion != _inputVersion)
+            _submitAfterValidation = true;
+        else
+            TryConfirm();
 
         return true;
     }
@@ -248,6 +259,7 @@ internal sealed class BatchTransferDialog : TwyxDialog
             return;
 
         CancelValidation();
+        _submitAfterValidation = false;
         var version = ++_inputVersion;
         var inputText = _input.Text ?? "";
         _validatedResult = null;
@@ -327,6 +339,8 @@ internal sealed class BatchTransferDialog : TwyxDialog
 
         RenderCurrentValidationPage();
         SetNeedsDraw();
+        if (_submitAfterValidation && _input.HasFocus && !IsNestedModalOpen)
+            TryConfirm();
     }
 
     private void ChangePage(int delta)

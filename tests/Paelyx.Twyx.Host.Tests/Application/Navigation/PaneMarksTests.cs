@@ -359,7 +359,7 @@ public class PaneMarksTests
     public void Marks_FilterProjectionExcludesContextAncestorsAndPreservesHiddenMarks()
     {
         var marks = new PaneMarks();
-        marks.Toggle(@"D:\Work\other.txt", false);
+        marks.Toggle(@"D:\Work\other.txt", false, out _);
         PaneEntry[] rows =
         [
             new(@"D:\Work", new("src", true)),
@@ -367,8 +367,8 @@ public class PaneMarksTests
             new(@"D:\Work\src", new("match2.cs", false))
         ];
 
-        marks.AddRange(PaneProjection.EligibleEntries(rows.Length, index => index != 0, index => rows[index]));
-        marks.AddRange(PaneProjection.EligibleEntries(0, _ => false, index => rows[index]));
+        marks.AddRange(PaneProjection.EligibleEntries(rows.Length, index => index != 0, index => rows[index]), out _);
+        marks.AddRange(PaneProjection.EligibleEntries(0, _ => false, index => rows[index]), out _);
 
         marks.Snapshot().Select(mark => mark.NormalizedPath).Should().Equal(
             @"D:\Work\other.txt", @"D:\Work\src\match1.cs", @"D:\Work\src\match2.cs");

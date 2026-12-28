@@ -85,11 +85,15 @@ public class BatchOperationsTests
             : PathProbeKind.Missing;
         var insideResult = BatchTransferValidator.Validate(dirSnap, @"C:\work\a\sub", ops);
         insideResult.IsValid.Should().BeFalse();
-        insideResult.Issues.Should().Contain(i => i.ErrorCode == FileOperationErrorCode.DestinationInsideSource);
+        insideResult.Issues.Should().ContainSingle().Which.ErrorCode.Should().Be(FileOperationErrorCode.DestinationInsideSource);
     }
 
-    [Fact]
-    public async Task Executor_CollisionOnLastTargetDuringPreWriteRevalidationLeavesFirstUnwritten()
+    [Theory]
+    [InlineData(FileOperationErrorCode.NameAlreadyExists, null)]
+    [InlineData(FileOperationErrorCode.DestinationInspectionFailed, 5)]
+    [InlineData(FileOperationErrorCode.DestinationInspectionFailed, 1117)]
+    public async Task Executor_LastTargetConflictDuringPreWriteRevalidationLeavesFirstUnwritten(
+        FileOperationErrorCode error, int? win32Error)
     {
         var snapshot = await CreateTwoFileSnapshotAsync(FileOperationKind.Copy);
         var plan = new BatchTransferPlan(
@@ -101,10 +105,15 @@ public class BatchOperationsTests
 
         var ops = new FakeBatchFileOperations
         {
+            ProbeOverride = _ => PathProbeKind.Directory,
             ValidateOverride = (_, src, isDir, dst) => dst.EndsWith("b.txt", StringComparison.OrdinalIgnoreCase)
-                ? TransferPrecheckResult.Invalid(FileOperationErrorCode.NameAlreadyExists)
+                ? TransferPrecheckResult.Invalid(error, win32Error)
                 : TransferPrecheckResult.Valid(new FileIdentityToken(1, 10))
         };
+
+        var preview = BatchTransferValidator.Validate(snapshot, @"D:\out", ops);
+        preview.Issues.Should().ContainSingle().Which.ErrorCode.Should().Be(error);
+        preview.InvalidatedMarkIds.Should().BeEmpty();
 
         var result = BatchOperationExecutor.ExecuteTransfer(plan, ops, _ => { }, CancellationToken.None);
 
@@ -116,7 +125,10 @@ public class BatchOperationsTests
         result.BatchResult.NotStartedCount.Should().Be(1);
         result.BatchResult.Items[0].Status.Should().Be(BatchItemStatus.NotStarted);
         result.BatchResult.Items[1].Status.Should().Be(BatchItemStatus.Failed);
-        result.BatchResult.Items[1].Result!.ErrorCode.Should().Be(FileOperationErrorCode.NameAlreadyExists);
+        var failure = result.BatchResult.Items[1].Result!;
+        failure.ErrorCode.Should().Be(error);
+        failure.Win32Error.Should().Be(win32Error);
+        failure.SourceInvalidated.Should().BeFalse();
     }
 
     [Fact]
