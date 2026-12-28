@@ -47,7 +47,7 @@ public class KeyBindingsTests
         bindings.TryGetAction(InputContext.Pane, new KeyGesture(KeyCode.D, Ctrl: true), out _).Should().BeFalse();
         bindings.TryGetAction(InputContext.Pane, new KeyGesture(KeyCode.D, Ctrl: true, Shift: true), out _).Should().BeFalse();
 
-        // Preserved file operation defaults
+        // Preserved file operation defaults (verify both primary gesture and dispatched FileCommand)
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Rename)!.Value.Format().Should().Be("F2");
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.GoToPath)!.Value.Format().Should().Be("Ctrl+L");
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("F5");
@@ -56,6 +56,16 @@ public class KeyBindingsTests
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Recycle)!.Value.Format().Should().Be("Del");
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.DeletePermanently)!.Value.Format().Should().Be("Shift+Del");
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CancelOperation)!.Value.Format().Should().Be("Esc");
+
+        ResolveFileCommand(bindings, new Key(KeyCode.F2)).Should().Be(FileCommand.Rename);
+        ResolveFileCommand(bindings, new Key(KeyCode.L | KeyCode.CtrlMask)).Should().Be(FileCommand.GoToPath);
+        ResolveFileCommand(bindings, new Key(KeyCode.F5)).Should().Be(FileCommand.Copy);
+        ResolveFileCommand(bindings, new Key(KeyCode.F6)).Should().Be(FileCommand.Move);
+        ResolveFileCommand(bindings, new Key(KeyCode.F7)).Should().Be(FileCommand.NewFolder);
+        ResolveFileCommand(bindings, new Key(KeyCode.Delete)).Should().Be(FileCommand.Recycle);
+        ResolveFileCommand(bindings, new Key(KeyCode.Delete | KeyCode.ShiftMask)).Should().Be(FileCommand.DeletePermanently);
+        ResolveFileCommand(bindings, new Key(KeyCode.N | KeyCode.CtrlMask)).Should().Be(FileCommand.NewFile);
+        ResolveFileCommand(bindings, new Key(KeyCode.Esc)).Should().Be(FileCommand.CancelOperation);
 
         // Marking defaults
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMark)!.Value.Format().Should().Be("Space");
