@@ -15,9 +15,10 @@ namespace Paelyx.Twyx.Terminal.Dialogs;
 
 internal sealed class BatchTransferDialog : TwyxDialog
 {
-    private readonly BatchReviewPages _pages;
-
-    private readonly BatchOperationSnapshot _snapshot;
+    private readonly BatchSelection _selection;
+    private readonly Label _summaryLabel;
+    private BatchOperationSnapshot? _snapshot;
+    private BatchReviewPages? _pages;
     private readonly IFileOperations _operations;
     private readonly Action<Action> _post;
     private readonly TextField _input;
@@ -42,7 +43,7 @@ internal sealed class BatchTransferDialog : TwyxDialog
     public BatchTransferPlan? ConfirmedPlan { get; private set; }
 
     internal bool CanConfirm =>
-        !_closed &&
+        !_closed && CanReviewPaths(_reviewList, _confirmButton) &&
         _validatedVersion == _inputVersion &&
         string.Equals(_validatedInput, _input.Text ?? "", StringComparison.Ordinal) &&
         _validatedResult is { IsValid: true, DestinationDirectory: not null };
@@ -50,32 +51,32 @@ internal sealed class BatchTransferDialog : TwyxDialog
     protected override bool AllowListCloseConfirm => false;
 
     internal BatchTransferDialog(
-        BatchOperationSnapshot snapshot,
+        BatchSelection selection,
         IFileOperations operations,
         Action<Action> post,
         TerminalSettings settings,
         int width,
         int height,
         IReadOnlySet<FileCommand>? availableCommands = null)
-        : base(BuildTitle(snapshot), width, height, settings, availableCommands)
+        : base(selection.Kind == FileOperationKind.Copy ? "Copy" : "Move", width, height, settings, availableCommands)
     {
-        _snapshot = snapshot;
+        _selection = selection;
         _operations = operations;
         _post = post;
-        _pages = new BatchReviewPages(snapshot, settings.KeyBindings);
 
-        var row = 1;
-        var summaryLabel = new Label
+        var compact = height < 17;
+        var row = compact ? 0 : 1;
+        _summaryLabel = new Label
         {
             HotKeySpecifier = new System.Text.Rune(0xffff),
             X = 1,
             Y = row++,
             Width = Dim.Fill(1),
-            Text = TerminalText.Clip(BuildSummaryLine(snapshot), InnerWidth)
+            Text = string.Create(CultureInfo.InvariantCulture, $"{selection.TotalMarkCount} marked")
         };
-        Add(summaryLabel);
+        Add(_summaryLabel);
 
-        if (snapshot.HasDirectoryTargets)
+        if (selection.HasDirectoryTargets)
         {
             var dirWarning = new Label
             {
@@ -83,12 +84,12 @@ internal sealed class BatchTransferDialog : TwyxDialog
                 X = 1,
                 Y = row++,
                 Width = Dim.Fill(1),
-                Text = TerminalText.Clip("Note: Folders are processed with all contents, including filtered or hidden items.", InnerWidth)
+                Text = "Folders include all contents."
             };
             Add(dirWarning);
         }
 
-        if (snapshot.HasHiddenMarks)
+        if (selection.HasHiddenMarks)
         {
             var hiddenWarning = new Label
             {
@@ -97,17 +98,18 @@ internal sealed class BatchTransferDialog : TwyxDialog
                 Y = row++,
                 Width = Dim.Fill(1),
                 Text = TerminalText.Clip(
-                    string.Create(CultureInfo.InvariantCulture, $"Warning: {snapshot.HiddenMarkCount} hidden mark(s) included. Confirm explicitly below."),
+                    string.Create(CultureInfo.InvariantCulture, $"Warning: {selection.HiddenMarkCount} hidden mark(s) included. Confirm explicitly below."),
                     InnerWidth)
             };
             Add(hiddenWarning);
         }
 
-        row++;
-        _input = new TextField { Text = snapshot.BaseDestinationDirectory ?? "" };
+        if (!compact)
+            row++;
+        _input = new TextField { Text = selection.BaseDestinationDirectory ?? "" };
         ConfigureTextField(_input);
         AddField("To:", row, _input);
-        row += 2;
+        row += compact ? 1 : 2;
 
         _statusLabel = new Label
         {
@@ -121,16 +123,20 @@ internal sealed class BatchTransferDialog : TwyxDialog
 
         _reviewList = CreateScrollableList(["Checking…"]);
         _reviewList.X = 1;
-        _reviewList.Y = row;
+        // Terminal.Gui includes a bottom margin in each page button frame.
+        _reviewList.Y = row + 1;
         _reviewList.Width = Dim.Fill(1);
         _reviewList.Height = Dim.Fill();
         _reviewList.ValueChanged += (_, _) => UpdateFullPathPreview();
         Add(_reviewList);
 
-        var verb = snapshot.Kind == FileOperationKind.Copy ? "Copy" : "Move";
-        var confirmText = snapshot.HasHiddenMarks
-            ? string.Create(CultureInfo.InvariantCulture, $"{verb} incl. {snapshot.HiddenMarkCount} hidden")
+        var verb = selection.Kind == FileOperationKind.Copy ? "Copy" : "Move";
+        var confirmText = selection.HasHiddenMarks
+            ? string.Create(CultureInfo.InvariantCulture, $"{verb} incl. {selection.HiddenMarkCount} hidden")
             : verb;
+
+        if (confirmText.Length + 18 > width - 3)
+            confirmText = string.Create(CultureInfo.InvariantCulture, $"{verb} ({selection.HiddenMarkCount} hidden)");
 
         _confirmButton = new Button { Text = confirmText };
         _cancelButton = new Button { Text = "Cancel" };
@@ -161,8 +167,7 @@ internal sealed class BatchTransferDialog : TwyxDialog
             args.Handled = true;
             ChangePage(1);
         };
-        AddActionButton(_prevPageButton);
-        AddActionButton(_nextPageButton);
+        AddPageButtons(_prevPageButton, _nextPageButton, row - 1);
 
         _input.TextChanged += (_, _) => ScheduleValidate();
 
@@ -174,7 +179,7 @@ internal sealed class BatchTransferDialog : TwyxDialog
                 return;
             }
 
-            if (snapshot.HasHiddenMarks)
+            if (selection.HasHiddenMarks)
             {
                 _cancelButton.SetFocus();
             }
@@ -195,7 +200,7 @@ internal sealed class BatchTransferDialog : TwyxDialog
     {
         if (CanConfirm)
         {
-            if (_snapshot.HasHiddenMarks)
+            if (_selection.HasHiddenMarks)
                 _cancelButton.SetFocus();
             else
                 _reviewList.SetFocus();
@@ -236,6 +241,7 @@ internal sealed class BatchTransferDialog : TwyxDialog
         var inputText = _input.Text ?? "";
         _validatedResult = null;
         _prevPageButton.Visible = _nextPageButton.Visible = false;
+        _statusLabel.Width = Dim.Fill(1);
         _statusLabel.Text = "Checking destination and targets…";
         SetReviewLines(["Checking…"], ["Checking…"]);
 
@@ -252,6 +258,9 @@ internal sealed class BatchTransferDialog : TwyxDialog
             BatchTransferValidationResult result;
             try
             {
+                // Only one validation runs at a time. Reuse completed preparation across destination edits.
+                _snapshot ??= _selection.Prepare(token);
+                _pages ??= new BatchReviewPages(_snapshot, Settings.KeyBindings);
                 result = BatchTransferValidator.Validate(_snapshot, inputText, _operations, token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -288,6 +297,12 @@ internal sealed class BatchTransferDialog : TwyxDialog
 
     private void ApplyValidationResult(long version, string inputText, BatchTransferValidationResult result)
     {
+        if (_snapshot is { } snapshot)
+        {
+            Title = BuildTitle(snapshot);
+            _summaryLabel.Text = TerminalText.Clip(BuildSummaryLine(snapshot), InnerWidth);
+        }
+
         _validatedVersion = version;
         _validatedInput = inputText;
         _validatedResult = result;
@@ -312,7 +327,7 @@ internal sealed class BatchTransferDialog : TwyxDialog
 
     private void RenderCurrentValidationPage()
     {
-        if (_validatedResult is not { } result)
+        if (_validatedResult is not { } result || _pages is null)
             return;
 
         _totalPages = _pages.Count(result);
@@ -325,7 +340,9 @@ internal sealed class BatchTransferDialog : TwyxDialog
             : result.InvalidatedMarkIds is { Count: > 0 }
                 ? "Source changed. Close and review remaining marks."
                 : string.Create(CultureInfo.InvariantCulture, $"Blocked: {result.Issues.Count} conflict(s). Resolve before continuing.");
-        _statusLabel.Text = TerminalText.Clip(page + status, InnerWidth);
+        var reserved = _totalPages > 1 ? 22 : 1;
+        _statusLabel.Width = Dim.Fill(reserved);
+        _statusLabel.Text = TerminalText.Clip(page + status, InnerWidth - reserved + 1);
         var (lines, paths) = _pages.Render(_currentPage, Math.Max(10, InnerWidth - 1), result);
         SetReviewLines(lines, paths);
     }
@@ -349,7 +366,13 @@ internal sealed class BatchTransferDialog : TwyxDialog
 
     private void TryConfirm()
     {
-        if (!CanConfirm || _validatedResult is not { IsValid: true, DestinationDirectory: not null } confirmed)
+        if (!CanReviewPaths(_reviewList, _confirmButton))
+        {
+            _statusLabel.Text = "Enlarge window to review paths.";
+            return;
+        }
+
+        if (!CanConfirm || _snapshot is null || _validatedResult is not { IsValid: true, DestinationDirectory: not null } confirmed)
             return;
 
         StopValidating();
@@ -380,8 +403,8 @@ internal sealed class BatchTransferDialog : TwyxDialog
 
     public static BatchTransferPlan? Show(
         IApplication app,
-        Action<IReadOnlySet<long>> reconcileInvalidated,
-        BatchOperationSnapshot snapshot,
+        Action<BatchOperationSnapshot, IReadOnlySet<long>> reconcileInvalidated,
+        BatchSelection selection,
         IFileOperations operations,
         Action<Action> post,
         TerminalSettings settings,
@@ -389,10 +412,15 @@ internal sealed class BatchTransferDialog : TwyxDialog
     {
         var width = ComputeWidth(app, preferredMax: 92, minWidth: 40);
         var screenHeight = app.Driver?.Screen.Height ?? 24;
-        var height = Math.Clamp(Math.Min(22, screenHeight - 2), 14, Math.Max(14, screenHeight - 2));
+        if (screenHeight < 14 || app.Driver?.Screen.Width < 40)
+        {
+            MessageDialog.Show(app, "Review unavailable", "Enlarge the terminal to review all paths.", settings, availableCommands);
+            return null;
+        }
+        var height = Math.Clamp(screenHeight - 2, 14, 22);
 
         using var dialog = new BatchTransferDialog(
-            snapshot,
+            selection,
             operations,
             post,
             settings,
@@ -400,8 +428,8 @@ internal sealed class BatchTransferDialog : TwyxDialog
             height,
             availableCommands);
         app.Run(dialog);
-        if (dialog._validatedResult?.InvalidatedMarkIds is { Count: > 0 } ids)
-            reconcileInvalidated(ids);
+        if (dialog._snapshot is { } snapshot && dialog._validatedResult?.InvalidatedMarkIds is { Count: > 0 } ids)
+            reconcileInvalidated(snapshot, ids);
         return dialog.ConfirmedPlan;
     }
 }

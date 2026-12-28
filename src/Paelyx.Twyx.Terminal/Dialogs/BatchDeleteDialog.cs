@@ -40,7 +40,7 @@ internal sealed class BatchDeleteDialog : TwyxDialog
         _pages = new BatchReviewPages(snapshot, settings.KeyBindings);
         _totalPages = _pages.Count();
 
-        var row = 1;
+        var row = height < 16 ? 0 : 1;
         var summary = BuildSummaryLine(snapshot);
         Add(new Label
         {
@@ -53,7 +53,7 @@ internal sealed class BatchDeleteDialog : TwyxDialog
 
         var actionNotice = isRecycle
             ? "Move these items to Recycle Bin?"
-            : "Delete these items permanently? This cannot be undone.";
+            : "Permanent deletion. No undo.";
         Add(new Label
         {
             HotKeySpecifier = new System.Text.Rune(0xffff),
@@ -71,7 +71,7 @@ internal sealed class BatchDeleteDialog : TwyxDialog
                 X = 1,
                 Y = row++,
                 Width = Dim.Fill(1),
-                Text = TerminalText.Clip("Note: Folders are deleted recursively with all contents, including filtered or hidden items.", InnerWidth)
+                Text = "Folders include all contents."
             });
         }
 
@@ -101,7 +101,7 @@ internal sealed class BatchDeleteDialog : TwyxDialog
 
         _reviewList = CreateScrollableList([]);
         _reviewList.X = 1;
-        _reviewList.Y = row;
+        _reviewList.Y = _totalPages > 1 ? row + 1 : row;
         _reviewList.Width = Dim.Fill(1);
         _reviewList.Height = Dim.Fill();
         _reviewList.ValueChanged += (_, _) => UpdateFullPathPreview();
@@ -115,12 +115,24 @@ internal sealed class BatchDeleteDialog : TwyxDialog
                 ? string.Create(CultureInfo.InvariantCulture, $"Delete permanently (incl. {snapshot.HiddenMarkCount} hidden)")
                 : "Delete permanently";
 
+        if (snapshot.HasHiddenMarks && confirmLabel.Length + 18 > width - 3)
+        {
+            var verb = isRecycle ? "Recycle" : "Erase";
+            confirmLabel = string.Create(CultureInfo.InvariantCulture, $"{verb} ({snapshot.HiddenMarkCount} hidden)");
+        }
+
         _confirmButton = new Button { Text = confirmLabel };
         _cancelButton = new Button { Text = "Cancel" };
 
         _confirmButton.Accepting += (_, args) =>
         {
             args.Handled = true;
+            if (!CanReviewPaths(_reviewList, _confirmButton))
+            {
+                _pageLabel.Text = "Enlarge window";
+                return;
+            }
+
             Confirmed = true;
             RequestClose();
         };
@@ -148,8 +160,8 @@ internal sealed class BatchDeleteDialog : TwyxDialog
                 args.Handled = true;
                 ChangePage(1);
             };
-            AddActionButton(prev);
-            AddActionButton(next);
+            _pageLabel.Width = Dim.Fill(22);
+            AddPageButtons(prev, next, row - 1);
         }
 
         RenderPage();
@@ -181,7 +193,7 @@ internal sealed class BatchDeleteDialog : TwyxDialog
     private void RenderPage()
     {
         _pageLabel.Text = _totalPages > 1
-            ? string.Create(CultureInfo.InvariantCulture, $"Targets (page {_currentPage + 1}/{_totalPages}):")
+            ? string.Create(CultureInfo.InvariantCulture, $"Page {_currentPage + 1}/{_totalPages}")
             : "Targets:";
 
         var (displayLines, fullLines) = _pages.Render(_currentPage, Math.Max(10, InnerWidth - 1));
@@ -228,7 +240,12 @@ internal sealed class BatchDeleteDialog : TwyxDialog
     {
         var width = ComputeWidth(app, preferredMax: 92, minWidth: 40);
         var screenHeight = app.Driver?.Screen.Height ?? 24;
-        var height = Math.Clamp(Math.Min(22, screenHeight - 2), 14, Math.Max(14, screenHeight - 2));
+        if (screenHeight < 14 || app.Driver?.Screen.Width < 40)
+        {
+            MessageDialog.Show(app, "Review unavailable", "Enlarge the terminal to review all paths.", settings, availableCommands);
+            return false;
+        }
+        var height = Math.Clamp(screenHeight - 2, 14, 22);
 
         using var dialog = new BatchDeleteDialog(plan, settings, width, height, availableCommands);
         app.Run(dialog);

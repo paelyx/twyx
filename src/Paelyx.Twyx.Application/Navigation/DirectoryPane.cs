@@ -83,10 +83,15 @@ public sealed class DirectoryPane
     public IReadOnlyList<PaneMark> GetMarksSnapshot() =>
         _marks.Snapshot();
 
-    internal HashSet<long> GetVisibleMarkIds()
+    // A cached zero (e.g. immediately after Mark All) needs no per-row visibility index.
+    internal IReadOnlySet<long>? CaptureVisibleMarkIds()
     {
-        if (_marks.IsEmpty || _pendingRead is not null)
-            return [];
+        if (_pendingRead is not null)
+            return new HashSet<long>();
+
+        if (_cachedHiddenMarkVersion == _marks.Version && _cachedHiddenContentVersion == ContentVersion &&
+            _cachedHiddenMarkCount == 0)
+            return null;
 
         return _marks.CollectVisibleMarkIdsInTree(_tree);
     }
@@ -132,7 +137,6 @@ public sealed class DirectoryPane
             this,
             SelectedEntry?.ParentPath ?? Path,
             SelectedEntry?.Entry.Name,
-            Cursor,
             UserNavigationVersion);
 
     internal void SetBackgroundEnqueuers(
@@ -306,7 +310,7 @@ public sealed class DirectoryPane
             var plan = renames.Count == 1
                 ? new OperationRefreshPlan([], RenamedPath: renames[0])
                 : new OperationRefreshPlan([], RenamedPaths: renames);
-            ApplyResolvedSelection(_tree, plan, selection, wasParentSelected, oldCursor, oldTop);
+            ApplyResolvedSelection(_tree, plan, selection, wasParentSelected, oldCursor, oldTop, index);
             ContentVersion++;
             EnsureTreeSortScheduled();
         }
@@ -494,10 +498,22 @@ public sealed class DirectoryPane
         _appliedSort = appliedSort;
 
         // Go to path supplies the stored spelling. Equal names ignoring case can refer to distinct roots.
-        var marksChanged = !hadPreviousTree || PathComparison.Normalize(previousPath) != PathComparison.Normalize(path)
-            ? _marks.Clear()
-            : _marks.ReconcileDirectory(path, previousListing, listing);
-        if (marksChanged)
+        var version = _marks.Version;
+        if (!hadPreviousTree || PathComparison.Normalize(previousPath) != PathComparison.Normalize(path))
+            _marks.Clear();
+        else
+        {
+            // The new tree already uses the redirected paths, but retained marks still use the old ones.
+            foreach (var scope in _deferredRefreshes)
+            {
+                if (scope.Rewrites is { } rewrites)
+                    _marks.ApplyPathRewrites(rewrites, path, scope.Plan.OriginAnchor?.MarkLimitFor(this) ?? long.MaxValue);
+            }
+
+            _marks.ReconcileDirectory(path, previousListing, listing);
+        }
+
+        if (_marks.Version != version)
             _lastSingleToggledRow = null;
 
         var hasParent = !string.IsNullOrEmpty(_parentPath);
@@ -528,18 +544,19 @@ public sealed class DirectoryPane
             }
 
             node.CancelRefresh();
-            requests.Add(CreateBranchRefreshRequest(tree, node, plan));
+            requests.Add(CreateBranchRefreshRequest(tree, node, plan, scope?.Rewrites));
         }
 
         return requests;
     }
 
-    private DirectoryReadRequest CreateBranchRefreshRequest(DirectoryTree tree, BranchNode node, OperationRefreshPlan plan)
+    private DirectoryReadRequest CreateBranchRefreshRequest(DirectoryTree tree, BranchNode node, OperationRefreshPlan plan,
+        PathRewriteIndex? rewrites = null)
     {
         var request = new DirectoryReadRequest(
             node.Path,
             Sort,
-            (req, listing, sortedWith) => CompleteSilentRefresh(tree, node, req, listing, sortedWith, plan));
+            (req, listing, sortedWith) => CompleteSilentRefresh(tree, node, req, listing, sortedWith, plan, rewrites));
         node.PendingRefresh = request;
         return request;
     }
@@ -637,14 +654,15 @@ public sealed class DirectoryPane
         DirectoryReadRequest request,
         DirectoryListing listing,
         PaneSort sortedWith,
-        OperationRefreshPlan plan)
+        OperationRefreshPlan plan,
+        PathRewriteIndex? rewrites)
     {
         if (tree != _tree || request.IsCancelled || !node.IsCurrentRefresh(request))
             return false;
 
         if (_pendingRead is not null)
         {
-            _deferredCompletions.Add(() => CompleteSilentRefresh(tree, node, request, listing, sortedWith, plan));
+            _deferredCompletions.Add(() => CompleteSilentRefresh(tree, node, request, listing, sortedWith, plan, rewrites));
             return false;
         }
 
@@ -652,7 +670,7 @@ public sealed class DirectoryPane
                 request,
                 listing,
                 sortedWith,
-                (sorted, usedSort) => CompleteSilentRefresh(tree, node, request, sorted, usedSort, plan),
+                (sorted, usedSort) => CompleteSilentRefresh(tree, node, request, sorted, usedSort, plan, rewrites),
                 out listing,
                 out sortedWith))
         {
@@ -686,7 +704,7 @@ public sealed class DirectoryPane
         if (listing.Error is null && sortedWith != _appliedSort)
             _appliedSort = node == tree.Root && tree.Root.Children.Count == 0 ? sortedWith : null;
 
-        ApplyResolvedSelection(tree, plan, currentEntry, wasParentSelected, oldCursor, oldTop, node.Path);
+        ApplyResolvedSelection(tree, plan, currentEntry, wasParentSelected, oldCursor, oldTop, rewrites, node.Path);
         ContentVersion++;
         EnsureTreeSortScheduled();
         return true;
@@ -699,6 +717,7 @@ public sealed class DirectoryPane
         bool wasParentSelected,
         int? oldCursor,
         int oldTop,
+        PathRewriteIndex? rewrites,
         string? refreshedPath = null)
     {
         var hasParent = !string.IsNullOrEmpty(_parentPath);
@@ -729,7 +748,7 @@ public sealed class DirectoryPane
             return;
         }
 
-        var (cursor, top) = RefreshSelectionResolver.Resolve(this, tree, plan, previousEntry, oldCursor, oldTop, refreshedPath);
+        var (cursor, top) = RefreshSelectionResolver.Resolve(this, tree, plan, previousEntry, oldCursor, oldTop, refreshedPath, rewrites);
         _viewport.SetSelection(cursor, top);
         if (cursor is not null)
             _viewport.EnsureVisible(tree.Count, EffectiveEntryRows(_viewport.ContentRows, hasParent));

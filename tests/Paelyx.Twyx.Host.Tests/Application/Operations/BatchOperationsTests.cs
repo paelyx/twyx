@@ -304,7 +304,7 @@ public class BatchOperationsTests
         var nav = new DirectoryNavigation(@"C:\work");
         nav.InitialRead.Complete(new DirectoryListing([new("a.txt", false)]));
         nav.Execute(ToggleMark, 10);
-        var snapshot = BatchOperationPlanner.CreateSnapshotCore(FileOperationKind.DeletePermanently, nav.Left, null)!;
+        var snapshot = new BatchSelection(FileOperationKind.DeletePermanently, nav.Left.CaptureAnchor(), null).Prepare();
         var batchPlan = new BatchDeletionPlan(snapshot, [new BatchPreparedDeletionTarget(snapshot.EffectiveTargets[0], new DeletionTarget(@"C:\work\a.txt", false, 1, 1))]);
 
         runner.TryStart(
@@ -457,7 +457,7 @@ public class BatchOperationsTests
         nav.Execute(Expand, 10)!.Complete(new([new("a", false), new("b", false), new("c", false), new("d", false)]));
         nav.Execute(Down, 10);
         nav.Execute(ToggleMarkAndAdvance, 10);
-        var snapshot = BatchOperationPlanner.CreateSnapshotCore(FileOperationKind.Move, nav.Left, @"X:\root\dst")!;
+        var snapshot = new BatchSelection(FileOperationKind.Move, nav.Left.CaptureAnchor(), @"X:\root\dst").Prepare();
         var ops = new FakeBatchFileOperations { ProbeOverride = _ => PathProbeKind.Directory };
         var validation = BatchTransferValidator.Validate(snapshot, @"X:\root\dst", ops);
         var result = BatchOperationExecutor.ExecuteTransfer(new(snapshot, validation.Targets), ops, _ => { }, default);
@@ -504,8 +504,8 @@ public class BatchOperationsTests
         await session.ExecuteAsync(ToggleMark);
         await session.ExecuteAsync(SwitchPane);
         var snapshot = kind == FileOperationKind.Move
-            ? FileOperationWorkflow.PlanTransfer(session, kind).Batch!
-            : FileOperationWorkflow.PlanDeletion(session, kind, true).Batch!;
+            ? FileOperationWorkflow.PlanTransfer(session, kind).Batch!.Prepare()
+            : FileOperationWorkflow.PlanDeletion(session, kind, true).Batch!.Prepare();
         var plan = kind == FileOperationKind.Move
             ? new OperationRefreshPlan([root, @"X:\work\d"], RenamedPath: new PathRename(original, destination))
             : new OperationRefreshPlan([root], DeletedPath: original);
@@ -538,7 +538,7 @@ public class BatchOperationsTests
         await session.RefreshAfterOperationAsync(plan with { OriginAnchor = snapshot.Anchor });
         DrainQueue();
 
-        var retry = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.DeletePermanently, true).Batch!;
+        var retry = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.DeletePermanently, true).Batch!.Prepare();
         retry.EffectiveTargets.Select(target => target.RootMark).Should().Equal(freshLeft, snapshot.EffectiveTargets[1].RootMark);
         session.Right.GetMarksSnapshot().Should().Equal(freshRight);
         session.Left.HiddenMarkCount.Should().Be(0);
@@ -608,7 +608,7 @@ public class BatchOperationsTests
         await session.StartAsync(posted.Enqueue, () => { });
         Drain(posted);
         await session.ExecuteAsync(MarkAll);
-        return BatchOperationPlanner.CreateSnapshotCore(kind, session.Left, @"D:\out")!;
+        return new BatchSelection(kind, session.Left.CaptureAnchor(), @"D:\out").Prepare();
     }
 
     private static async Task<BatchOperationSnapshot> CreateThreeFileSnapshotAsync(FileOperationKind kind)
@@ -620,7 +620,7 @@ public class BatchOperationsTests
         await session.StartAsync(posted.Enqueue, () => { });
         Drain(posted);
         await session.ExecuteAsync(MarkAll);
-        return BatchOperationPlanner.CreateSnapshotCore(kind, session.Left, @"D:\out")!;
+        return new BatchSelection(kind, session.Left.CaptureAnchor(), @"D:\out").Prepare();
     }
 
     private static void Drain(Queue<Action> posted)

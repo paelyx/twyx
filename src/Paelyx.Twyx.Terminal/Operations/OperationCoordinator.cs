@@ -272,16 +272,16 @@ internal sealed class OperationCoordinator : IDisposable
             initialProgress);
     }
 
-    private void StartBatchTransferFlow(BatchOperationSnapshot snapshot)
+    private void StartBatchTransferFlow(BatchSelection selection)
     {
-        var kind = snapshot.Kind;
+        var kind = selection.Kind;
         BatchTransferPlan? confirmedPlan = null;
         _modals.Run(() =>
         {
             confirmedPlan = BatchTransferDialog.Show(
                 _app,
-                ids => _session.ReconcileInvalidatedMarks(snapshot, ids),
-                snapshot,
+                _session.ReconcileInvalidatedMarks,
+                selection,
                 _operations,
                 _post,
                 _settings,
@@ -303,7 +303,7 @@ internal sealed class OperationCoordinator : IDisposable
         TryStartOperation(
             kind,
             (report, token) => BatchOperationExecutor.ExecuteTransfer(confirmedPlan, _operations, report, token),
-            new OperationContext(snapshot.Anchor),
+            new OperationContext(selection.Anchor),
             initialProgress);
     }
 
@@ -330,24 +330,21 @@ internal sealed class OperationCoordinator : IDisposable
         }
     }
 
-    private void StartBatchDeletion(BatchOperationSnapshot snapshot)
+    private void StartBatchDeletion(BatchSelection selection)
     {
-        var kind = snapshot.Kind;
+        var kind = selection.Kind;
         ClearStatusTimer();
         if (_runner.TryStart(
                 kind,
-                (report, token) => BatchDeletionPreparer.Prepare(snapshot, _operations, report, token),
+                (report, token) => BatchDeletionPreparer.Prepare(selection.Prepare(token), _operations, report, token),
                 out var id,
                 new FileOperationProgress(
                     kind,
                     FileOperationPhase.Scanning,
-                    snapshot.EffectiveTargets[0].RootMark.Name,
                     IsIndeterminate: true,
-                    CanCancel: true,
-                    BatchCurrentTarget: 1,
-                    BatchTotalTargets: snapshot.EffectiveTargetCount)))
+                    CanCancel: true)))
         {
-            _contexts[id] = new OperationContext(snapshot.Anchor);
+            _contexts[id] = new OperationContext(selection.Anchor);
         }
     }
 

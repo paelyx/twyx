@@ -154,7 +154,7 @@ public sealed class NavigationSession : IDisposable
 
     public void ReconcileInvalidatedMarks(BatchOperationSnapshot snapshot, IReadOnlySet<long> ids)
     {
-        if (!_disposed && snapshot.SourcePane.ClearMarksByIds(ids))
+        if (!_disposed && BatchMarkReconciler.ReconcilePreview(this, snapshot, ids))
             _onChanged?.Invoke();
     }
 

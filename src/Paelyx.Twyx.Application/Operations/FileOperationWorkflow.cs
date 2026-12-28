@@ -6,7 +6,7 @@ namespace Paelyx.Twyx.Application.Operations;
 
 public static class FileOperationWorkflow
 {
-    public static (TransferRequestPlan? Single, BatchOperationSnapshot? Batch) PlanTransfer(
+    public static (TransferRequestPlan? Single, BatchSelection? Batch) PlanTransfer(
         NavigationSession session, FileOperationKind kind)
     {
         if (kind is not (FileOperationKind.Copy or FileOperationKind.Move))
@@ -14,10 +14,9 @@ public static class FileOperationWorkflow
 
         var active = session.Active;
         if (active.HasMarks)
-        {
-            BatchOperationPlanner.TryCreateTransferSnapshot(session, kind, out var snapshot);
-            return (null, snapshot);
-        }
+            return active.IsReadyForDirectoryOperation && session.Inactive.IsReadyForDirectoryOperation
+                ? (null, new BatchSelection(kind, session.CaptureOperationAnchor(), session.Inactive.Path))
+                : default;
 
         if (!active.IsReadyForEntryOperation || !session.Inactive.IsReadyForDirectoryOperation ||
             active.SelectedEntry is not { } selected)
@@ -26,21 +25,20 @@ public static class FileOperationWorkflow
         return (new TransferRequestPlan(session.CaptureOperationAnchor(), selected.FullPath, session.Inactive.Path), null);
     }
 
-    public static (DeletionPreparationPlan? Single, BatchOperationSnapshot? Batch) PlanDeletion(
+    public static (DeletionPreparationPlan? Single, BatchSelection? Batch) PlanDeletion(
         NavigationSession session, FileOperationKind kind, bool recycleAvailable)
     {
         if (kind is not (FileOperationKind.Recycle or FileOperationKind.DeletePermanently))
             return default;
 
         var active = session.Active;
-        if (active.HasMarks)
-        {
-            BatchOperationPlanner.TryCreateDeletionSnapshot(session, kind, recycleAvailable, out var snapshot);
-            return (null, snapshot);
-        }
+        if ((kind == FileOperationKind.Recycle && !recycleAvailable) || !active.IsReadyForDirectoryOperation)
+            return default;
 
-        if ((kind == FileOperationKind.Recycle && !recycleAvailable) ||
-            !active.IsReadyForEntryOperation || active.SelectedEntry is not { } selected)
+        if (active.HasMarks)
+            return (null, new BatchSelection(kind, session.CaptureOperationAnchor(), null));
+
+        if (!active.IsReadyForEntryOperation || active.SelectedEntry is not { } selected)
             return default;
 
         return (new DeletionPreparationPlan(kind, session.CaptureOperationAnchor(), selected.FullPath,

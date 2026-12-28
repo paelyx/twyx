@@ -44,6 +44,7 @@ internal static class MoveEngine
         var sourceParent = PathComparison.GetParentPath(displaySource)!;
         var destParent = PathComparison.GetParentPath(displayDest)!;
 
+        var refreshDestination = GetRefreshDestination(parents, destParent, displayDest);
         reportProgress(new FileOperationProgress(
             FileOperationKind.Move,
             FileOperationPhase.Moving,
@@ -82,7 +83,7 @@ internal static class MoveEngine
                 refreshPlan: new OperationRefreshPlan(
                     [sourceParent, destParent],
                     SelectionKind: RefreshSelectionKind.KeepPositionAfterRemoval,
-                    RenamedPath: new PathRename(displaySource, displayDest)));
+                    RenamedPath: new PathRename(displaySource, refreshDestination)));
         }
 
         if (moveErr != Win32Constants.ErrorNotSameDevice)
@@ -91,6 +92,12 @@ internal static class MoveEngine
         // Confirmed cross-volume boundary.
         return ExecuteCrossVolumeMove(displaySource, displayDest, sourceInspection.IsDirectory, reportProgress, token, expectedSource: sourceId);
     }
+
+    // Keep the confirmed path for I/O. Only use the held directory's spelling for pane reconciliation.
+    private static string GetRefreshDestination(DirectoryGuard parents, string parent, string destination) =>
+        parents.GetFinalPath() is { } stored && PathComparison.AreEqual(stored, parent)
+            ? Path.Combine(stored, Path.GetFileName(destination))
+            : destination;
 
     internal static FileOperationResult ExecuteCrossVolumeMove(
         string displaySource,
@@ -141,7 +148,8 @@ internal static class MoveEngine
         if (treeVerifyFailure is not null)
             return treeVerifyFailure;
 
-        return VerifyAndRemoveOriginals(snapshot, displaySource, displayDest, sourceParent, destParent, reportProgress, token);
+        return VerifyAndRemoveOriginals(snapshot, displaySource, displayDest, sourceParent, destParent,
+            GetRefreshDestination(parents, destParent, displayDest), reportProgress, token);
     }
 
     private static FileOperationResult? VerifySnapshotTrees(
@@ -191,6 +199,7 @@ internal static class MoveEngine
         string displayDest,
         string sourceParent,
         string destParent,
+        string refreshDestination,
         Action<FileOperationProgress> reportProgress,
         CancellationToken token)
     {
@@ -353,7 +362,7 @@ internal static class MoveEngine
             refreshPlan: new OperationRefreshPlan(
                 [sourceParent, destParent],
                 SelectionKind: RefreshSelectionKind.KeepPositionAfterRemoval,
-                RenamedPath: new PathRename(displaySource, displayDest)));
+                RenamedPath: new PathRename(displaySource, refreshDestination)));
     }
 
     private static FileOperationResult StopBeforeRemoval(

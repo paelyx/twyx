@@ -10,10 +10,12 @@ internal static class VerifiedItemDeleter
     public static bool TryDelete(
         DeletePlanItem item,
         out FileOperationErrorCode errorCode,
-        out int? win32Error)
+        out int? win32Error,
+        out bool invalidated)
     {
         errorCode = FileOperationErrorCode.IoError;
         win32Error = null;
+        invalidated = false;
 
         // 1. Verify parent directory has NOT been swapped (e.g. replaced with a junction).
         using var parents = new DirectoryGuard();
@@ -41,6 +43,7 @@ internal static class VerifiedItemDeleter
         {
             var err = Marshal.GetLastPInvokeError();
             win32Error = err;
+            invalidated = Win32ErrorMapper.IsMissing(err);
             errorCode = err == Win32Constants.ErrorAccessDenied
                 ? FileOperationErrorCode.AccessDenied
                 : FileOperationErrorCode.IoError;
@@ -48,16 +51,16 @@ internal static class VerifiedItemDeleter
         }
 
         // 3. Re-verify identity, type, reparse tag and read-only protection before deletion.
-        if (!FileIdentity.TryGetFromHandle(handle, out var actualId) ||
-            !FileIdentity.SameId(actualId, item.ExpectedId))
+        if (!FileIdentity.TryGetFromHandle(handle, out var actualId))
         {
             errorCode = FileOperationErrorCode.VerificationMismatch;
             return false;
         }
 
         var isDirNow = (actualId.Attributes & Win32Constants.FileAttributeDirectory) != 0;
-        if (isDirNow != item.IsDirectory)
+        if (isDirNow != item.IsDirectory || !FileIdentity.SameId(actualId, item.ExpectedId))
         {
+            invalidated = true;
             errorCode = FileOperationErrorCode.VerificationMismatch;
             return false;
         }

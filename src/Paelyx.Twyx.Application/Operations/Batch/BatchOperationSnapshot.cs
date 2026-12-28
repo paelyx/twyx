@@ -13,9 +13,9 @@ public sealed record BatchOperationSnapshot(
     string? BaseDestinationDirectory = null)
 {
     public int TotalMarkCount => AllMarks.Count;
-    public int HiddenMarkCount => AllMarks.Count(static m => m.IsHidden);
+    public int HiddenMarkCount { get; } = AllMarks.Count(static m => m.IsHidden);
     public int EffectiveTargetCount => EffectiveTargets.Count;
     public int CoveredDescendantCount => Math.Max(0, TotalMarkCount - EffectiveTargetCount);
     public bool HasHiddenMarks => HiddenMarkCount > 0;
-    public bool HasDirectoryTargets => EffectiveTargets.Any(static t => t.IsDirectory);
+    public bool HasDirectoryTargets { get; } = EffectiveTargets.Any(static t => t.IsDirectory);
 }

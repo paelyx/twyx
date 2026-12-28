@@ -59,9 +59,10 @@ public class ReparsePointProtectionTests : IDisposable
         FileIdentity.TryGet(_temp.RootPath, out var parentId).Should().BeTrue();
         var item = new DeletePlanItem(junction, _temp.RootPath, true, id, parentId);
 
-        var deleted = VerifiedItemDeleter.TryDelete(item, out var error, out _);
+        var deleted = VerifiedItemDeleter.TryDelete(item, out var error, out _, out var invalidated);
 
         deleted.Should().BeFalse();
+        invalidated.Should().BeFalse();
         error.Should().Be(FileOperationErrorCode.UnsupportedReparsePoint);
         Directory.Exists(junction).Should().BeTrue();
         Directory.Exists(target).Should().BeTrue();

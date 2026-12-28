@@ -139,6 +139,24 @@ internal abstract class TwyxDialog : Dialog
         return list;
     }
 
+    protected bool CanReviewPaths(ListView list, Button action) =>
+        list.Viewport is { Height: > 0, Width: > 0 } &&
+        action.Frame.Left >= 0 && action.Frame.Right <= action.SuperView!.Viewport.Width &&
+        (App?.Driver?.Screen is not { } screen || (screen.Width >= Frame.Width && screen.Height >= Frame.Height));
+
+    protected void AddPageButtons(Button previous, Button next, int row)
+    {
+        previous.X = Pos.AnchorEnd(21);
+        next.X = Pos.AnchorEnd(11);
+        foreach (var button in new[] { previous, next })
+        {
+            button.Y = row;
+            button.KeyBindings.Clear();
+            button.ShadowStyle = ShadowStyles.None;
+            Add(button);
+        }
+    }
+
     protected void AddActionButton(Button button)
     {
         // Remove built-in Enter/Space bindings so button activation uses Settings.KeyBindings.
@@ -440,7 +458,8 @@ internal abstract class TwyxDialog : Dialog
         if (MostFocused is not Button focused)
             return false;
 
-        var buttons = Buttons.Where(button => button.Visible && button.Enabled).ToArray();
+        var buttons = Buttons.Concat(SubViews.OfType<Button>())
+            .Where(button => button.Visible && button.Enabled).ToArray();
         var index = Array.IndexOf(buttons, focused);
         if (index < 0)
             return false;

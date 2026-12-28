@@ -48,13 +48,13 @@ public class BatchCoordinatorTests
         await session.ExecuteAsync(NavigationCommand.Collapse);
         await session.ExecuteAsync(NavigationCommand.Down); // notes.txt
 
-        BatchOperationPlanner.TryCreateTransferSnapshot(session, FileOperationKind.Copy, out var snapshot).Should().BeTrue();
+        var selection = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy).Batch!;
         var ops = new BatchStubOps
         {
             ProbeOverride = p => p.Equals(@"D:\out", StringComparison.OrdinalIgnoreCase) ? PathProbeKind.Directory : PathProbeKind.Missing
         };
 
-        using var dialog = new BatchTransferDialog(snapshot!, ops, posted.Add, TestSettings.Default, 88, 20);
+        using var dialog = new BatchTransferDialog(selection, ops, posted.Add, TestSettings.Default, 88, 20);
         var sawHiddenButton = false;
         var stillOpenAfterFieldEnter = false;
         var stillOpenAfterListClose = false;
@@ -219,7 +219,7 @@ public class BatchCoordinatorTests
         var nav = new DirectoryNavigation(@"C:\work");
         nav.InitialRead.Complete(new DirectoryListing([new("a.txt", false), new("b.txt", false)]));
         nav.Execute(NavigationCommand.MarkAll, 10);
-        var snapshot = BatchOperationPlanner.CreateSnapshotCore(FileOperationKind.Move, nav.Left, @"D:\dst")!;
+        var snapshot = new BatchSelection(FileOperationKind.Move, nav.Left.CaptureAnchor(), @"D:\dst").Prepare();
         var batch = new BatchExecutionResult(
             FileOperationKind.Move,
             snapshot,
@@ -261,7 +261,7 @@ public class BatchCoordinatorTests
         nav.InitialRead.Complete(new([new("d", true)]));
         nav.Execute(NavigationCommand.MarkAll, 10);
         var kind = FileOperationKind.DeletePermanently;
-        var snapshot = BatchOperationPlanner.CreateSnapshotCore(kind, nav.Left, null)!;
+        var snapshot = new BatchSelection(kind, nav.Left.CaptureAnchor(), null).Prepare();
         var failure = FileOperationResult.Failure(kind, error, sourcePath: path, stoppedPath: stopped ? path : null,
             failedPhase: FileOperationPhase.Scanning);
         var batch = new BatchExecutionResult(kind, snapshot,
@@ -398,10 +398,10 @@ public class BatchCoordinatorTests
         await session.StartAsync(posted.Add, () => { });
         while (posted.TryTake(out var a)) a();
         await session.ExecuteAsync(NavigationCommand.ToggleMark);
-        BatchOperationPlanner.TryCreateTransferSnapshot(session, FileOperationKind.Copy, out var snapshot).Should().BeTrue();
+        var selection = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy).Batch!;
 
         var ops = new BatchStubOps { ProbeOverride = _ => PathProbeKind.Directory };
-        using var dialog = new BatchTransferDialog(snapshot!, ops, posted.Add, TestSettings.Default, 88, 20);
+        using var dialog = new BatchTransferDialog(selection, ops, posted.Add, TestSettings.Default, 88, 20);
         var sawHelp = false;
         app.Iteration += (_, _) =>
         {
@@ -426,6 +426,75 @@ public class BatchCoordinatorTests
     }
 
     [Theory]
+    [InlineData(44, 16, FileOperationKind.Move)]
+    [InlineData(92, 16, FileOperationKind.Move)]
+    [InlineData(92, 17, FileOperationKind.Move)]
+    [InlineData(44, 16, FileOperationKind.DeletePermanently)]
+    [InlineData(64, 17, FileOperationKind.DeletePermanently)]
+    [InlineData(80, 24, FileOperationKind.DeletePermanently)]
+    public void CompactReview_ShowsPathsAndAllButtonsWithCancelFocused(int width, int height, FileOperationKind kind)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(width, height);
+        using var posted = new BlockingCollection<Action>();
+        var nav = new DirectoryNavigation(@"X:\root");
+        nav.InitialRead.Complete(new([new("folder", true)]));
+        nav.Execute(NavigationCommand.Expand, 10)!.Complete(
+            new([.. Enumerable.Range(1, 64).Select(n => new DirectoryEntry($"file{n}", false))]));
+        nav.Execute(NavigationCommand.MarkAll, 10);
+        nav.Execute(NavigationCommand.Collapse, 10);
+        var selection = new BatchSelection(kind, nav.Left.CaptureAnchor(), @"X:\target");
+        var ops = new BatchStubOps { ProbeOverride = _ => PathProbeKind.Directory };
+        var settings = TestSettings.ParseJson("""{"schemaVersion":1,"keybindings":{"showFullPath":null}}""");
+        app.Invoke(() =>
+        {
+            var dialog = (TwyxDialog)app.TopRunnableView!;
+            if (dialog is BatchTransferDialog transfer)
+            {
+                posted.TryTake(out var validated, TimeSpan.FromSeconds(5)).Should().BeTrue();
+                validated!();
+                dialog.Layout();
+                transfer.CanConfirm.Should().BeTrue();
+            }
+            else
+                Confirm(dialog).Text.Should().MatchRegex("^(Erase|Delete permanently)");
+
+            Confirm(dialog).Text.Should().Contain("64 hidden");
+            Cancel(dialog).HasFocus.Should().BeTrue();
+            Review(dialog).Viewport.Height.Should().BePositive();
+            Review(dialog).Source!.Count.Should().BeGreaterThanOrEqualTo(64);
+            var buttons = dialog.Buttons.Concat(dialog.SubViews.OfType<Button>()).ToList();
+            buttons.Should().HaveCount(4);
+            foreach (var button in buttons)
+            {
+                button.Frame.Width.Should().BePositive();
+                button.Viewport.Height.Should().BePositive();
+                button.Frame.Left.Should().BeGreaterThanOrEqualTo(0);
+                button.Frame.Right.Should().BeLessThanOrEqualTo(button.SuperView!.Viewport.Width);
+                button.Frame.Top.Should().BeGreaterThanOrEqualTo(0);
+                button.Frame.Bottom.Should().BeLessThanOrEqualTo(button.SuperView.Viewport.Height);
+            }
+
+            var pageButtons = dialog.SubViews.OfType<Button>().OrderBy(button => button.Frame.Left).ToArray();
+            pageButtons[0].Frame.Right.Should().BeLessThanOrEqualTo(pageButtons[1].Frame.Left);
+            pageButtons[0].Frame.Bottom.Should().BeLessThanOrEqualTo(Review(dialog).Frame.Top);
+
+            app.Driver.SetScreenSize(width, 10);
+            Confirm(dialog).SetFocus();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            dialog.IsRunning.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        if (kind == FileOperationKind.Move)
+            BatchTransferDialog.Show(app, (_, _) => { }, selection, ops, posted.Add, settings).Should().BeNull();
+        else
+            BatchDeleteDialog.Show(app, BatchDeletionPreparer.Prepare(selection.Prepare(), ops, _ => { }, default)
+                .PreparedBatchDeletion!, settings).Should().BeFalse();
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void BatchReview_NextAndFullPathReachTheLastConflictOrCoveredMark(bool conflicts)
@@ -442,15 +511,15 @@ public class BatchCoordinatorTests
             nav.Execute(NavigationCommand.Expand, 10)!.Complete(entries);
         nav.Execute(NavigationCommand.MarkAll, 10);
         var kind = conflicts ? FileOperationKind.Copy : FileOperationKind.DeletePermanently;
-        var snapshot = BatchOperationPlanner.CreateSnapshotCore(kind, nav.Left, @"D:\out")!;
+        var selection = new BatchSelection(kind, nav.Left.CaptureAnchor(), @"D:\out");
         var ops = new BatchStubOps
         {
             ProbeOverride = _ => PathProbeKind.Directory,
             Precheck = TransferPrecheckResult.Invalid(FileOperationErrorCode.NameAlreadyExists)
         };
         using TwyxDialog dialog = conflicts
-            ? new BatchTransferDialog(snapshot, ops, posted.Add, TestSettings.Default, 88, 20)
-            : new BatchDeleteDialog(BatchDeletionPreparer.Prepare(snapshot, ops, _ => { }, default).PreparedBatchDeletion!,
+            ? new BatchTransferDialog(selection, ops, posted.Add, TestSettings.Default, 88, 20)
+            : new BatchDeleteDialog(BatchDeletionPreparer.Prepare(selection.Prepare(), ops, _ => { }, default).PreparedBatchDeletion!,
                 TestSettings.Default, 88, 20);
         string? preview = null;
         app.Iteration += (_, _) =>
@@ -472,8 +541,8 @@ public class BatchCoordinatorTests
             Cancel(dialog).SetFocus();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
-            dialog.MostFocused.Should().Be(dialog.Buttons.Single(button => button.Text == "Next"));
-            for (var page = 0; page < snapshot.TotalMarkCount / 64; page++)
+            dialog.MostFocused.Should().Be(dialog.SubViews.OfType<Button>().Single(button => button.Text == "Next"));
+            for (var page = 0; page < selection.TotalMarkCount / 64; page++)
                 app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
             list.Source!.Count.Should().Be(1);
             list.SetFocus();
@@ -493,7 +562,7 @@ public class BatchCoordinatorTests
         var name = new string('a', 100) + ".txt";
         nav.InitialRead.Complete(new DirectoryListing([new(name, false)]));
         nav.Execute(NavigationCommand.MarkAll, 10);
-        var snapshot = BatchOperationPlanner.CreateSnapshotCore(FileOperationKind.Copy, nav.Left, @"X:\target")!;
+        var snapshot = new BatchSelection(FileOperationKind.Copy, nav.Left.CaptureAnchor(), @"X:\target").Prepare();
         var ops = new BatchStubOps { ProbeOverride = _ => PathProbeKind.Directory };
         var validation = BatchTransferValidator.Validate(snapshot, @"X:\target", ops);
         var bindings = TestSettings.WithKeybindings("""{"showFullPath":null}""", out _);
@@ -520,13 +589,17 @@ public class BatchCoordinatorTests
         session.Resize(10);
         await session.StartAsync(posted.Add, window.NavigationChanged);
         while (posted.TryTake(out var action)) action();
-        await session.ExecuteAsync(NavigationCommand.Expand);
-        while (posted.TryTake(out var action)) action();
-        await session.ExecuteAsync(NavigationCommand.Down);
-        await session.ExecuteAsync(NavigationCommand.ToggleMark);
-        await session.ExecuteAsync(NavigationCommand.Up);
-        await session.ExecuteAsync(NavigationCommand.Collapse);
-        session.Active.HiddenMarkCount.Should().Be(1);
+        for (var pane = 0; pane < 2; pane++)
+        {
+            await session.ExecuteAsync(NavigationCommand.Expand);
+            while (posted.TryTake(out var action)) action();
+            await session.ExecuteAsync(NavigationCommand.Down);
+            await session.ExecuteAsync(NavigationCommand.ToggleMark);
+            await session.ExecuteAsync(NavigationCommand.Up);
+            await session.ExecuteAsync(NavigationCommand.Collapse);
+            session.Active.HiddenMarkCount.Should().Be(1);
+            await session.ExecuteAsync(NavigationCommand.SwitchPane);
+        }
 
         var ops = new BatchStubOps
         {
@@ -546,7 +619,8 @@ public class BatchCoordinatorTests
 
         coordinator.HandleCommand(FileCommand.Copy);
 
-        session.Active.HiddenMarkCount.Should().Be(expectedHidden);
+        session.Left.HiddenMarkCount.Should().Be(expectedHidden);
+        session.Right.HiddenMarkCount.Should().Be(expectedHidden);
         ops.CopyCalls.Should().BeEmpty();
     }
 
@@ -556,7 +630,7 @@ public class BatchCoordinatorTests
         var nav = new DirectoryNavigation(@"C:\work");
         nav.InitialRead.Complete(new DirectoryListing([new("a", false)]));
         nav.Execute(NavigationCommand.MarkAll, 10);
-        var snapshot = BatchOperationPlanner.CreateSnapshotCore(FileOperationKind.Copy, nav.Left, @"D:\out")!;
+        var snapshot = new BatchSelection(FileOperationKind.Copy, nav.Left.CaptureAnchor(), @"D:\out").Prepare();
         var failed = FileOperationResult.Failure(snapshot.Kind, FileOperationErrorCode.Cancelled,
             cancelled: true, cleanupFailedPath: @"D:\out\temporary");
         var batch = new BatchExecutionResult(snapshot.Kind, snapshot,

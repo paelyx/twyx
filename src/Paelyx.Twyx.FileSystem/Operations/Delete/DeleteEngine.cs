@@ -19,6 +19,9 @@ internal static class DeleteEngine
         if (DeletionTargetValidator.Verify(target, FileOperationKind.DeletePermanently) is { } failure)
             return failure;
 
+        bool RootInvalidated() =>
+            DeletionTargetValidator.Verify(target, FileOperationKind.DeletePermanently)?.SourceInvalidated == true;
+
         var displayTarget = target.Path;
         var parentDir = PathComparison.GetParentPath(displayTarget)!;
         if (!FileIdentity.TryGet(parentDir, out var rootParentId))
@@ -55,7 +58,7 @@ internal static class DeleteEngine
         {
             var scanErr = DeleteTreeScanner.Scan(displayTarget, parentDir, rootTargetId, rootParentId, items, reportProgress, token);
             if (scanErr is not null)
-                return scanErr;
+                return scanErr with { SourceInvalidated = RootInvalidated() };
         }
 
         beforeDeleteHookForTest?.Invoke();
@@ -64,7 +67,8 @@ internal static class DeleteEngine
         using var parents = new DirectoryGuard();
         var error = parents.HoldChain(parentDir, expected: rootParentId);
         if (error != FileOperationErrorCode.None)
-            return FileOperationResult.Failure(FileOperationKind.DeletePermanently, error, sourcePath: displayTarget);
+            return FileOperationResult.Failure(FileOperationKind.DeletePermanently, error, sourcePath: displayTarget,
+                sourceInvalidated: RootInvalidated());
 
         if (DeletionTargetValidator.Verify(target, FileOperationKind.DeletePermanently) is { } changed)
             return changed;
@@ -103,7 +107,7 @@ internal static class DeleteEngine
                     failedPhase: FileOperationPhase.Deleting);
             }
 
-            if (!VerifiedItemDeleter.TryDelete(item, out var itemErrCode, out var itemWin32))
+            if (!VerifiedItemDeleter.TryDelete(item, out var itemErrCode, out var itemWin32, out var invalidated))
             {
                 var code = deletedCount > 0 ? FileOperationErrorCode.PartialCompletion : itemErrCode;
 
@@ -118,6 +122,7 @@ internal static class DeleteEngine
                     deletedCount: deletedCount,
                     stoppedPath: item.FullPath,
                     win32Error: itemWin32,
+                    sourceInvalidated: (item.FullPath == displayTarget && invalidated) || RootInvalidated(),
                     failedPhase: FileOperationPhase.Deleting);
             }
 

@@ -12,7 +12,8 @@ internal static class RefreshSelectionResolver
         PaneEntry? previousEntry,
         int? oldCursor,
         int oldTop,
-        string? refreshedPath)
+        string? refreshedPath,
+        PathRewriteIndex? rewrites)
     {
         if (tree.Count == 0)
             return (null, 0);
@@ -48,23 +49,10 @@ internal static class RefreshSelectionResolver
             var lookupParent = current.ParentPath;
             var lookupName = current.Entry.Name;
 
-            if (allowRenameTracking)
+            if (allowRenameTracking && rewrites is not null && rewrites.TryRewrite(current.FullPath, out var updated))
             {
-                foreach (var rename in plan.GetAllRenames())
-                {
-                    if (current.FullPath == rename.OldPath)
-                    {
-                        lookupParent = PathComparison.GetParentPath(rename.NewPath) ?? lookupParent;
-                        lookupName = PathComparison.GetEntryName(rename.NewPath);
-                        break;
-                    }
-
-                    if (PathComparison.TryRewritePrefix(lookupParent, rename.OldPath, rename.NewPath, out var newParent))
-                    {
-                        lookupParent = newParent;
-                        break;
-                    }
-                }
+                lookupParent = PathComparison.GetParentPath(updated) ?? lookupParent;
+                lookupName = PathComparison.GetEntryName(updated);
             }
 
             if (tree.FindRow(lookupParent, lookupName) is int preservedRow)

@@ -4,7 +4,6 @@ public sealed record PaneSelectionAnchor(
     DirectoryPane Pane,
     string ParentPath,
     string? EntryName,
-    int? CursorIndex,
     long UserNavigationVersion)
 {
     // IDs increase monotonically within each pane, even across clears and root switches.

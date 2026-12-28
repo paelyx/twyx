@@ -111,10 +111,10 @@ public class BatchOperationPlannerTests
 
         var transfer = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Move);
         transfer.Single.Should().BeNull();
-        transfer.Batch!.EffectiveTargets.Single().SourcePath.Should().Be(@"X:\root\a");
+        transfer.Batch!.Prepare().EffectiveTargets.Single().SourcePath.Should().Be(@"X:\root\a");
         var deletion = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.Recycle, true);
         deletion.Single.Should().BeNull();
-        deletion.Batch!.EffectiveTargets.Single().SourcePath.Should().Be(@"X:\root\a");
+        deletion.Batch!.Prepare().EffectiveTargets.Single().SourcePath.Should().Be(@"X:\root\a");
 
         await session.ExecuteAsync(Down);
         await session.ExecuteAsync(SwitchPane);
@@ -198,6 +198,60 @@ public class BatchOperationPlannerTests
             [new(targets[0], null, BatchItemStatus.Succeeded), new(targets[1], null, BatchItemStatus.Failed)],
             Cancelled: false));
         session.Active.GetMarksSnapshot().Should().ContainSingle().Which.NormalizedPath.Should().Be(@"X:\root\a\data");
+    }
+
+    [Fact]
+    public async Task Preparation_UsesCapturedMarksAndVisibilityAfterCancellationAndPaneChanges()
+    {
+        using var session = new NavigationSession(@"X:\root", (path, _) => path == @"X:\root"
+            ? new DirectoryListing([new("folder", true), new("z", false)])
+            : new DirectoryListing([new("child", false)]));
+        session.Resize(10);
+        await session.StartAsync(action => action(), () => { });
+        await session.ExecuteAsync(Expand);
+        await session.ExecuteAsync(MarkAll);
+        await session.ExecuteAsync(Collapse);
+        var selection = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy).Batch!;
+        await session.ExecuteAsync(ClearMarks);
+        await session.ExecuteAsync(Expand);
+        await session.ExecuteAsync(SwitchPane);
+
+        var cancelled = () => selection.Prepare(new CancellationToken(canceled: true));
+        cancelled.Should().Throw<OperationCanceledException>();
+        var snapshot = await Task.Run(() => selection.Prepare());
+
+        snapshot.SourcePane.Should().BeSameAs(session.Left);
+        snapshot.HiddenMarkCount.Should().Be(1);
+        snapshot.AllMarks.Single(mark => mark.IsHidden).NormalizedPath.Should().Be(@"X:\root\folder\child");
+        snapshot.EffectiveTargets.Select(target => target.SourcePath).Should().Equal(@"X:\root\folder", @"X:\root\z");
+    }
+
+    [Fact]
+    public async Task InvalidPreview_RemovesOldDescendantsButPreservesNewMarksInBothPanes()
+    {
+        using var session = new NavigationSession(@"X:\root", (path, _) => path == @"X:\root"
+            ? new DirectoryListing([new("folder", true)])
+            : new DirectoryListing([new("child", false)]));
+        session.Resize(10);
+        await session.StartAsync(action => action(), () => { });
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(Expand);
+        await session.ExecuteAsync(MarkAll);
+        await session.ExecuteAsync(SwitchPane);
+        BatchOperationPlanner.TryCreateTransferSnapshot(session, FileOperationKind.Copy, out var snapshot);
+
+        for (var pane = 0; pane < 2; pane++)
+        {
+            await session.ExecuteAsync(ToggleMark);
+            await session.ExecuteAsync(ToggleMark);
+            await session.ExecuteAsync(SwitchPane);
+        }
+
+        session.ReconcileInvalidatedMarks(snapshot!, new HashSet<long> { snapshot!.EffectiveTargets[0].RootMark.Id });
+
+        foreach (var pane in new[] { session.Left, session.Right })
+            pane.GetMarksSnapshot().Should().ContainSingle().Which.NormalizedPath.Should().Be(@"X:\root\folder");
     }
 
     private static void Drain(Queue<Action> posted)
