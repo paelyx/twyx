@@ -31,9 +31,14 @@ internal sealed record TerminalTheme(
     private const int HiddenDimPercent = 85;
     private static readonly Color BackgroundColor = new(0x18, 0x16, 0x16);
     private static readonly Attribute DefaultText = new(new Color(0xDC, 0xD6, 0xC9), BackgroundColor);
-    private static readonly Attribute DefaultFrame = new(new Color(0x46, 0x44, 0x51), BackgroundColor);
+    private static readonly Attribute DefaultFrame = new(new Color(0x4B, 0x47, 0x45), BackgroundColor);
     private static readonly Attribute DefaultTitle = new(new Color(0xC8, 0xBD, 0xA9), BackgroundColor);
     private static readonly Attribute DefaultCursor = new(new Color(0x10, 0x13, 0x1A), new Color(0xF4, 0xE3, 0xA1));
+
+    public Attribute HintKey { get; } = new(new Color(0xE5, 0xD5, 0x9A), BackgroundColor);
+    public Attribute HintLabel { get; } = new(new Color(0xAD, 0xA7, 0x9D), BackgroundColor);
+    public Attribute ActiveDrive => new(Text.Background, Cursor.Background);
+    public Attribute InactiveDrive { get; } = new(BackgroundColor, new Color(0x8F, 0x82, 0x60));
 
     public Attribute Accent => new(Cursor.Background, Text.Background);
 

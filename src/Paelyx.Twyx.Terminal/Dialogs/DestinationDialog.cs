@@ -91,7 +91,7 @@ internal sealed class DestinationDialog : TwyxDialog
         _input.TextChanged += (_, _) => ScheduleResolve();
 
         Add(_errorLabel);
-        AddActionButton(confirmButton);
+        AddActionButton(confirmButton, _input);
         AddActionButton(cancelButton);
 
         IsRunningChanged += (_, args) =>

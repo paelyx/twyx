@@ -99,7 +99,11 @@ public class EntryColorClassifierTests
     {
         var theme = TerminalTheme.Default;
 
-        theme.Frame.Should().Be(new Attribute(new Color(0x46, 0x44, 0x51), Background));
+        theme.Frame.Should().Be(new Attribute(new Color(0x4B, 0x47, 0x45), Background));
+        theme.HintKey.Should().Be(new Attribute(new Color(0xE5, 0xD5, 0x9A), Background));
+        theme.HintLabel.Should().Be(new Attribute(new Color(0xAD, 0xA7, 0x9D), Background));
+        theme.ActiveDrive.Should().Be(new Attribute(Background, new Color(0xF4, 0xE3, 0xA1)));
+        theme.InactiveDrive.Should().Be(new Attribute(Background, new Color(0x8F, 0x82, 0x60)));
         theme.Title.Should().Be(new Attribute(new Color(0xC8, 0xBD, 0xA9), Background));
         theme.Text.Should().Be(new Attribute(new Color(0xDC, 0xD6, 0xC9), Background));
         theme.DefaultName.Should().Be(new Attribute(new Color(0xE0, 0xDD, 0xD5), Background));

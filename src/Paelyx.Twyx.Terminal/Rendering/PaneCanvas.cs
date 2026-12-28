@@ -53,7 +53,10 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
             view.AddStr(bounds.X + 1, bounds.Y, $" {header.Title} ");
 
         foreach (var segment in header.Columns)
+        {
+            view.SetAttribute(segment.IsSorted ? theme.Accent : theme.Title);
             view.AddStr(bounds.X + segment.Offset, bounds.Y, segment.Text);
+        }
     }
 
     public void DrawRow(Rectangle bounds, int row, string text, bool highlighted)

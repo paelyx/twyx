@@ -44,7 +44,7 @@ public class NameDialogsTests
     }
 
     [Fact]
-    public void NewFolderDialog_UsesPaneColorsForContentBorderAndSelection()
+    public void NewFolderDialog_SeparatesInputAndDialogColorsAndHighlightsTheSubmitAction()
     {
         using var app = CreateApp();
         using var dialog = new NewFolderDialog(@"D:\Work", TestSettings.Default);
@@ -52,21 +52,31 @@ public class NameDialogsTests
 
         app.Invoke(() =>
         {
-            dialog.GetScheme().Normal.Should().Be(theme.Text);
-            dialog.SubViews.OfType<Label>().Where(label => label.GetScheme().Normal == theme.Accent)
+            dialog.GetScheme().Normal.Should().Be(DialogTheme.Text);
+            dialog.SubViews.OfType<Label>().Where(label => label.GetScheme().Normal == DialogTheme.Title)
                 .Select(label => label.Text).Should().Equal("Folder:", "Name:");
             dialog.Draw();
             var frame = dialog.FrameToScreen();
             var cells = app.Driver!.GetOutputBuffer().Contents!;
-            cells[frame.Top, frame.Left + 2].Attribute.Should().Be(theme.Title);
-            cells[frame.Top, frame.Right - 3].Attribute.Should().Be(theme.Frame);
+            cells[frame.Top, frame.Left + 2].Attribute.Should().Be(DialogTheme.Title);
+            cells[frame.Top, frame.Right - 3].Attribute.Should().Be(DialogTheme.Frame);
             dialog.InputField.GetScheme().Editable.Should().Be(theme.Text);
             dialog.InputField.GetScheme().Active.Should().Be(theme.Cursor);
-            foreach (var button in dialog.Buttons)
-            {
-                button.GetScheme().Normal.Should().Be(theme.Text);
-                button.GetScheme().Focus.Should().Be(theme.Cursor);
-            }
+            var create = dialog.Buttons[0];
+            var cancel = dialog.Buttons[1];
+            create.GetScheme().Normal.Should().Be(DialogTheme.Primary);
+            cancel.GetScheme().Normal.Should().Be(DialogTheme.Text);
+
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+            create.HasFocus.Should().BeTrue();
+            create.GetScheme().Focus.Should().Be(DialogTheme.ButtonFocus);
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+            cancel.HasFocus.Should().BeTrue();
+            cancel.GetScheme().Focus.Should().Be(DialogTheme.ButtonFocus);
+            create.GetScheme().Normal.Should().Be(DialogTheme.Text);
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+            dialog.InputField.HasFocus.Should().BeTrue();
+            create.GetScheme().Normal.Should().Be(DialogTheme.Primary);
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
         });
 

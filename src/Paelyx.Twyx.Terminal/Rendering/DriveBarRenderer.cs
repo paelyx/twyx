@@ -20,9 +20,10 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
         char? CurrentDrive,
         char? SelectedDrive,
         bool IsActiveSide,
+        bool IsFocused,
         int Width)
     {
-        public bool Matches(SideSnapshot other) =>
+        public bool MatchesLayout(SideSnapshot other) =>
             HasLoaded == other.HasLoaded &&
             CurrentDrive == other.CurrentDrive &&
             SelectedDrive == other.SelectedDrive &&
@@ -31,10 +32,13 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
             (ReferenceEquals(Drives, other.Drives) || (Drives?.SequenceEqual(other.Drives) ?? other.Drives is null));
     }
 
-    public void Draw(PaneLayout layout, DriveBarState state, string leftPath, string rightPath, bool full)
+    public void Draw(PaneLayout layout, NavigationSession navigation, bool full)
     {
         if (!layout.ShowDriveBar)
             return;
+
+        var state = navigation.DriveBar;
+        var focusedSide = state.ActiveSide ?? (navigation.Active == navigation.Left ? PaneSide.Left : PaneSide.Right);
 
         // A narrow selector can use the divider. Draw the focused side last.
         if (state.ActiveSide == PaneSide.Left)
@@ -48,11 +52,11 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
             DrawRight();
         }
 
-        void DrawLeft() => DrawSide(layout.LeftDriveBounds, state, DriveBarState.GetDriveLetter(leftPath),
-            PaneSide.Left, full, ref _previousLeft);
+        void DrawLeft() => DrawSide(layout.LeftDriveBounds, state, DriveBarState.GetDriveLetter(navigation.Left.Path),
+            PaneSide.Left, focusedSide, full, ref _previousLeft);
 
-        void DrawRight() => DrawSide(layout.RightDriveBounds, state, DriveBarState.GetDriveLetter(rightPath),
-            PaneSide.Right, full, ref _previousRight);
+        void DrawRight() => DrawSide(layout.RightDriveBounds, state, DriveBarState.GetDriveLetter(navigation.Right.Path),
+            PaneSide.Right, focusedSide, full, ref _previousRight);
     }
 
     private void DrawSide(
@@ -60,6 +64,7 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
         DriveBarState state,
         char? currentDrive,
         PaneSide side,
+        PaneSide focusedSide,
         bool full,
         ref SideSnapshot previous)
     {
@@ -69,14 +74,19 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
         var isActiveSide = state.ActiveSide == side;
         var selectedDrive = isActiveSide ? state.SelectedLetter : null;
         var effectiveCurrent = currentDrive is char letter && state.Drives.Contains(letter) ? letter : (char?)null;
-        var snapshot = new SideSnapshot(state.Drives, state.HasLoaded, effectiveCurrent, selectedDrive, isActiveSide, bounds.Width);
-        if (!full && snapshot.Matches(previous))
+        var focused = focusedSide == side;
+        var snapshot = new SideSnapshot(state.Drives, state.HasLoaded, effectiveCurrent, selectedDrive, isActiveSide, focused, bounds.Width);
+        var focusOnly = !full && snapshot.MatchesLayout(previous);
+        if (focusOnly && (previous.IsFocused == focused || effectiveCurrent is null))
             return;
 
         var area = isActiveSide || (!full && previous.IsActiveSide) ? Rectangle.Inflate(bounds, 1, 0) : bounds;
         using var _ = new ClipScope(view, area);
-        view.SetAttribute(theme.Text);
-        view.FillRect(area, default(Rune));
+        if (!focusOnly)
+        {
+            view.SetAttribute(theme.Text);
+            view.FillRect(area, default(Rune));
+        }
 
         if (!state.HasLoaded)
         {
@@ -92,7 +102,7 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
         }
         else
         {
-            DrawDrives(bounds, state.Drives, effectiveCurrent, selectedDrive, isActiveSide);
+            DrawDrives(bounds, state.Drives, snapshot, focusOnly);
         }
 
         previous = snapshot;
@@ -125,10 +135,12 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
     private void DrawDrives(
         Rectangle bounds,
         DriveListing listing,
-        char? currentDrive,
-        char? selectedDrive,
-        bool isActiveSide)
+        SideSnapshot snapshot,
+        bool focusOnly)
     {
+        var currentDrive = snapshot.CurrentDrive;
+        var selectedDrive = snapshot.SelectedDrive;
+        var isActiveSide = snapshot.IsActiveSide;
         var drives = listing.Drives;
         var totalWidth = drives.Length * SlotWidth + (drives.Length - 1) * SlotGap;
         var leftPad = bounds.Width >= totalWidth + 1 ? 1 : 0;
@@ -161,6 +173,9 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
         for (var i = 0; i < drives.Length; i++)
         {
             var letter = drives[i].Letter;
+            if (focusOnly && letter != currentDrive)
+                continue;
+
             var slotX = i * SlotStride - startCol;
             if (slotX + SlotWidth <= 0)
                 continue;
@@ -171,26 +186,33 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
             var isCurrent = currentDrive == letter;
 
             string token;
-            bool highlight;
+            var attribute = normal;
             if (isSelected)
             {
                 token = $"‹{letter}:›";
-                highlight = true;
+                attribute = theme.ActiveDrive;
             }
             else if (isCurrent)
             {
                 token = $"[{letter}:]";
-                highlight = !isActiveSide;
+                if (!isActiveSide)
+                    attribute = snapshot.IsFocused ? theme.ActiveDrive : theme.InactiveDrive;
             }
             else
             {
                 token = $" {letter}: ";
-                highlight = false;
             }
 
-            view.SetAttribute(highlight ? theme.Cursor : normal);
+            view.SetAttribute(attribute);
             if (slotX >= 0 && slotX + SlotWidth <= available)
             {
+                if (focusOnly)
+                {
+                    using var clip = new ClipScope(view, new Rectangle(originX + slotX, bounds.Y, SlotWidth, 1));
+                    view.AddStr(originX + slotX, bounds.Y, token);
+                    return;
+                }
+
                 view.AddStr(originX + slotX, bounds.Y, token);
                 continue;
             }

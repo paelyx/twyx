@@ -231,7 +231,7 @@ internal static class DirectoryPaneFormatter
         {
             var text = FormatColumnHeader(PaneSortColumn.Size, sort);
             var offset = width - 1 - text.Length;
-            segments.Add(new(offset, text));
+            segments.Add(new(offset, text, sort.Column == PaneSortColumn.Size));
             leftmostOffset = offset;
         }
 
@@ -239,7 +239,7 @@ internal static class DirectoryPaneFormatter
         {
             var text = FormatColumnHeader(PaneSortColumn.Date, sort);
             var offset = layout.DateX - 1;
-            segments.Add(new(offset, text));
+            segments.Add(new(offset, text, sort.Column == PaneSortColumn.Date));
             leftmostOffset = offset;
         }
 
@@ -247,7 +247,7 @@ internal static class DirectoryPaneFormatter
         {
             var text = FormatColumnHeader(PaneSortColumn.Type, sort);
             var offset = layout.TypeX - 1;
-            segments.Add(new(offset, text));
+            segments.Add(new(offset, text, sort.Column == PaneSortColumn.Type));
             leftmostOffset = offset;
         }
 
@@ -266,9 +266,9 @@ internal static class DirectoryPaneFormatter
         var tightOffset = anchor - 1 - leftSlotText.Length;
 
         if (preferredOffset >= minSlotOffset)
-            segments.Add(new(preferredOffset, leftSlotText));
+            segments.Add(new(preferredOffset, leftSlotText, !activeVisibleInRightColumns));
         else if (tightOffset >= minSlotOffset)
-            segments.Add(new(tightOffset, leftSlotText));
+            segments.Add(new(tightOffset, leftSlotText, !activeVisibleInRightColumns));
 
         segments.Sort(static (a, b) => a.Offset.CompareTo(b.Offset));
         return segments;

@@ -426,6 +426,17 @@ public class MainWindowTests : IDisposable
             while (_posted.Count > 0)
                 _posted.Dequeue()();
             CompareFrame(); // sorted rows + restored selection match full redraw
+            var layout = PaneLayout.Create(_window.Viewport, showKeyHints: true);
+            foreach (var (pane, bounds) in new[] { (_session.Left, layout.Left), (_session.Right, layout.Right) })
+            {
+                var header = DirectoryPaneFormatter.Header(pane, bounds.Width);
+                foreach (var segment in header.Columns)
+                {
+                    var sorted = segment.Text.Contains('↑') || segment.Text.Contains('↓');
+                    AssertSpanAttribute(Buffer.Contents!, bounds.Y, bounds.X + segment.Offset, segment.Text.Length,
+                        sorted ? TerminalTheme.Default.Accent : TerminalTheme.Default.Title);
+                }
+            }
         }
 
         // Resize across column visibility breakpoints and move cursor

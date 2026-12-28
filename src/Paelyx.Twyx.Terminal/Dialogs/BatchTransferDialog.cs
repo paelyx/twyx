@@ -170,7 +170,7 @@ internal sealed class BatchTransferDialog : TwyxDialog
             CloseWithoutResult();
         };
 
-        AddActionButton(_confirmButton);
+        AddActionButton(_confirmButton, selection.HasHiddenMarks ? null : _input);
         AddActionButton(_cancelButton);
 
         _prevPageButton = new Button { Text = "Prev", Visible = false };

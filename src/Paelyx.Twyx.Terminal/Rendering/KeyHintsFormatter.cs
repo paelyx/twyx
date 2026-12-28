@@ -29,14 +29,14 @@ internal static class KeyHintsFormatter
         KeyAction.SortBySize
     ];
 
-    public static string Format(
+    public static KeyHint[] Format(
         CommandKeyBindings bindings,
         IReadOnlySet<FileCommand> available,
         int width,
         InputContext context = InputContext.Pane)
     {
         if (width <= 0)
-            return "";
+            return [];
 
         if (context == InputContext.DriveSelector)
             return FormatDriveSelector(bindings, width);
@@ -44,7 +44,7 @@ internal static class KeyHintsFormatter
         var primary = CollectEntries(bindings, InputContext.Pane, PrimaryPaneActions, available);
         var secondary = CollectEntries(bindings, InputContext.Pane, SecondaryPaneActions, available);
         if (primary.Count == 0 && secondary.Count == 0)
-            return "";
+            return [];
 
         // Try fitting all entries (primary + secondary) at progressively tighter tiers,
         // preserving full priority of existing file operations on narrower screens.
@@ -69,15 +69,14 @@ internal static class KeyHintsFormatter
         // Finally, drop primary entries from the end at the shortest tier without cutting keys.
         for (var count = primary.Count - 1; count >= 1; count--)
         {
-            var candidate = Join(all, LabelTier.Short, " ", count);
-            if (TerminalText.MeasureColumns(candidate) <= width)
+            if (Fit(all, LabelTier.Short, 1, count, width) is { } candidate)
                 return candidate;
         }
 
-        return "";
+        return [];
     }
 
-    private static string FormatDriveSelector(CommandKeyBindings bindings, int width)
+    private static KeyHint[] FormatDriveSelector(CommandKeyBindings bindings, int width)
     {
         var entries = new List<HintEntry>(5);
 
@@ -103,19 +102,18 @@ internal static class KeyHintsFormatter
             entries.Add(new(help.Format(), "Help", "Help", "Help"));
 
         if (entries.Count == 0)
-            return "";
+            return [];
 
         if (TryFit(entries, width) is { } fitted)
             return fitted;
 
         for (var count = entries.Count - 1; count >= 1; count--)
         {
-            var candidate = Join(entries, LabelTier.Short, " ", count);
-            if (TerminalText.MeasureColumns(candidate) <= width)
+            if (Fit(entries, LabelTier.Short, 1, count, width) is { } candidate)
                 return candidate;
         }
 
-        return "";
+        return [];
     }
 
     private static string? FormatDriveJumpKey(CommandKeyBindings bindings)
@@ -197,47 +195,26 @@ internal static class KeyHintsFormatter
         return entries;
     }
 
-    private static string? TryFit(List<HintEntry> entries, int width, int? countOverride = null)
+    private static KeyHint[]? TryFit(List<HintEntry> entries, int width, int? countOverride = null)
     {
         var count = countOverride ?? entries.Count;
         if (count <= 0)
             return null;
 
-        foreach (var separator in new[] { "   ", "  ", " " })
-        {
-            var candidate = Join(entries, LabelTier.Full, separator, count);
-            if (TerminalText.MeasureColumns(candidate) <= width)
-                return candidate;
-        }
-
-        foreach (var separator in new[] { "  ", " " })
-        {
-            var candidate = Join(entries, LabelTier.Compact, separator, count);
-            if (TerminalText.MeasureColumns(candidate) <= width)
-                return candidate;
-        }
-
-        foreach (var separator in new[] { "  ", " " })
-        {
-            var candidate = Join(entries, LabelTier.Short, separator, count);
-            if (TerminalText.MeasureColumns(candidate) <= width)
-                return candidate;
-        }
-
-        return null;
+        return Fit(entries, LabelTier.Full, 3, count, width)
+            ?? Fit(entries, LabelTier.Compact, 2, count, width)
+            ?? Fit(entries, LabelTier.Short, 2, count, width);
     }
 
     private enum LabelTier { Full, Compact, Short }
 
     private readonly record struct HintEntry(string Key, string Full, string Compact, string Short);
 
-    private static string Join(
-        List<HintEntry> entries,
-        LabelTier tier,
-        string separator,
-        int count)
+    private static KeyHint[]? Fit(List<HintEntry> entries, LabelTier tier, int maxGap, int count, int width)
     {
-        var items = new string[count];
+        // Reserve the leading space and one space between each shortcut and its label.
+        var remaining = width - 1 - count;
+        var hints = new KeyHint[count];
         for (var i = 0; i < count; i++)
         {
             var entry = entries[i];
@@ -247,9 +224,20 @@ internal static class KeyHintsFormatter
                 LabelTier.Compact => entry.Compact,
                 _ => entry.Short
             };
-            items[i] = $"{entry.Key} {label}";
+            remaining -= TerminalText.MeasureColumns(entry.Key) + TerminalText.MeasureColumns(label);
+            if (remaining < count - 1)
+                return null;
+
+            hints[i] = new(1, entry.Key, label);
         }
 
-        return " " + string.Join(separator, items);
+        if (count > 1)
+        {
+            var gap = Math.Min(maxGap, remaining / (count - 1));
+            for (var i = 1; i < count; i++)
+                hints[i] = hints[i] with { Gap = gap };
+        }
+
+        return hints;
     }
 }

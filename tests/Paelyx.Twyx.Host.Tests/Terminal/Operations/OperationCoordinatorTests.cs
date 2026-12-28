@@ -255,7 +255,6 @@ public class OperationCoordinatorTests
         using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
         app.Keyboard.KeyBindings.Clear();
         app.Driver!.SetScreenSize(80, height);
-        var theme = TerminalTheme.Default;
         app.Invoke(() =>
         {
             var dialog = (MessageDialog)app.TopRunnableView!;
@@ -266,11 +265,11 @@ public class OperationCoordinatorTests
             var cells = app.Driver.GetOutputBuffer().Contents!;
             var row = frame.Y + 1;
             cells[row, frame.X].Grapheme.Should().Be("S");
-            cells[row, frame.X].Attribute.Should().Be(theme.Accent);
-            cells[row, frame.X + 6].Attribute.Should().Be(theme.Accent);
+            cells[row, frame.X].Attribute.Should().Be(DialogTheme.Title);
+            cells[row, frame.X + 6].Attribute.Should().Be(DialogTheme.Title);
             cells[row, frame.X + 8].Grapheme.Should().Be("C");
-            cells[row, frame.X + 8].Attribute.Should().Be(theme.Text);
-            cells[row + 1, frame.X].Attribute.Should().Be(theme.Accent);
+            cells[row, frame.X + 8].Attribute.Should().Be(DialogTheme.Text);
+            cells[row + 1, frame.X].Attribute.Should().Be(DialogTheme.Title);
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
         });
 
@@ -293,7 +292,7 @@ public class OperationCoordinatorTests
         {
             posted.TryTake(out var initial, TimeSpan.FromSeconds(5)).Should().BeTrue();
             initial!();
-            dialog.SubViews.OfType<Label>().Where(label => label.GetScheme().Normal == TerminalTheme.Default.Accent)
+            dialog.SubViews.OfType<Label>().Where(label => label.GetScheme().Normal == DialogTheme.Title)
                 .Select(label => label.Text).Should().Equal("From:", "To:", "Destination:");
             dialog.PreviewText.Should().Contain(@"E:\Backup\a.txt");
 
@@ -568,10 +567,10 @@ public class OperationCoordinatorTests
             dialog.Buttons.Single().HasFocus.Should().BeTrue();
             dialog.SetClipToScreen();
             dialog.Draw();
-            cells[row, frame.X].Attribute.Should().Be(theme.Accent);
-            cells[row, frame.X + "Reason: ".Length].Attribute.Should().Be(theme.Text);
-            cells[row - 1, frame.X].Attribute.Should().Be(theme.Text);
-            cells[row - 2, frame.X].Attribute.Should().Be(theme.Accent);
+            cells[row, frame.X].Attribute.Should().Be(DialogTheme.Title);
+            cells[row, frame.X + "Reason: ".Length].Attribute.Should().Be(DialogTheme.Text);
+            cells[row - 1, frame.X].Attribute.Should().Be(DialogTheme.Text);
+            cells[row - 2, frame.X].Attribute.Should().Be(DialogTheme.Title);
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
         });
 

@@ -22,10 +22,18 @@ public class KeyHintsFormatterTests
         FileCommand.GoToPath
     ];
 
+    private static string Format(
+        CommandKeyBindings bindings,
+        IReadOnlySet<FileCommand> available,
+        int width,
+        InputContext context = InputContext.Pane) =>
+        string.Concat(KeyHintsFormatter.Format(bindings, available, width, context)
+            .Select(hint => $"{new string(' ', hint.Gap)}{hint.Key} {hint.Label}"));
+
     [Fact]
     public void Format_ShowsHelpMarkAndSortOnWideWindowAndPrioritizesOperationsOn80Columns()
     {
-        var fullWide = KeyHintsFormatter.Format(TestSettings.DefaultBindings, AllBarCommands, 250);
+        var fullWide = Format(TestSettings.DefaultBindings, AllBarCommands, 250);
         fullWide.Should().Contain("Ctrl+N New file");
         fullWide.Should().Contain("Space Mark");
         fullWide.Should().Contain("F1 Help");
@@ -37,7 +45,7 @@ public class KeyHintsFormatterTests
         fullWide.Should().Contain("Alt+S Sort size");
         TerminalText.MeasureColumns(fullWide).Should().BeLessThanOrEqualTo(250);
 
-        var medium200 = KeyHintsFormatter.Format(TestSettings.DefaultBindings, AllBarCommands, 200);
+        var medium200 = Format(TestSettings.DefaultBindings, AllBarCommands, 200);
         medium200.Should().Contain("Ctrl+N File");
         medium200.Should().Contain("Space Mark");
         medium200.Should().Contain("F1 Help");
@@ -46,7 +54,7 @@ public class KeyHintsFormatterTests
         medium200.Should().Contain("Alt+N Name");
         TerminalText.MeasureColumns(medium200).Should().BeLessThanOrEqualTo(200);
 
-        var compact80 = KeyHintsFormatter.Format(TestSettings.DefaultBindings, AllBarCommands, 80);
+        var compact80 = Format(TestSettings.DefaultBindings, AllBarCommands, 80);
         compact80.Should().Be(" F2 Ren F5 Cp F6 Mv F7 Folder Del Rec Shift+Del Del Ctrl+N File Ctrl+L Path");
         TerminalText.MeasureColumns(compact80).Should().BeLessThanOrEqualTo(80);
     }
@@ -60,7 +68,7 @@ public class KeyHintsFormatterTests
         warning.Should().BeNull();
         var available = new HashSet<FileCommand> { FileCommand.GoToPath };
 
-        KeyHintsFormatter.Format(bindings, available, 160).Should().Be(expected);
+        Format(bindings, available, 160).Should().Be(expected);
         MainWindowInputResolver.Resolve(new Key(KeyCode.L | KeyCode.CtrlMask), bindings, available, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true)
             .FileCommand.Should().BeNull();
         var f9 = MainWindowInputResolver.Resolve(new Key(KeyCode.F9), bindings, available, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true);
@@ -73,7 +81,7 @@ public class KeyHintsFormatterTests
         // Disabling toggleMark keeps both Shift+Down and Shift+Up hints visible
         var noSpace = TestSettings.WithKeybindings("""{ "toggleMark": null }""", out var w1);
         w1.Should().BeNull();
-        var noSpaceLine = KeyHintsFormatter.Format(noSpace, AllBarCommands, 250);
+        var noSpaceLine = Format(noSpace, AllBarCommands, 250);
         noSpaceLine.Should().NotContain("Space Mark")
             .And.Contain("Shift+Down Mark down")
             .And.Contain("Shift+Up Mark up");
@@ -86,7 +94,7 @@ public class KeyHintsFormatterTests
             }
             """, out var w2);
         w2.Should().BeNull();
-        var remappedLine = KeyHintsFormatter.Format(remapped, AllBarCommands, 250);
+        var remappedLine = Format(remapped, AllBarCommands, 250);
         remappedLine.Should().Contain("Ins Mark down")
             .And.NotContain("Shift+Down")
             .And.NotContain("Alt+Down")
@@ -100,7 +108,7 @@ public class KeyHintsFormatterTests
             }
             """, out var w3);
         w3.Should().BeNull();
-        var onlyRetreatLine = KeyHintsFormatter.Format(onlyRetreat, AllBarCommands, 250);
+        var onlyRetreatLine = Format(onlyRetreat, AllBarCommands, 250);
         onlyRetreatLine.Should().Contain("F8 Mark up")
             .And.NotContain("Mark down")
             .And.NotContain("Space Mark");
@@ -133,7 +141,7 @@ public class KeyHintsFormatterTests
             FileCommand.NewFolder,
             FileCommand.DeletePermanently
         };
-        var line = KeyHintsFormatter.Format(bindings, available, 80);
+        var line = Format(bindings, available, 80);
 
         line.Should().Be(" F2 Rename   F9 Copy   F8 New folder");
     }
@@ -141,7 +149,7 @@ public class KeyHintsFormatterTests
     [Fact]
     public void Format_DriveSelectorContextUsesResolvedDriveSelectorBindingsAndOmitsDisabled()
     {
-        var defaultLine = KeyHintsFormatter.Format(TestSettings.DefaultBindings, AllBarCommands, 120, InputContext.DriveSelector);
+        var defaultLine = Format(TestSettings.DefaultBindings, AllBarCommands, 120, InputContext.DriveSelector);
         defaultLine.Should().Contain("Left/Right Select drive")
             .And.Contain("Enter Open")
             .And.Contain("A-Z Jump")
@@ -157,7 +165,7 @@ public class KeyHintsFormatterTests
             """, out var warning);
         warning.Should().BeNull();
 
-        var customLine = KeyHintsFormatter.Format(custom, AllBarCommands, 120, InputContext.DriveSelector);
+        var customLine = Format(custom, AllBarCommands, 120, InputContext.DriveSelector);
         customLine.Should().Contain("F10 Open")
             .And.Contain("F4 Help")
             .And.NotContain("Cancel")
@@ -173,7 +181,7 @@ public class KeyHintsFormatterTests
             }
             """, out var warn1);
         warn1.Should().BeNull();
-        var partialLine = KeyHintsFormatter.Format(partialDisabled, AllBarCommands, 120, InputContext.DriveSelector);
+        var partialLine = Format(partialDisabled, AllBarCommands, 120, InputContext.DriveSelector);
         partialLine.Should().NotContain("A-Z Jump").And.Contain("A-B,D-Z Jump");
 
         var disabledAndRemapped = TestSettings.WithKeybindings("""
@@ -183,7 +191,7 @@ public class KeyHintsFormatterTests
             }
             """, out var warn2);
         warn2.Should().BeNull();
-        var remappedLine = KeyHintsFormatter.Format(disabledAndRemapped, AllBarCommands, 120, InputContext.DriveSelector);
+        var remappedLine = Format(disabledAndRemapped, AllBarCommands, 120, InputContext.DriveSelector);
         remappedLine.Should().NotContain("A-Z Jump").And.Contain("A-B,E-Z,F8 Jump");
 
         // All drive letters disabled except driveD -> F8
@@ -192,7 +200,7 @@ public class KeyHintsFormatterTests
             .Select(ch => ch == 'D' ? "\"driveD\": \"F8\"" : $"\"drive{ch}\": null");
         var onlyOneRemapped = TestSettings.WithKeybindings("{" + string.Join(',', onlyOneRemappedEntries) + "}", out var warn3);
         warn3.Should().BeNull();
-        var singleLine = KeyHintsFormatter.Format(onlyOneRemapped, AllBarCommands, 120, InputContext.DriveSelector);
+        var singleLine = Format(onlyOneRemapped, AllBarCommands, 120, InputContext.DriveSelector);
         singleLine.Should().NotContain("A-Z Jump").And.Contain("F8 Jump");
 
         // All 26 drive letters disabled -> Jump hint omitted
@@ -200,18 +208,18 @@ public class KeyHintsFormatterTests
             .Select(i => $"\"drive{(char)('A' + i)}\": null");
         var allDisabled = TestSettings.WithKeybindings("{" + string.Join(',', allDisabledEntries) + "}", out var warn4);
         warn4.Should().BeNull();
-        var disabledLine = KeyHintsFormatter.Format(allDisabled, AllBarCommands, 120, InputContext.DriveSelector);
+        var disabledLine = Format(allDisabled, AllBarCommands, 120, InputContext.DriveSelector);
         disabledLine.Should().NotContain("Jump");
     }
 
     [Fact]
     public void Format_ShortensLabelsThenDropsWholeHintsWithoutCuttingModifiers()
     {
-        var narrow = KeyHintsFormatter.Format(TestSettings.DefaultBindings, AllBarCommands, 64);
+        var narrow = Format(TestSettings.DefaultBindings, AllBarCommands, 64);
         TerminalText.MeasureColumns(narrow).Should().BeLessThanOrEqualTo(64);
         narrow.Should().Contain("Shift+Del");
 
-        var veryNarrow = KeyHintsFormatter.Format(TestSettings.DefaultBindings, AllBarCommands, 25);
+        var veryNarrow = Format(TestSettings.DefaultBindings, AllBarCommands, 25);
         TerminalText.MeasureColumns(veryNarrow).Should().BeLessThanOrEqualTo(25);
         veryNarrow.Should().NotContain("Shift+");
         veryNarrow.Should().StartWith(" F2 ");
