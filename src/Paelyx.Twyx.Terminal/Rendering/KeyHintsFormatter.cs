@@ -21,6 +21,8 @@ internal static class KeyHintsFormatter
     [
         KeyAction.ToggleMark,
         KeyAction.ShowKeybindings,
+        KeyAction.ToggleMarkAndAdvance,
+        KeyAction.ToggleMarkAndRetreat,
         KeyAction.SortByName,
         KeyAction.SortByType,
         KeyAction.SortByDate,

@@ -141,8 +141,8 @@ public static class KeyActionCatalog
             new(KeyAction.SortByDate, "sortByDate", "Sort by date", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortByDate, HintLabel: "Sort date", HintCompactLabel: "Date", HintShortLabel: "Date"),
             new(KeyAction.SortBySize, "sortBySize", "Sort by size", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortBySize, HintLabel: "Sort size", HintCompactLabel: "Size", HintShortLabel: "Size"),
             new(KeyAction.ToggleMark, "toggleMark", "Toggle mark on focused item", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ToggleMark, HintLabel: "Mark", HintCompactLabel: "Mark", HintShortLabel: "Mk"),
-            new(KeyAction.ToggleMarkAndAdvance, "toggleMarkAndAdvance", "Toggle mark and move to next item", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ToggleMarkAndAdvance),
-            new(KeyAction.ToggleMarkAndRetreat, "toggleMarkAndRetreat", "Toggle mark and move to previous item", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ToggleMarkAndRetreat),
+            new(KeyAction.ToggleMarkAndAdvance, "toggleMarkAndAdvance", "Toggle mark and move to next item", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ToggleMarkAndAdvance, HintLabel: "Mark down", HintCompactLabel: "Mark↓", HintShortLabel: "Mk↓"),
+            new(KeyAction.ToggleMarkAndRetreat, "toggleMarkAndRetreat", "Toggle mark and move to previous item", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ToggleMarkAndRetreat, HintLabel: "Mark up", HintCompactLabel: "Mark↑", HintShortLabel: "Mk↑"),
             new(KeyAction.MarkAll, "markAll", "Mark all visible items", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.MarkAll),
             new(KeyAction.ClearMarks, "clearMarks", "Clear all marks", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ClearMarks),
 

@@ -23,17 +23,28 @@ public class KeyHintsFormatterTests
     ];
 
     [Fact]
-    public void Format_ShowsHelpAndSortOnWideWindowAndPrioritizesOperationsOn80Columns()
+    public void Format_ShowsHelpMarkAndSortOnWideWindowAndPrioritizesOperationsOn80Columns()
     {
-        var wide = KeyHintsFormatter.Format(TestSettings.DefaultBindings, AllBarCommands, 200);
-        wide.Should().Contain("Ctrl+N New file");
-        wide.Should().Contain("Space Mark");
-        wide.Should().Contain("F1 Help");
-        wide.Should().Contain("Alt+N Sort name");
-        wide.Should().Contain("Alt+T Sort type");
-        wide.Should().Contain("Alt+D Sort date");
-        wide.Should().Contain("Alt+S Sort size");
-        TerminalText.MeasureColumns(wide).Should().BeLessThanOrEqualTo(200);
+        var fullWide = KeyHintsFormatter.Format(TestSettings.DefaultBindings, AllBarCommands, 250);
+        fullWide.Should().Contain("Ctrl+N New file");
+        fullWide.Should().Contain("Space Mark");
+        fullWide.Should().Contain("F1 Help");
+        fullWide.Should().Contain("Shift+Down Mark down");
+        fullWide.Should().Contain("Shift+Up Mark up");
+        fullWide.Should().Contain("Alt+N Sort name");
+        fullWide.Should().Contain("Alt+T Sort type");
+        fullWide.Should().Contain("Alt+D Sort date");
+        fullWide.Should().Contain("Alt+S Sort size");
+        TerminalText.MeasureColumns(fullWide).Should().BeLessThanOrEqualTo(250);
+
+        var medium200 = KeyHintsFormatter.Format(TestSettings.DefaultBindings, AllBarCommands, 200);
+        medium200.Should().Contain("Ctrl+N File");
+        medium200.Should().Contain("Space Mark");
+        medium200.Should().Contain("F1 Help");
+        medium200.Should().Contain("Shift+Down Mark↓");
+        medium200.Should().Contain("Shift+Up Mark↑");
+        medium200.Should().Contain("Alt+N Name");
+        TerminalText.MeasureColumns(medium200).Should().BeLessThanOrEqualTo(200);
 
         var compact80 = KeyHintsFormatter.Format(TestSettings.DefaultBindings, AllBarCommands, 80);
         compact80.Should().Be(" F2 Ren F5 Cp F6 Mv F7 Folder Del Rec Shift+Del Del Ctrl+N File Ctrl+L Path");
@@ -41,20 +52,59 @@ public class KeyHintsFormatterTests
     }
 
     [Theory]
-    [InlineData("\"F9\"", " F9 Go to path   Space Mark   F1 Help   Alt+N Sort name   Alt+T Sort type   Alt+D Sort date   Alt+S Sort size")]
-    [InlineData("null", " Space Mark   F1 Help   Alt+N Sort name   Alt+T Sort type   Alt+D Sort date   Alt+S Sort size")]
+    [InlineData("\"F9\"", " F9 Go to path   Space Mark   F1 Help   Shift+Down Mark down   Shift+Up Mark up   Alt+N Sort name   Alt+T Sort type   Alt+D Sort date   Alt+S Sort size")]
+    [InlineData("null", " Space Mark   F1 Help   Shift+Down Mark down   Shift+Up Mark up   Alt+N Sort name   Alt+T Sort type   Alt+D Sort date   Alt+S Sort size")]
     public void GoToPath_BindingControlsBothKeyHandlingAndHint(string jsonValue, string expected)
     {
         var bindings = TestSettings.WithKeybindings($$"""{ "goToPath": {{jsonValue}} }""", out var warning);
         warning.Should().BeNull();
         var available = new HashSet<FileCommand> { FileCommand.GoToPath };
 
-        KeyHintsFormatter.Format(bindings, available, 120).Should().Be(expected);
+        KeyHintsFormatter.Format(bindings, available, 160).Should().Be(expected);
         bindings.TryGetCommand(new Key(KeyCode.L | KeyCode.CtrlMask), out _).Should().BeFalse();
         var hasF9 = bindings.TryGetCommand(new Key(KeyCode.F9), out var cmd);
         hasF9.Should().Be(jsonValue != "null");
         if (hasF9)
             cmd.Should().Be(FileCommand.GoToPath);
+    }
+
+    [Fact]
+    public void Format_MarkStepHintsReflectRemappingAndIndependentDisable()
+    {
+        // Disabling toggleMark keeps both Shift+Down and Shift+Up hints visible
+        var noSpace = TestSettings.WithKeybindings("""{ "toggleMark": null }""", out var w1);
+        w1.Should().BeNull();
+        var noSpaceLine = KeyHintsFormatter.Format(noSpace, AllBarCommands, 250);
+        noSpaceLine.Should().NotContain("Space Mark")
+            .And.Contain("Shift+Down Mark down")
+            .And.Contain("Shift+Up Mark up");
+
+        // Remapping uses first active shortcut and omitting/disabling each action works independently
+        var remapped = TestSettings.WithKeybindings("""
+            {
+              "toggleMarkAndAdvance": ["Insert", "Alt+Down"],
+              "toggleMarkAndRetreat": null
+            }
+            """, out var w2);
+        w2.Should().BeNull();
+        var remappedLine = KeyHintsFormatter.Format(remapped, AllBarCommands, 250);
+        remappedLine.Should().Contain("Ins Mark down")
+            .And.NotContain("Shift+Down")
+            .And.NotContain("Alt+Down")
+            .And.NotContain("Mark up");
+
+        var onlyRetreat = TestSettings.WithKeybindings("""
+            {
+              "toggleMark": null,
+              "toggleMarkAndAdvance": null,
+              "toggleMarkAndRetreat": "F8"
+            }
+            """, out var w3);
+        w3.Should().BeNull();
+        var onlyRetreatLine = KeyHintsFormatter.Format(onlyRetreat, AllBarCommands, 250);
+        onlyRetreatLine.Should().Contain("F8 Mark up")
+            .And.NotContain("Mark down")
+            .And.NotContain("Space Mark");
     }
 
     [Fact]
@@ -66,6 +116,8 @@ public class KeyHintsFormatterTests
               "newFolder": "F8",
               "deletePermanently": null,
               "toggleMark": null,
+              "toggleMarkAndAdvance": null,
+              "toggleMarkAndRetreat": null,
               "showKeybindings": null,
               "sortByName": null,
               "sortByType": null,

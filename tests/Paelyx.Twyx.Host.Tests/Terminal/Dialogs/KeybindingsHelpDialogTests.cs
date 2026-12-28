@@ -600,12 +600,13 @@ public class KeybindingsHelpDialogTests
             """, @"C:\cfg\settings.json");
         hiddenHintsSettings.Warning.Should().BeNull();
 
-        var helpText = string.Join('\n', KeybindingsHelpFormatter.BuildLines(hiddenHintsSettings.KeyBindings, AllCommands, innerWidth: 90));
-        helpText.Should().Contain("Shift+Down").And.Contain("Toggle mark and move to next item");
-        helpText.Should().Contain("Shift+Up").And.Contain("Toggle mark and move to previous item");
-        helpText.Should().NotContain("Ins ");
+        var entries = KeybindingsHelpFormatter.BuildEntries(hiddenHintsSettings.KeyBindings, AllCommands, innerWidth: 90);
+        var advanceLine = entries.Where(e => e.Action == KeyAction.ToggleMarkAndAdvance).Should().ContainSingle().Which.Text;
+        advanceLine.Should().Contain("Shift+Down").And.Contain("Toggle mark and move to next item").And.NotContain("Shift+Up").And.NotContain("Ins");
+        var retreatLine = entries.Where(e => e.Action == KeyAction.ToggleMarkAndRetreat).Should().ContainSingle().Which.Text;
+        retreatLine.Should().Contain("Shift+Up").And.Contain("Toggle mark and move to previous item").And.NotContain("Shift+Down");
 
-        // Legacy explicit Insert binding appears in F1 alongside inherited Shift+Up
+        // Legacy explicit Insert binding appears on ToggleMarkAndAdvance while ToggleMarkAndRetreat inherits Shift+Up
         var legacySettings = SettingsLoader.Parse("""
             {
               "schemaVersion": 1,
@@ -614,9 +615,24 @@ public class KeybindingsHelpDialogTests
             }
             """, @"C:\cfg\settings.json");
         legacySettings.Warning.Should().BeNull();
-        var legacyHelp = string.Join('\n', KeybindingsHelpFormatter.BuildLines(legacySettings.KeyBindings, AllCommands, innerWidth: 90));
-        legacyHelp.Should().Contain("Ins").And.Contain("Toggle mark and move to next item");
-        legacyHelp.Should().Contain("Shift+Up").And.Contain("Toggle mark and move to previous item");
+        var legacyEntries = KeybindingsHelpFormatter.BuildEntries(legacySettings.KeyBindings, AllCommands, innerWidth: 90);
+        legacyEntries.Where(e => e.Action == KeyAction.ToggleMarkAndAdvance).Should().ContainSingle().Which.Text
+            .Should().Contain("Ins").And.Contain("Toggle mark and move to next item").And.NotContain("Shift+Down");
+        legacyEntries.Where(e => e.Action == KeyAction.ToggleMarkAndRetreat).Should().ContainSingle().Which.Text
+            .Should().Contain("Shift+Up").And.Contain("Toggle mark and move to previous item");
+
+        // Disabled mark-move action is omitted from F1 Help entries
+        var disabledSettings = SettingsLoader.Parse("""
+            {
+              "schemaVersion": 1,
+              "keybindings": { "toggleMarkAndRetreat": null },
+              "ui": { "showKeyHints": false }
+            }
+            """, @"C:\cfg\settings.json");
+        disabledSettings.Warning.Should().BeNull();
+        var disabledEntries = KeybindingsHelpFormatter.BuildEntries(disabledSettings.KeyBindings, AllCommands, innerWidth: 90);
+        disabledEntries.Should().ContainSingle(e => e.Action == KeyAction.ToggleMarkAndAdvance);
+        disabledEntries.Should().NotContain(e => e.Action == KeyAction.ToggleMarkAndRetreat);
 
         // F1 Help list still scrolls with Shift+Down (listDown) and Shift+Up (listUp) when hints are hidden
         using var app = CreateApp();

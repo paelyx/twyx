@@ -4,7 +4,10 @@ namespace Paelyx.Twyx.Application.Navigation;
 
 internal sealed class PaneProjection
 {
+    private readonly Func<int, bool> _isEligible;
     private DirectoryTree? _tree;
+
+    public PaneProjection() => _isEligible = IsEligible;
 
     public int Count => _tree?.Count ?? 0;
 
@@ -15,20 +18,8 @@ internal sealed class PaneProjection
 
     public bool IsEligible(int index) => (uint)index < (uint)Count;
 
-    public int? FindNextEligible(int fromIndex, int step)
-    {
-        if (step == 0)
-            return null;
-
-        var count = Count;
-        for (var next = fromIndex + step; (uint)next < (uint)count; next += step)
-        {
-            if (IsEligible(next))
-                return next;
-        }
-
-        return null;
-    }
+    public int? FindNextEligible(int fromIndex, int step) =>
+        FindNextEligible(Count, fromIndex, step, _isEligible);
 
     public static int? FindNextEligible(int count, int fromIndex, int step, Func<int, bool> isEligible)
     {
