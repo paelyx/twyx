@@ -13,9 +13,12 @@ internal static class OperationProgressFormatter
         FileOperationProgress progress,
         CommandKeyBindings bindings,
         int maxColumns,
-        int spinnerTick)
+        int spinnerTick,
+        bool showKeyHints = true)
     {
-        var cancelHint = progress.CanCancel && bindings.GetGesture(FileCommand.CancelOperation) is { } cancelGesture
+        var cancelHint = showKeyHints &&
+                         progress.CanCancel &&
+                         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CancelOperation) is { } cancelGesture
             ? $"{cancelGesture.Format()} Cancel"
             : null;
 

@@ -24,23 +24,29 @@ internal sealed class MainWindow : Runnable
     private bool _partialDraw;
     private bool _panesDirty;
     private bool _footerDirty;
+    private InputContext _lastHintsContext = InputContext.None;
+    private bool _selectingDrive;
 
+    internal event Action? DriveSelectionChanged;
     internal string? FooterText { get; private set; }
     internal bool IsDriveBarVisible => PaneLayout.Create(Viewport, _settings.ShowKeyHints).ShowDriveBar;
 
     public MainWindow(
         NavigationSession navigation,
         TerminalTheme theme,
-        TerminalSettings? settings = null,
+        TerminalSettings settings,
         IReadOnlySet<FileCommand>? availableCommands = null)
     {
         _navigation = navigation;
         _theme = theme;
-        _settings = settings ?? TerminalSettings.Default;
+        _settings = settings;
         _availableCommands = availableCommands ?? new HashSet<FileCommand>();
+        var retryKeyText = _settings.ShowKeyHints
+            ? _settings.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Refresh)?.Format()
+            : null;
         _driveBar = new DriveBarRenderer(this, theme);
-        _left = new DirectoryPaneRenderer(this, navigation.Left, theme);
-        _right = new DirectoryPaneRenderer(this, navigation.Right, theme);
+        _left = new DirectoryPaneRenderer(this, navigation.Left, theme, retryKeyText);
+        _right = new DirectoryPaneRenderer(this, navigation.Right, theme, retryKeyText);
         ViewportChanged += (_, _) =>
         {
             var layout = PaneLayout.Create(Viewport, _settings.ShowKeyHints);
@@ -51,6 +57,7 @@ internal sealed class MainWindow : Runnable
         Title = "Twyx";
         CanFocus = false;
         Arrangement = ViewArrangement.Fixed;
+        KeyBindings.Clear();
         SetScheme(new Scheme
         {
             Normal = theme.Text,
@@ -61,6 +68,12 @@ internal sealed class MainWindow : Runnable
 
     public void NavigationChanged()
     {
+        if (_selectingDrive != _navigation.DriveBar.IsSelecting)
+        {
+            _selectingDrive = _navigation.DriveBar.IsSelecting;
+            DriveSelectionChanged?.Invoke();
+        }
+
         _panesDirty = true;
         // Keep any pending full refresh. Multiple commands are compared with the last drawn frame.
         if (!NeedsDraw)
@@ -114,6 +127,9 @@ internal sealed class MainWindow : Runnable
         if (!layout.IsDrawable)
             return true;
 
+        var selectingDrive = layout.ShowDriveBar && _navigation.DriveBar.IsSelecting;
+        var hintsContext = selectingDrive ? InputContext.DriveSelector : InputContext.Pane;
+
         if (full)
             DrawFrame(layout);
 
@@ -122,7 +138,6 @@ internal sealed class MainWindow : Runnable
             if (layout.ShowDriveBar)
                 _driveBar.Draw(layout, _navigation.DriveBar, _navigation.Left.Path, _navigation.Right.Path, full);
 
-            var selectingDrive = layout.ShowDriveBar && _navigation.DriveBar.IsSelecting;
             _left.Draw(layout.Left, !selectingDrive && _navigation.Active == _navigation.Left, full);
             _right.Draw(layout.Right, !selectingDrive && _navigation.Active == _navigation.Right, full);
         }
@@ -130,8 +145,15 @@ internal sealed class MainWindow : Runnable
         if (drawFooter)
             DrawBottomBorder(layout);
 
-        if (full && layout.ShowKeyHints)
-            DrawHints(layout);
+        if (layout.ShowKeyHints && (full || hintsContext != _lastHintsContext))
+        {
+            DrawHints(layout, hintsContext);
+            _lastHintsContext = hintsContext;
+        }
+        else if (!layout.ShowKeyHints)
+        {
+            _lastHintsContext = InputContext.None;
+        }
 
         _viewport = Viewport;
         _contents = ScreenContents;
@@ -180,14 +202,14 @@ internal sealed class MainWindow : Runnable
         AddStr(4 + textCols, y, new string('─', trailing) + "┘");
     }
 
-    private void DrawHints(PaneLayout layout)
+    private void DrawHints(PaneLayout layout, InputContext context)
     {
         var y = layout.HintsRowY;
         using var _ = new ClipScope(this, new Rectangle(0, y, layout.ViewportWidth, 1));
         SetAttribute(_theme.Text);
         FillRect(new Rectangle(0, y, layout.ViewportWidth, 1), default(Rune));
 
-        var text = KeyHintsFormatter.Format(_settings.KeyBindings, _availableCommands, layout.ViewportWidth);
+        var text = KeyHintsFormatter.Format(_settings.KeyBindings, _availableCommands, layout.ViewportWidth, context);
         if (text.Length > 0)
             AddStr(0, y, text);
     }

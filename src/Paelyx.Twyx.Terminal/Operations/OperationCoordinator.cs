@@ -16,6 +16,7 @@ internal sealed class OperationCoordinator : IDisposable
     private readonly TerminalSettings _settings;
     private readonly IFileOperations _operations;
     private readonly IRecycleBin? _recycleBin;
+    private readonly IReadOnlySet<FileCommand> _availableCommands;
     private readonly Action<Action> _post;
     private readonly FileOperationRunner _runner;
     private readonly ModalDialogHost _modals;
@@ -36,7 +37,8 @@ internal sealed class OperationCoordinator : IDisposable
         TerminalSettings settings,
         IFileOperations operations,
         IRecycleBin? recycleBin,
-        Action<Action> post)
+        Action<Action> post,
+        IReadOnlySet<FileCommand>? availableCommands = null)
     {
         _app = app;
         _session = session;
@@ -44,9 +46,11 @@ internal sealed class OperationCoordinator : IDisposable
         _settings = settings;
         _operations = operations;
         _recycleBin = recycleBin;
+        _availableCommands = availableCommands ?? new HashSet<FileCommand>();
         _post = post;
         _modals = new ModalDialogHost(window.RequestFullRedraw);
         _runner = new FileOperationRunner(post, HandleProgress, HandleCompleted);
+        _window.DriveSelectionChanged += OnDriveSelectionChanged;
     }
 
     public bool IsOperationRunning => _runner.IsRunning;
@@ -116,8 +120,10 @@ internal sealed class OperationCoordinator : IDisposable
                 "Operation in Progress",
                 "A file operation is still running.\nCancel it and exit Twyx?",
                 confirmLabel: "Cancel and exit",
+                _settings,
                 cancelLabel: "Stay",
-                defaultToCancel: true);
+                defaultToCancel: true,
+                availableCommands: _availableCommands);
         }, suppressFlush: true);
         _exitDialogOpen = false;
 
@@ -170,7 +176,7 @@ internal sealed class OperationCoordinator : IDisposable
 
         string? submitted = null;
         _modals.Run(() =>
-            submitted = RenameDialog.Show(_app, ctx.ParentPath, ctx.OriginalName, ctx.IsDirectory, initialText, initialError));
+            submitted = RenameDialog.Show(_app, ctx.ParentPath, ctx.OriginalName, ctx.IsDirectory, _settings, initialText, initialError, _availableCommands));
 
         if (submitted is null)
             return;
@@ -207,8 +213,8 @@ internal sealed class OperationCoordinator : IDisposable
         _modals.Run(() =>
         {
             submitted = kind == FileOperationKind.CreateFile
-                ? NewFileDialog.Show(_app, ctx.TargetDirectory, initialText, initialError)
-                : NewFolderDialog.Show(_app, ctx.TargetDirectory, initialText, initialError);
+                ? NewFileDialog.Show(_app, ctx.TargetDirectory, _settings, initialText, initialError, _availableCommands)
+                : NewFolderDialog.Show(_app, ctx.TargetDirectory, _settings, initialText, initialError, _availableCommands);
         });
 
         if (submitted is null)
@@ -246,7 +252,9 @@ internal sealed class OperationCoordinator : IDisposable
                 selected.FullPath,
                 fixedBaseDir,
                 _operations.ProbePath,
-                _post);
+                _post,
+                _settings,
+                _availableCommands);
         });
 
         if (resolvedDestination is null)
@@ -304,8 +312,10 @@ internal sealed class OperationCoordinator : IDisposable
             label + "?",
             $"{message}\n\n{(target.IsDirectory ? "Folder" : "File")}: {Path.GetFileName(target.Path)}\n\n{target.Path}",
             confirmLabel: label,
+            _settings,
             cancelLabel: "Cancel",
-            defaultToCancel: true));
+            defaultToCancel: true,
+            availableCommands: _availableCommands));
         if (!confirmed)
             return;
 
@@ -351,6 +361,12 @@ internal sealed class OperationCoordinator : IDisposable
         DrawProgress();
     }
 
+    private void OnDriveSelectionChanged()
+    {
+        if (_latestProgress is not null && _statusTimeout is null)
+            DrawProgress();
+    }
+
     private void DrawProgress()
     {
         if (_latestProgress is not { } progress)
@@ -361,7 +377,8 @@ internal sealed class OperationCoordinator : IDisposable
 
         _spinnerTick++;
         var maxWidth = Math.Max(10, _window.Viewport.Width - 6);
-        var formatted = OperationProgressFormatter.FormatProgress(progress, _settings.KeyBindings, maxWidth, _spinnerTick);
+        var showCancelHint = _settings.ShowKeyHints && !_session.DriveBar.IsSelecting;
+        var formatted = OperationProgressFormatter.FormatProgress(progress, _settings.KeyBindings, maxWidth, _spinnerTick, showCancelHint);
         _window.SetFooterText(formatted);
     }
 
@@ -404,7 +421,7 @@ internal sealed class OperationCoordinator : IDisposable
         var (title, body) = OperationMessageFormatter.FormatErrorDialog(result);
         _modals.EnqueueOrRun(() =>
         {
-            _modals.Run(() => MessageDialog.Show(_app, title, body, result.RemainingPaths));
+            _modals.Run(() => MessageDialog.Show(_app, title, body, _settings, _availableCommands, result.RemainingPaths));
             TryFinishExit();
         });
     }
@@ -469,6 +486,7 @@ internal sealed class OperationCoordinator : IDisposable
     public void Dispose()
     {
         _disposed = true;
+        _window.DriveSelectionChanged -= OnDriveSelectionChanged;
         ClearStatusTimer();
         _runner.Dispose();
     }

@@ -28,16 +28,17 @@ public static class TerminalApp
 
     public static void Run(
         NavigationSession session,
-        TerminalSettings? settings = null,
+        TerminalSettings settings,
         IFileOperations? operations = null,
         IRecycleBin? recycleBin = null)
     {
-        var effectiveSettings = settings ?? TerminalSettings.Default;
+        ArgumentNullException.ThrowIfNull(settings);
+
         var availableCommands = ResolveAvailableCommands(operations, recycleBin);
         if (session.SupportsGoToPath)
             availableCommands.Add(FileCommand.GoToPath);
 
-        var theme = TerminalTheme.FromPalette(effectiveSettings.Colors);
+        var theme = TerminalTheme.FromPalette(settings.Colors);
         using var wakeup = new UiWakeup();
         var useConsole = OperatingSystem.IsWindows() && !Console.IsInputRedirected;
         using var app = useConsole
@@ -49,9 +50,9 @@ public static class TerminalApp
         if (app.Driver is { SupportsTrueColor: true } driver)
             driver.Force16Colors = false;
 
-        using var window = new MainWindow(session, theme, effectiveSettings, availableCommands);
+        using var window = new MainWindow(session, theme, settings, availableCommands);
         using var coordinator = operations is not null
-            ? new OperationCoordinator(app, session, window, effectiveSettings, operations, recycleBin, action => wakeup.Post(app, action))
+            ? new OperationCoordinator(app, session, window, settings, operations, recycleBin, action => wakeup.Post(app, action), availableCommands)
             : null;
         // The session stops posting callbacks before the window and app are disposed.
         // ReSharper disable AccessToDisposedClosure
@@ -64,7 +65,7 @@ public static class TerminalApp
 
             HandleMainWindowKeyDown(
                 key,
-                effectiveSettings.KeyBindings,
+                settings.KeyBindings,
                 availableCommands,
                 coordinator is not null,
                 () =>
@@ -78,7 +79,7 @@ public static class TerminalApp
                 fileCommand =>
                 {
                     if (fileCommand == FileCommand.GoToPath)
-                        RunModal(() => GoToPathDialog.Show(app, session));
+                        RunModal(() => GoToPathDialog.Show(app, session, settings, availableCommands));
                     else
                         coordinator?.HandleCommand(fileCommand);
                 },
@@ -88,7 +89,8 @@ public static class TerminalApp
                 () => _ = session.ConfirmDriveSelectionAsync(),
                 letter => _ = session.ConfirmDriveLetterAsync(letter),
                 session.CancelDriveSelection,
-                window.IsDriveBarVisible);
+                window.IsDriveBarVisible,
+                () => RunModal(() => KeybindingsHelpDialog.Show(app, settings, availableCommands)));
         };
 
         window.DrawComplete += OnFirstDraw;
@@ -118,7 +120,7 @@ public static class TerminalApp
             window.DrawComplete -= OnFirstDraw;
             _ = session.StartAsync(action => wakeup.Post(app, action), window.NavigationChanged);
 
-            if (effectiveSettings.Warning is { } warning)
+            if (settings.Warning is { } warning)
             {
                 wakeup.Post(app, () =>
                 {
@@ -128,7 +130,9 @@ public static class TerminalApp
                     void ShowWarning() => MessageDialog.Show(
                         app,
                         "Settings Warning",
-                        $"Settings warning for:\n{warning.Path}\n\nReason: {warning.Reason}{suffix}");
+                        $"Settings warning for:\n{warning.Path}\n\nReason:\n{warning.Reason}{suffix}",
+                        settings,
+                        availableCommands);
 
                     RunModal(ShowWarning);
                 });
@@ -151,64 +155,50 @@ public static class TerminalApp
         Action? onConfirmDriveSelection = null,
         Action<char>? onConfirmDriveLetter = null,
         Action? onCancelDriveSelection = null,
-        bool canSelectDrive = true)
+        bool canSelectDrive = true,
+        Action? onShowKeybindings = null)
     {
-        if (KeyboardInput.IsQuit(key))
-        {
-            key.Handled = true;
-            onQuit();
+        var resolution = MainWindowInputResolver.Resolve(
+            key,
+            bindings,
+            availableCommands,
+            hasCoordinator,
+            isSelectingDrive,
+            canSelectDrive);
+
+        if (!resolution.IsHandled)
             return;
-        }
 
-        if (KeyboardInput.GetDriveSelectorSide(key) is { } side)
+        key.Handled = true;
+        switch (resolution.Kind)
         {
-            key.Handled = true;
-            if (canSelectDrive)
-                onBeginDriveSelection?.Invoke(side);
-            return;
-        }
-
-        if (isSelectingDrive && canSelectDrive)
-        {
-            key.Handled = true;
-            if (!key.IsCtrl && !key.IsAlt && !key.IsShift)
-            {
-                switch (key.KeyCode)
-                {
-                    case KeyCode.Esc:
-                        onCancelDriveSelection?.Invoke();
-                        return;
-                    case KeyCode.CursorLeft:
-                        onMoveDriveSelection?.Invoke(-1);
-                        return;
-                    case KeyCode.CursorRight:
-                        onMoveDriveSelection?.Invoke(1);
-                        return;
-                    case KeyCode.Enter:
-                        onConfirmDriveSelection?.Invoke();
-                        return;
-                }
-
-                if (KeyboardInput.GetDriveLetter(key) is char letter)
-                    onConfirmDriveLetter?.Invoke(letter);
-            }
-
-            return;
-        }
-
-        if (KeyboardInput.GetNavigationCommand(key) is { } command)
-        {
-            key.Handled = true;
-            onNavigation(command);
-            return;
-        }
-
-        if (KeyboardInput.GetFileCommand(key, bindings) is { } fileCommand &&
-            (fileCommand == FileCommand.GoToPath || hasCoordinator) &&
-            (fileCommand == FileCommand.CancelOperation || availableCommands.Contains(fileCommand)))
-        {
-            key.Handled = true;
-            onFileCommand(fileCommand);
+            case MainWindowResolutionKind.Quit:
+                onQuit();
+                break;
+            case MainWindowResolutionKind.ShowKeybindings:
+                onShowKeybindings?.Invoke();
+                break;
+            case MainWindowResolutionKind.BeginDriveSelection:
+                onBeginDriveSelection?.Invoke(resolution.DriveSide!.Value);
+                break;
+            case MainWindowResolutionKind.MoveDriveSelection:
+                onMoveDriveSelection?.Invoke(resolution.DriveDelta);
+                break;
+            case MainWindowResolutionKind.ConfirmDriveSelection:
+                onConfirmDriveSelection?.Invoke();
+                break;
+            case MainWindowResolutionKind.ConfirmDriveLetter:
+                onConfirmDriveLetter?.Invoke(resolution.DriveLetter!.Value);
+                break;
+            case MainWindowResolutionKind.CancelDriveSelection:
+                onCancelDriveSelection?.Invoke();
+                break;
+            case MainWindowResolutionKind.Navigation:
+                onNavigation(resolution.Navigation!.Value);
+                break;
+            case MainWindowResolutionKind.FileCommand:
+                onFileCommand(resolution.FileCommand!.Value);
+                break;
         }
     }
 

@@ -89,8 +89,9 @@ public class TerminalLoopTests
         var batches = new Queue<string>(["\x1b[B\x1b[", "A\x1b[B"]);
         var queue = new ConcurrentQueue<char>();
         var processor = new AnsiInputProcessor(queue);
+        var bindings = TestSettings.DefaultBindings;
         var commands = new List<NavigationCommand?>();
-        processor.KeyDown += (_, key) => commands.Add(KeyboardInput.GetNavigationCommand(key));
+        processor.KeyDown += (_, key) => commands.Add(bindings.TryGetNavigationCommand(key, out var nav) ? nav : null);
 
         ConsoleInput.Pump(ready, batches.Dequeue, () => { }, queue, () =>
         {

@@ -32,22 +32,41 @@ internal static class SettingsParser
         "size"
     ];
 
+    public static TerminalSettings ParseEmbedded(string json, string path)
+    {
+        var parsed = ParseInternal(json, path, defaults: null, strictEmbedded: true);
+        return parsed;
+    }
+
     public static TerminalSettings Parse(
         string json,
         string path,
         TerminalSettings defaults,
+        bool strictEmbedded) =>
+        ParseInternal(json, path, defaults, strictEmbedded);
+
+    private static TerminalSettings ParseInternal(
+        string json,
+        string path,
+        TerminalSettings? defaults,
         bool strictEmbedded)
     {
-        Dictionary<string, string?>? rawKeybindings = null;
-        var showKeyHints = defaults.ShowKeyHints;
-        var colors = defaults.Colors;
+        var fallbackDefaults = defaults ?? new TerminalSettings(CommandKeyBindings.Empty, ShowKeyHints: true, Colors: ColorPalette.Default);
+        var showKeyHints = fallbackDefaults.ShowKeyHints;
+        var colors = fallbackDefaults.Colors;
+        Dictionary<string, KeybindingOverride>? rawKeybindings = null;
+        var hasKeybindings = false;
+        var hasUi = false;
         var hasColors = false;
+        var keybindingsSectionInvalid = false;
+        var warnings = new List<string>();
+
         try
         {
             using var document = JsonDocument.Parse(json, strictEmbedded ? EmbeddedOptions : UserOptions);
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
-                return Fallback(path, "Settings root must be a JSON object.", defaults);
+                return Fallback(path, "Settings root must be a JSON object.", fallbackDefaults);
 
             int? schemaVersion = null;
 
@@ -57,75 +76,119 @@ internal static class SettingsParser
                 {
                     case "schemaVersion":
                         if (!TryReadSchemaVersion(property.Value, out var version, out var versionError))
-                            return Fallback(path, versionError, defaults);
+                            return Fallback(path, versionError, fallbackDefaults);
                         schemaVersion = version;
                         break;
 
                     case "keybindings":
-                        if (!TryReadKeybindings(property.Value, out rawKeybindings, out var bindingsReadError))
-                            return Fallback(path, bindingsReadError, defaults);
+                        hasKeybindings = true;
+                        if (!TryReadKeybindingsSection(property.Value, strictEmbedded, out rawKeybindings, out var bindingsError))
+                        {
+                            if (strictEmbedded)
+                                return Fallback(path, bindingsError!, fallbackDefaults);
+
+                            keybindingsSectionInvalid = true;
+                            warnings.Add($"{bindingsError} Using default keybindings.");
+                        }
                         break;
 
                     case "ui":
-                        if (!TryReadUiSettings(property.Value, ref showKeyHints, out var uiError))
-                            return Fallback(path, uiError, defaults);
+                        hasUi = true;
+                        var candidateShowHints = showKeyHints;
+                        if (!TryReadUiSection(property.Value, ref candidateShowHints, out var uiError))
+                        {
+                            if (strictEmbedded)
+                                return Fallback(path, uiError!, fallbackDefaults);
+
+                            warnings.Add($"{uiError} Using default UI settings.");
+                        }
+                        else
+                        {
+                            showKeyHints = candidateShowHints;
+                        }
                         break;
 
                     case "colors":
-                        if (!TryReadColors(property.Value, defaults.Colors, strictEmbedded, out colors, out var colorsError))
-                            return Fallback(path, colorsError, defaults);
                         hasColors = true;
+                        if (!TryReadColorsSection(property.Value, fallbackDefaults.Colors, strictEmbedded, out var parsedColors, out var colorsError))
+                        {
+                            if (strictEmbedded)
+                                return Fallback(path, colorsError!, fallbackDefaults);
+
+                            warnings.Add($"{colorsError} Using default colors.");
+                        }
+                        else
+                        {
+                            colors = parsedColors;
+                        }
                         break;
 
                     default:
-                        return Fallback(path, $"Unknown property '{property.Name}'.", defaults);
+                        if (strictEmbedded)
+                            return Fallback(path, $"Unknown property '{property.Name}'.", fallbackDefaults);
+
+                        warnings.Add($"Unknown top-level property '{property.Name}' was ignored.");
+                        break;
                 }
             }
 
             if (schemaVersion is null)
-                return Fallback(path, "Missing required property 'schemaVersion'.", defaults);
+                return Fallback(path, "Missing required property 'schemaVersion'.", fallbackDefaults);
 
             if (schemaVersion != SupportedSchemaVersion)
             {
                 return Fallback(
                     path,
                     string.Create(CultureInfo.InvariantCulture, $"Unsupported schemaVersion {schemaVersion}. Expected {SupportedSchemaVersion}."),
-                    defaults);
+                    fallbackDefaults);
             }
 
-            if (strictEmbedded && !hasColors)
-                return Fallback(path, "Missing 'colors' in embedded defaults.", defaults);
+            if (strictEmbedded)
+            {
+                if (!hasKeybindings)
+                    return Fallback(path, "Missing 'keybindings' in embedded defaults.", fallbackDefaults);
+                if (!hasUi)
+                    return Fallback(path, "Missing 'ui' in embedded defaults.", fallbackDefaults);
+                if (!hasColors)
+                    return Fallback(path, "Missing 'colors' in embedded defaults.", fallbackDefaults);
+            }
         }
         catch (JsonException ex)
         {
-            return Fallback(path, FormatJsonSyntaxError(ex), defaults);
+            return Fallback(path, FormatJsonSyntaxError(ex), fallbackDefaults);
         }
         catch (InvalidOperationException) when (!strictEmbedded)
         {
             // Escaped unpaired surrogates can fail either during parsing or lazy string decoding.
-            return Fallback(path, "Invalid Unicode in JSON property name or value.", defaults);
+            return Fallback(path, "Invalid Unicode in JSON property name or value.", fallbackDefaults);
         }
 
-        if (!TryBuildKeyBindings(
-            rawKeybindings,
-            defaults,
-            strictEmbedded,
-            out var bindings,
-            out var bindingsError,
-            out var nonFatalWarning))
+        CommandKeyBindings bindings;
+        if (strictEmbedded)
         {
-            return Fallback(path, bindingsError, defaults);
+            if (!CommandKeyBindings.TryBuildStrict(rawKeybindings!, out var strictBindings, out var strictError))
+                return Fallback(path, strictError, fallbackDefaults);
+            bindings = strictBindings;
+        }
+        else if (keybindingsSectionInvalid)
+        {
+            bindings = fallbackDefaults.KeyBindings;
+        }
+        else
+        {
+            bindings = CommandKeyBindings.Build(rawKeybindings, fallbackDefaults.KeyBindings, out var bindingWarnings);
+            warnings.AddRange(bindingWarnings);
         }
 
-        return new TerminalSettings(
-            bindings,
-            showKeyHints,
-            nonFatalWarning is not null ? new SettingsWarning(path, nonFatalWarning, UsedDefaults: false) : null,
-            colors);
+        var warning = warnings.Count > 0
+            ? new SettingsWarning(path, string.Join("\n", warnings), UsedDefaults: false)
+            : null;
+
+        return new TerminalSettings(bindings, showKeyHints, warning, colors);
     }
 
     public static TerminalSettings Fallback(string path, string reason, TerminalSettings defaults) =>
-        defaults with { Warning = new SettingsWarning(path, reason) };
+        defaults with { Warning = new SettingsWarning(path, reason, UsedDefaults: true) };
 
     private static bool TryReadSchemaVersion(
         JsonElement value,
@@ -143,9 +206,10 @@ internal static class SettingsParser
         return true;
     }
 
-    private static bool TryReadKeybindings(
+    private static bool TryReadKeybindingsSection(
         JsonElement value,
-        [NotNullWhen(true)] out Dictionary<string, string?>? rawKeybindings,
+        bool strictEmbedded,
+        [NotNullWhen(true)] out Dictionary<string, KeybindingOverride>? rawKeybindings,
         [NotNullWhen(false)] out string? error)
     {
         if (value.ValueKind != JsonValueKind.Object)
@@ -155,30 +219,67 @@ internal static class SettingsParser
             return false;
         }
 
-        rawKeybindings = new Dictionary<string, string?>(StringComparer.Ordinal);
+        rawKeybindings = new Dictionary<string, KeybindingOverride>(StringComparer.Ordinal);
         foreach (var binding in value.EnumerateObject())
         {
-            if (binding.Value.ValueKind == JsonValueKind.Null)
-            {
-                rawKeybindings[binding.Name] = null;
-            }
-            else if (binding.Value.ValueKind == JsonValueKind.String)
-            {
-                rawKeybindings[binding.Name] = binding.Value.GetString();
-            }
-            else
+            var entry = ParseKeybindingEntry(binding.Name, binding.Value);
+            if (strictEmbedded && entry.IsInvalid)
             {
                 rawKeybindings = null;
-                error = $"Keybinding '{binding.Name}' must be a string or null.";
+                error = entry.Error ?? $"Invalid keybinding for '{binding.Name}'.";
                 return false;
             }
+
+            rawKeybindings[binding.Name] = entry;
         }
 
         error = null;
         return true;
     }
 
-    private static bool TryReadUiSettings(
+    private static KeybindingOverride ParseKeybindingEntry(string name, JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Null)
+            return KeybindingOverride.Disabled;
+
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            var rawText = value.GetString();
+            if (!KeyGesture.TryParse(rawText, out var gesture, out var parseError))
+                return KeybindingOverride.Invalid($"Invalid keybinding for '{name}': {parseError} '{name}' was left unbound.");
+
+            return KeybindingOverride.Valid([gesture]);
+        }
+
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            var list = new List<KeyGesture>();
+            var seen = new HashSet<KeyGesture>();
+            foreach (var item in value.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String)
+                    return KeybindingOverride.Invalid($"Keybinding '{name}' array elements must be strings; '{name}' was left unbound.");
+
+                var rawText = item.GetString();
+                if (!KeyGesture.TryParse(rawText, out var gesture, out var parseError))
+                    return KeybindingOverride.Invalid($"Invalid keybinding in '{name}': {parseError} '{name}' was left unbound.");
+
+                if (!seen.Add(gesture))
+                    return KeybindingOverride.Invalid($"Duplicate shortcut '{gesture.Format()}' in '{name}'; '{name}' was left unbound.");
+
+                list.Add(gesture);
+            }
+
+            if (list.Count == 0)
+                return KeybindingOverride.Invalid($"Keybinding '{name}' must not be an empty array (use null to disable); '{name}' was left unbound.");
+
+            return KeybindingOverride.Valid(list);
+        }
+
+        return KeybindingOverride.Invalid($"Keybinding '{name}' must be a string, a non-empty array of strings, or null; '{name}' was left unbound.");
+    }
+
+    private static bool TryReadUiSection(
         JsonElement value,
         ref bool showKeyHints,
         [NotNullWhen(false)] out string? error)
@@ -212,7 +313,7 @@ internal static class SettingsParser
         return true;
     }
 
-    private static bool TryReadColors(
+    private static bool TryReadColorsSection(
         JsonElement value,
         ColorPalette basePalette,
         bool strictEmbedded,
@@ -278,30 +379,6 @@ internal static class SettingsParser
 
         error = null;
         return true;
-    }
-
-    private static bool TryBuildKeyBindings(
-        Dictionary<string, string?>? rawKeybindings,
-        TerminalSettings defaults,
-        bool strictEmbedded,
-        [NotNullWhen(true)] out CommandKeyBindings? bindings,
-        [NotNullWhen(false)] out string? error,
-        out string? nonFatalWarning)
-    {
-        nonFatalWarning = null;
-        if (strictEmbedded)
-        {
-            if (rawKeybindings is null)
-            {
-                bindings = null;
-                error = "Missing 'keybindings' in embedded defaults.";
-                return false;
-            }
-
-            return CommandKeyBindings.TryBuildStrict(rawKeybindings, out bindings, out error);
-        }
-
-        return CommandKeyBindings.TryBuild(rawKeybindings, out bindings, out error, out nonFatalWarning, defaults.KeyBindings);
     }
 
     private static string FormatJsonSyntaxError(JsonException ex)

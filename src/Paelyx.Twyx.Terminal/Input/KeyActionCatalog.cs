@@ -1,0 +1,209 @@
+using System.Collections.Frozen;
+using System.Diagnostics.CodeAnalysis;
+using Paelyx.Twyx.Application.Navigation;
+using Terminal.Gui.Drivers;
+using Terminal.Gui.Input;
+using Terminal.Gui.Views;
+
+namespace Paelyx.Twyx.Terminal.Input;
+
+public static class KeyActionCatalog
+{
+    public static IReadOnlyList<InputContext> LeafContexts { get; } =
+    [
+        InputContext.Pane,
+        InputContext.DriveSelector,
+        InputContext.DialogButton,
+        InputContext.DialogTextField,
+        InputContext.DialogList,
+        InputContext.GoToPath
+    ];
+
+    public static IReadOnlyList<KeyHelpGroup> HelpGroups { get; } =
+    [
+        KeyHelpGroup.General,
+        KeyHelpGroup.Navigation,
+        KeyHelpGroup.FileOperations,
+        KeyHelpGroup.DriveSelector,
+        KeyHelpGroup.Dialogs,
+        KeyHelpGroup.GoToPath,
+        KeyHelpGroup.ScrollableLists
+    ];
+
+    public static IReadOnlyList<KeyActionDescriptor> All { get; } = BuildCatalog();
+
+    private static readonly FrozenDictionary<string, KeyActionDescriptor> ById =
+        All.ToFrozenDictionary(static d => d.Id, StringComparer.Ordinal);
+
+    private static readonly FrozenDictionary<KeyAction, KeyActionDescriptor> ByAction =
+        All.ToFrozenDictionary(static d => d.Action);
+
+    private static readonly FrozenDictionary<FileCommand, KeyAction> ByFileCommand =
+        All.Where(static d => d.FileCommand is not null)
+           .ToFrozenDictionary(static d => d.FileCommand!.Value, static d => d.Action);
+
+    private static readonly FrozenDictionary<NavigationCommand, KeyAction> ByNavigationCommand =
+        All.Where(static d => d.NavigationCommand is not null)
+           .ToFrozenDictionary(static d => d.NavigationCommand!.Value, static d => d.Action);
+
+    private static readonly FrozenSet<KeyGesture> NativeTextFieldEditingGestures = BuildNativeTextFieldEditingGestures();
+
+    public static bool TryGetById(string id, [NotNullWhen(true)] out KeyActionDescriptor? descriptor) =>
+        ById.TryGetValue(id, out descriptor);
+
+    public static KeyActionDescriptor GetDescriptor(KeyAction action) => ByAction[action];
+
+    public static KeyAction GetAction(FileCommand command) => ByFileCommand[command];
+
+    public static KeyAction GetAction(NavigationCommand command) => ByNavigationCommand[command];
+
+    public static string GetContextDisplayName(InputContext context) => context switch
+    {
+        InputContext.Pane => "Pane",
+        InputContext.DriveSelector => "Drive selector",
+        InputContext.DialogButton => "Dialog buttons",
+        InputContext.DialogTextField => "Dialog text field",
+        InputContext.DialogList => "Scrollable list",
+        InputContext.GoToPath => "Go to path",
+        _ => context.ToString()
+    };
+
+    public static string GetHelpGroupDisplayName(KeyHelpGroup group) => group switch
+    {
+        KeyHelpGroup.General => "General",
+        KeyHelpGroup.Navigation => "Pane Navigation",
+        KeyHelpGroup.FileOperations => "File Operations",
+        KeyHelpGroup.DriveSelector => "Drive Selector",
+        KeyHelpGroup.Dialogs => "Dialogs",
+        KeyHelpGroup.GoToPath => "Go to Path",
+        KeyHelpGroup.ScrollableLists => "Scrollable Lists & Help",
+        _ => group.ToString()
+    };
+
+    public static bool IsReservedForTextEditing(KeyGesture gesture)
+    {
+        // Printable ASCII letters, digits, and space (unmodified or Shift-only) are text input.
+        if (!gesture.Ctrl && !gesture.Alt)
+        {
+            var code = (uint)gesture.Key;
+            if (code is >= 'A' and <= 'Z' or >= '0' and <= '9' || gesture.Key == KeyCode.Space)
+                return true;
+        }
+
+        return NativeTextFieldEditingGestures.Contains(gesture);
+    }
+
+    private static FrozenSet<KeyGesture> BuildNativeTextFieldEditingGestures()
+    {
+        var reserved = new HashSet<KeyGesture>();
+        using var field = new TextField();
+        foreach (var (key, binding) in field.KeyBindings.GetBindings())
+        {
+            // TwyxDialog.ConfigureTextField removes Enter -> Command.Accept so dialogSubmit/goToPathSubmit owns it.
+            if (binding.Commands.Length == 1 && binding.Commands[0] == Command.Accept)
+                continue;
+
+            var physical = KeyGesture.NormalizePhysicalKey(key);
+            if (physical == KeyCode.Null)
+                continue;
+
+            reserved.Add(new KeyGesture(physical, key.IsCtrl, key.IsAlt, key.IsShift));
+        }
+
+        return reserved.ToFrozenSet();
+    }
+
+    private static KeyActionDescriptor[] BuildCatalog()
+    {
+        var list = new List<KeyActionDescriptor>(84)
+        {
+            // General
+            new(KeyAction.ShowKeybindings, "showKeybindings", "Show keyboard shortcuts", InputContext.All, KeyHelpGroup.General, HintLabel: "Help", HintCompactLabel: "Help", HintShortLabel: "Help"),
+            new(KeyAction.Quit, "quit", "Quit Twyx", InputContext.Pane | InputContext.DriveSelector, KeyHelpGroup.General),
+
+            // Pane navigation
+            new(KeyAction.MoveUp, "moveUp", "Move cursor up", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Up),
+            new(KeyAction.MoveDown, "moveDown", "Move cursor down", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Down),
+            new(KeyAction.MoveHome, "moveHome", "Jump to first item", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Home),
+            new(KeyAction.MoveEnd, "moveEnd", "Jump to last item", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.End),
+            new(KeyAction.PageUp, "pageUp", "Move one page up", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.PageUp),
+            new(KeyAction.PageDown, "pageDown", "Move one page down", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.PageDown),
+            new(KeyAction.SwitchPane, "switchPane", "Switch active pane", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SwitchPane),
+            new(KeyAction.Open, "open", "Open folder", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Open),
+            new(KeyAction.Parent, "parent", "Go to parent folder", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Parent),
+            new(KeyAction.Expand, "expand", "Expand folder branch", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Expand),
+            new(KeyAction.Collapse, "collapse", "Collapse folder branch", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Collapse),
+            new(KeyAction.BranchUp, "branchUp", "Jump to previous branch", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.BranchUp),
+            new(KeyAction.BranchDown, "branchDown", "Jump to next branch", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.BranchDown),
+            new(KeyAction.Refresh, "refresh", "Refresh pane or retry", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Refresh),
+            new(KeyAction.SortByName, "sortByName", "Sort by name", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortByName, HintLabel: "Sort name", HintCompactLabel: "Name", HintShortLabel: "Name"),
+            new(KeyAction.SortByType, "sortByType", "Sort by type", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortByType, HintLabel: "Sort type", HintCompactLabel: "Type", HintShortLabel: "Type"),
+            new(KeyAction.SortByDate, "sortByDate", "Sort by date", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortByDate, HintLabel: "Sort date", HintCompactLabel: "Date", HintShortLabel: "Date"),
+            new(KeyAction.SortBySize, "sortBySize", "Sort by size", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortBySize, HintLabel: "Sort size", HintCompactLabel: "Size", HintShortLabel: "Size"),
+
+            // File operations (preserve all 9 existing action IDs)
+            new(KeyAction.GoToPath, "goToPath", "Go to path", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.GoToPath, HintLabel: "Go to path", HintCompactLabel: "Path", HintShortLabel: "Path"),
+            new(KeyAction.Rename, "rename", "Rename selected item", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Rename, HintLabel: "Rename", HintCompactLabel: "Rename", HintShortLabel: "Ren"),
+            new(KeyAction.Copy, "copy", "Copy selected item", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Copy, HintLabel: "Copy", HintCompactLabel: "Copy", HintShortLabel: "Cp"),
+            new(KeyAction.Move, "move", "Move selected item", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Move, HintLabel: "Move", HintCompactLabel: "Move", HintShortLabel: "Mv"),
+            new(KeyAction.NewFolder, "newFolder", "Create new folder", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.NewFolder, HintLabel: "New folder", HintCompactLabel: "Folder", HintShortLabel: "Folder"),
+            new(KeyAction.Recycle, "recycle", "Move selected item to Recycle Bin", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Recycle, HintLabel: "Recycle", HintCompactLabel: "Recycle", HintShortLabel: "Rec"),
+            new(KeyAction.DeletePermanently, "deletePermanently", "Delete selected item permanently", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.DeletePermanently, HintLabel: "Delete", HintCompactLabel: "Delete", HintShortLabel: "Del"),
+            new(KeyAction.NewFile, "newFile", "Create new file", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.NewFile, HintLabel: "New file", HintCompactLabel: "File", HintShortLabel: "File"),
+            new(KeyAction.CancelOperation, "cancelOperation", "Cancel active file operation", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.CancelOperation),
+
+            // Drive selector
+            new(KeyAction.SelectLeftDrive, "selectLeftDrive", "Select left pane drive", InputContext.Pane | InputContext.DriveSelector, KeyHelpGroup.DriveSelector, DriveSide: PaneSide.Left),
+            new(KeyAction.SelectRightDrive, "selectRightDrive", "Select right pane drive", InputContext.Pane | InputContext.DriveSelector, KeyHelpGroup.DriveSelector, DriveSide: PaneSide.Right),
+            new(KeyAction.DrivePrevious, "drivePrevious", "Highlight previous drive", InputContext.DriveSelector, KeyHelpGroup.DriveSelector),
+            new(KeyAction.DriveNext, "driveNext", "Highlight next drive", InputContext.DriveSelector, KeyHelpGroup.DriveSelector),
+            new(KeyAction.DriveConfirm, "driveConfirm", "Open highlighted drive", InputContext.DriveSelector, KeyHelpGroup.DriveSelector),
+            new(KeyAction.DriveCancel, "driveCancel", "Cancel drive selection", InputContext.DriveSelector, KeyHelpGroup.DriveSelector),
+        };
+
+        for (var i = 0; i < 26; i++)
+        {
+            var letter = (char)('A' + i);
+            var action = (KeyAction)((int)KeyAction.DriveA + i);
+            list.Add(new(
+                action,
+                $"drive{letter}",
+                $"Open drive {letter}:",
+                InputContext.DriveSelector,
+                KeyHelpGroup.DriveSelector,
+                DriveLetter: letter));
+        }
+
+        // Dialogs
+        list.AddRange(
+        [
+            new(KeyAction.DialogNextControl, "dialogNextControl", "Next dialog control", InputContext.DialogButton | InputContext.DialogTextField | InputContext.DialogList, KeyHelpGroup.Dialogs),
+            new(KeyAction.DialogPreviousControl, "dialogPreviousControl", "Previous dialog control", InputContext.DialogButton | InputContext.DialogTextField | InputContext.DialogList, KeyHelpGroup.Dialogs),
+            new(KeyAction.DialogPreviousButton, "dialogPreviousButton", "Previous dialog button", InputContext.DialogButton, KeyHelpGroup.Dialogs),
+            new(KeyAction.DialogNextButton, "dialogNextButton", "Next dialog button", InputContext.DialogButton, KeyHelpGroup.Dialogs),
+            new(KeyAction.DialogActivate, "dialogActivate", "Activate focused button", InputContext.DialogButton, KeyHelpGroup.Dialogs),
+            new(KeyAction.DialogSubmit, "dialogSubmit", "Submit dialog text field", InputContext.DialogTextField, KeyHelpGroup.Dialogs),
+            new(KeyAction.ShowFullPath, "showFullPath", "Show full path preview", InputContext.DialogTextField | InputContext.DialogButton, KeyHelpGroup.Dialogs),
+            new(KeyAction.DialogCancel, "dialogCancel", "Cancel or close dialog", InputContext.AllDialogs, KeyHelpGroup.Dialogs),
+
+            // Go to path
+            new(KeyAction.GoToPathPreviousMatch, "goToPathPreviousMatch", "Previous matching folder", InputContext.GoToPath, KeyHelpGroup.GoToPath),
+            new(KeyAction.GoToPathNextMatch, "goToPathNextMatch", "Next matching folder", InputContext.GoToPath, KeyHelpGroup.GoToPath),
+            new(KeyAction.GoToPathPageUp, "goToPathPageUp", "Previous page of matches", InputContext.GoToPath, KeyHelpGroup.GoToPath),
+            new(KeyAction.GoToPathPageDown, "goToPathPageDown", "Next page of matches", InputContext.GoToPath, KeyHelpGroup.GoToPath),
+            new(KeyAction.GoToPathComplete, "goToPathComplete", "Complete selected folder", InputContext.GoToPath, KeyHelpGroup.GoToPath),
+            new(KeyAction.GoToPathSubmit, "goToPathSubmit", "Go to entered path", InputContext.GoToPath, KeyHelpGroup.GoToPath),
+
+            // Scrollable lists (messages & help)
+            new(KeyAction.ListUp, "listUp", "Scroll list up", InputContext.DialogList, KeyHelpGroup.ScrollableLists),
+            new(KeyAction.ListDown, "listDown", "Scroll list down", InputContext.DialogList, KeyHelpGroup.ScrollableLists),
+            new(KeyAction.ListPageUp, "listPageUp", "Scroll list one page up", InputContext.DialogList, KeyHelpGroup.ScrollableLists),
+            new(KeyAction.ListPageDown, "listPageDown", "Scroll list one page down", InputContext.DialogList, KeyHelpGroup.ScrollableLists),
+            new(KeyAction.ListHome, "listHome", "Scroll to top of list", InputContext.DialogList, KeyHelpGroup.ScrollableLists),
+            new(KeyAction.ListEnd, "listEnd", "Scroll to bottom of list", InputContext.DialogList, KeyHelpGroup.ScrollableLists),
+            new(KeyAction.ListClose, "listClose", "Close dialog from list", InputContext.DialogList, KeyHelpGroup.ScrollableLists)
+        ]);
+
+        return list.ToArray();
+    }
+}

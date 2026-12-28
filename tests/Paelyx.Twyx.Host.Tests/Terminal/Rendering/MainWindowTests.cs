@@ -30,8 +30,8 @@ public class MainWindowTests : IDisposable
     {
         _app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
         _session = new NavigationSession(@"C:\files", (_, _) => _reads.Dequeue());
-        _window = new MainWindow(_session, TerminalTheme.Default) { App = _app };
-        _reference = new MainWindow(_session, TerminalTheme.Default) { App = _app };
+        _window = new MainWindow(_session, TerminalTheme.Default, TestSettings.Default) { App = _app };
+        _reference = new MainWindow(_session, TerminalTheme.Default, TestSettings.Default) { App = _app };
     }
 
     [Fact]
@@ -83,7 +83,7 @@ public class MainWindowTests : IDisposable
     [Fact]
     public async Task Draw_WithShowKeyHintsDisabledReturnsExtraRowToListsAndKeepsFooter()
     {
-        var noHints = TerminalSettings.Default with { ShowKeyHints = false };
+        var noHints = TestSettings.Default with { ShowKeyHints = false };
         using var window = new MainWindow(_session, TerminalTheme.Default, noHints) { App = _app };
         using var reference = new MainWindow(_session, TerminalTheme.Default, noHints) { App = _app };
 
@@ -110,8 +110,8 @@ public class MainWindowTests : IDisposable
         var actual = buffer.Contents!;
         Array.Clear(buffer.DirtyLines);
         for (var y = 0; y < buffer.Rows; y++)
-        for (var x = 0; x < buffer.Cols; x++)
-            actual[y, x].IsDirty = false;
+            for (var x = 0; x < buffer.Cols; x++)
+                actual[y, x].IsDirty = false;
 
         window.SetClipToScreen();
         window.Draw();
@@ -624,8 +624,8 @@ public class MainWindowTests : IDisposable
     public async Task Draw_UsesOverriddenPaletteColorForFoldersAndDimmedHiddenFolders()
     {
         var customTheme = TerminalTheme.FromPalette(ColorPalette.Default with { Directory = new(0x80, 0xC8, 0xFF) });
-        using var customWindow = new MainWindow(_session, customTheme) { App = _app };
-        using var customReference = new MainWindow(_session, customTheme) { App = _app };
+        using var customWindow = new MainWindow(_session, customTheme, TestSettings.Default) { App = _app };
+        using var customReference = new MainWindow(_session, customTheme, TestSettings.Default) { App = _app };
 
         var driver = _app.Driver!;
         driver.SetScreenSize(120, 10);
@@ -713,8 +713,8 @@ public class MainWindowTests : IDisposable
         var actual = buffer.Contents!;
         Array.Clear(buffer.DirtyLines);
         for (var y = 0; y < buffer.Rows; y++)
-        for (var x = 0; x < buffer.Cols; x++)
-            actual[y, x].IsDirty = false;
+            for (var x = 0; x < buffer.Cols; x++)
+                actual[y, x].IsDirty = false;
 
         _window.SetClipToScreen();
         _window.Draw();
@@ -738,12 +738,12 @@ public class MainWindowTests : IDisposable
         actual.GetLength(0).Should().Be(expected.GetLength(0));
         actual.GetLength(1).Should().Be(expected.GetLength(1));
         for (var y = 0; y < buffer.Rows; y++)
-        for (var x = 0; x < buffer.Cols; x++)
-        {
-            var a = actual[y, x];
-            var b = expected[y, x];
-            (a.Grapheme, a.Attribute).Should().Be((b.Grapheme, b.Attribute), $"Cell ({x}, {y})");
-        }
+            for (var x = 0; x < buffer.Cols; x++)
+            {
+                var a = actual[y, x];
+                var b = expected[y, x];
+                (a.Grapheme, a.Attribute).Should().Be((b.Grapheme, b.Attribute), $"Cell ({x}, {y})");
+            }
     }
 
     public void Dispose()

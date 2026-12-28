@@ -18,7 +18,7 @@ public class NameDialogsTests
     public void NewFolderDialog_ArrowsMoveCaretInFieldAndCycleOnlyBetweenButtons()
     {
         using var app = CreateApp();
-        using var dialog = new NewFolderDialog(@"D:\Work", "Draft");
+        using var dialog = new NewFolderDialog(@"D:\Work", TestSettings.Default, "Draft");
 
         app.Invoke(() =>
         {
@@ -47,7 +47,7 @@ public class NameDialogsTests
     public void NewFolderDialog_UsesPaneColorsForContentBorderAndSelection()
     {
         using var app = CreateApp();
-        using var dialog = new NewFolderDialog(@"D:\Work");
+        using var dialog = new NewFolderDialog(@"D:\Work", TestSettings.Default);
         var theme = TerminalTheme.Default;
 
         app.Invoke(() =>
@@ -73,7 +73,7 @@ public class NameDialogsTests
     public void RenameDialog_PreservesStemSelectionOnOpenAndReplacesStemOnTyping()
     {
         using var app = CreateApp();
-        using var dialog = new RenameDialog(@"D:\Work", "отчёт👩‍💻.txt", isDirectory: false);
+        using var dialog = new RenameDialog(@"D:\Work", "отчёт👩‍💻.txt", isDirectory: false, TestSettings.Default);
 
         app.Invoke(() =>
         {
@@ -95,7 +95,7 @@ public class NameDialogsTests
     public void RenameDialog_UnchangedNameClosesWithoutSubmitting()
     {
         using var app = CreateApp();
-        using var dialog = new RenameDialog(@"D:\Work", "file.txt", isDirectory: false);
+        using var dialog = new RenameDialog(@"D:\Work", "file.txt", isDirectory: false, TestSettings.Default);
 
         app.Invoke(() => app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter)));
         app.Run(dialog);
@@ -107,7 +107,7 @@ public class NameDialogsTests
     public void RenameDialog_ReservedNameShowsErrorAndKeepsInput()
     {
         using var app = CreateApp();
-        using var dialog = new RenameDialog(@"D:\Work", "file.txt", isDirectory: false);
+        using var dialog = new RenameDialog(@"D:\Work", "file.txt", isDirectory: false, TestSettings.Default);
 
         app.Invoke(() =>
         {
@@ -126,7 +126,7 @@ public class NameDialogsTests
     public void NewFileDialog_PlaceholderDoesNotLeakIntoValueAndEmptyDoesNotSubmit()
     {
         using var app = CreateApp();
-        using var dialog = new NewFileDialog(@"D:\Work\Projects");
+        using var dialog = new NewFileDialog(@"D:\Work\Projects", TestSettings.Default);
 
         app.Invoke(() =>
         {
@@ -150,7 +150,7 @@ public class NameDialogsTests
     public void NewFolderDialog_SubmitsCyrillicNameWithSpaceAndDotVerbatim()
     {
         using var app = CreateApp();
-        using var dialog = new NewFolderDialog(@"D:\Work");
+        using var dialog = new NewFolderDialog(@"D:\Work", TestSettings.Default);
 
         app.Invoke(() =>
         {
@@ -169,7 +169,7 @@ public class NameDialogsTests
     public void NewFolderDialog_InvalidNameKeepsFocusAndInput(string name, string expectedError)
     {
         using var app = CreateApp();
-        using var dialog = new NewFolderDialog(@"D:\Work");
+        using var dialog = new NewFolderDialog(@"D:\Work", TestSettings.Default);
 
         app.Invoke(() =>
         {
@@ -188,7 +188,7 @@ public class NameDialogsTests
     public void NewFolderDialog_EscCancelsValidName()
     {
         using var app = CreateApp();
-        using var dialog = new NewFolderDialog(@"D:\Work");
+        using var dialog = new NewFolderDialog(@"D:\Work", TestSettings.Default);
 
         app.Invoke(() =>
         {

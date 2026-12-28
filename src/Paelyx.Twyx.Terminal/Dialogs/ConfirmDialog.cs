@@ -1,4 +1,6 @@
+using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Rendering;
+using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.App;
 using Terminal.Gui.Views;
 
@@ -15,8 +17,10 @@ internal sealed class ConfirmDialog : TwyxDialog
         string cancelLabel,
         bool defaultToCancel,
         int width,
-        int height)
-        : base(title, width, height)
+        int height,
+        TerminalSettings settings,
+        IReadOnlySet<FileCommand>? availableCommands)
+        : base(title, width, height, settings, availableCommands)
     {
         var confirmButton = new Button { Text = confirmLabel };
         var cancelButton = new Button { Text = cancelLabel };
@@ -25,14 +29,14 @@ internal sealed class ConfirmDialog : TwyxDialog
         {
             args.Handled = true;
             _confirmed = true;
-            App?.RequestStop();
+            RequestClose();
         };
 
         cancelButton.Accepting += (_, args) =>
         {
             args.Handled = true;
             _confirmed = false;
-            App?.RequestStop();
+            RequestClose();
         };
 
         AddMessage(wrappedLines, height);
@@ -59,15 +63,26 @@ internal sealed class ConfirmDialog : TwyxDialog
         string title,
         string message,
         string confirmLabel,
+        TerminalSettings settings,
         string cancelLabel = "Cancel",
-        bool defaultToCancel = true)
+        bool defaultToCancel = true,
+        IReadOnlySet<FileCommand>? availableCommands = null)
     {
         var width = ComputeWidth(app, preferredMax: 74, minWidth: 28);
         var innerWidth = Math.Max(10, width - 6);
         var lines = TerminalText.Wrap(message, innerWidth);
         var height = ComputeHeight(app, lines.Count);
 
-        using var dialog = new ConfirmDialog(title, lines, confirmLabel, cancelLabel, defaultToCancel, width, height);
+        using var dialog = new ConfirmDialog(
+            title,
+            lines,
+            confirmLabel,
+            cancelLabel,
+            defaultToCancel,
+            width,
+            height,
+            settings,
+            availableCommands);
         app.Run(dialog);
         return dialog._confirmed;
     }

@@ -1,9 +1,10 @@
 using System.Collections.ObjectModel;
 using System.Drawing;
+using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Rendering;
+using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.App;
 using Terminal.Gui.Drawing;
-using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
 using Terminal.Gui.ViewBase;
 using Terminal.Gui.Views;
@@ -15,16 +16,37 @@ internal abstract class TwyxDialog : Dialog
     // Border and shadow occupy three rows, the button area three more, and the message starts at Y = 1.
     private const int MessageOverhead = 7;
     private static readonly Rectangle DefaultScreen = new(0, 0, 80, 24);
-    protected int InnerWidth { get; }
+    private static readonly HashSet<FileCommand> EmptyCommands = [];
 
-    protected TwyxDialog(string title, int width, int height)
+    private List<(int Row, string Text)> _messageCaptions = [];
+    private int _nestedModalDepth;
+    private bool _closeRequested;
+
+    protected int InnerWidth { get; }
+    protected TerminalSettings Settings { get; }
+    protected IReadOnlySet<FileCommand> AvailableCommands { get; }
+    protected virtual bool AllowHelpDialog => true;
+    protected bool IsNestedModalOpen => _nestedModalDepth > 0;
+    protected bool IsCloseRequested => _closeRequested;
+
+    protected TwyxDialog(
+        string title,
+        int width,
+        int height,
+        TerminalSettings settings,
+        IReadOnlySet<FileCommand>? availableCommands = null)
     {
         Title = title;
         Width = width;
         InnerWidth = width - 6;
         Height = height;
+        Settings = settings;
+        AvailableCommands = availableCommands ?? EmptyCommands;
         Arrangement = ViewArrangement.Fixed;
         BorderStyle = LineStyle.Single;
+
+        // Remove built-in Dialog/Runnable Enter/Space bindings so all dialog actions come solely from Settings.KeyBindings.
+        KeyBindings.Clear();
 
         var theme = TerminalTheme.Default;
         SetScheme(new Scheme
@@ -63,21 +85,81 @@ internal abstract class TwyxDialog : Dialog
         return InnerWidth - caption.Length - 1;
     }
 
+    protected void ConfigureTextField(TextField input)
+    {
+        // Keep native text editing keys, but remove built-in Enter->Accept so submit uses Settings.KeyBindings.
+        input.KeyBindings.Remove(Key.Enter);
+        input.KeyDown += HandleFocusedControlKeyDown;
+    }
+
+    private bool HandleListViewKeyDown(Key key)
+    {
+        if (TryHandleBeforeDispatch(key))
+            return true;
+
+        var context = ResolveInputContext();
+        return Settings.KeyBindings.TryGetAction(context, key, out var action) &&
+               TryDispatchAction(action);
+    }
+
+    private void HandleFocusedControlKeyDown(object? sender, Key key)
+    {
+        if (TryHandleBeforeDispatch(key))
+        {
+            key.Handled = true;
+            return;
+        }
+
+        var context = ResolveInputContext();
+        if (Settings.KeyBindings.TryGetAction(context, key, out var action) &&
+            TryDispatchAction(action))
+        {
+            key.Handled = true;
+        }
+    }
+
+    private sealed class DialogListView : ListView
+    {
+        private readonly Func<Key, bool> _handleKey;
+
+        public DialogListView(Func<Key, bool> handleKey)
+        {
+            _handleKey = handleKey;
+            KeyBindings.Clear();
+        }
+
+        protected override bool OnKeyDown(Key key) => _handleKey(key) || base.OnKeyDown(key);
+    }
+
     protected void AddActionButton(Button button)
     {
+        // Remove built-in Enter/Space bindings so button activation uses Settings.KeyBindings.
+        button.KeyBindings.Clear();
+
         // None keeps the spacing below and between buttons that MessageOverhead accounts for.
         button.ShadowStyle = ShadowStyles.None;
         AddButton(button);
+        ClearAncestorKeyBindings(button);
 
         // Dialog marks the last button as default. Only the focused button should look selected.
         button.IsDefault = false;
         DefaultAcceptView = Buttons[0];
     }
 
-    protected void AddMessage(IReadOnlyList<string> wrappedLines, int height)
+    private void ClearAncestorKeyBindings(View view)
+    {
+        for (var current = view.SuperView; current is not null; current = current.SuperView)
+        {
+            current.KeyBindings.Clear();
+            if (ReferenceEquals(current, this))
+                break;
+        }
+    }
+
+    protected View AddMessage(IReadOnlyList<string> wrappedLines, int height, bool alwaysScrollable = false)
     {
         View message;
-        if (wrappedLines.Count <= height - MessageOverhead)
+        if (!alwaysScrollable && wrappedLines.Count <= height - MessageOverhead)
         {
             var label = new Label
             {
@@ -90,7 +172,7 @@ internal abstract class TwyxDialog : Dialog
         }
         else
         {
-            var list = new ListView { CanFocus = true };
+            var list = new DialogListView(HandleListViewKeyDown) { CanFocus = true };
             list.SetScheme(GetScheme() with { Active = TerminalTheme.Default.Text });
             list.SetSource(new ObservableCollection<string>(wrappedLines));
             message = list;
@@ -100,10 +182,15 @@ internal abstract class TwyxDialog : Dialog
         message.Y = 1;
         message.Width = Dim.Fill(1);
         message.Height = Dim.Fill();
-        var captions = FindMessageCaptions(wrappedLines);
-        if (captions.Count > 0)
-            message.DrawComplete += (_, _) => DrawMessageCaptions(message, captions);
+        _messageCaptions = FindMessageCaptions(wrappedLines);
+        message.DrawComplete += (_, _) => DrawMessageCaptions(message, _messageCaptions);
         Add(message);
+        return message;
+    }
+
+    protected void UpdateMessageCaptions(IReadOnlyList<string> wrappedLines)
+    {
+        _messageCaptions = FindMessageCaptions(wrappedLines);
     }
 
     private static List<(int Row, string Text)> FindMessageCaptions(IReadOnlyList<string> lines)
@@ -126,6 +213,9 @@ internal abstract class TwyxDialog : Dialog
 
     private static void DrawMessageCaptions(View message, List<(int Row, string Text)> captions)
     {
+        if (captions.Count == 0)
+            return;
+
         var viewport = message.Viewport;
         if (viewport.X != 0)
             return;
@@ -144,59 +234,266 @@ internal abstract class TwyxDialog : Dialog
 
     protected string? FullPathPreview { get; set; }
 
-    protected static string FormatPathPreview(string path, int width)
+    protected string FormatPathPreview(string path, int width)
     {
         if (TerminalText.MeasureColumns(path) <= width)
             return path;
 
-        var hint = width < 24 ? " [F3]" : " [F3 Full path]";
-        return TerminalText.Clip(path, width - hint.Length, keepEnd: true) + hint;
+        // The same preview stays visible when focus moves between the field and the buttons.
+        if (!Settings.ShowKeyHints || GetSharedPreviewGesture() is not { } fullPathGesture)
+            return TerminalText.Clip(path, width, keepEnd: true);
+
+        var key = fullPathGesture.Format();
+        var longHint = $" [{key} Full path]";
+        var shortHint = $" [{key}]";
+        var longWidth = TerminalText.MeasureColumns(longHint);
+        var shortWidth = TerminalText.MeasureColumns(shortHint);
+
+        var hint = width >= 24 && width - longWidth >= 4
+            ? longHint
+            : width - shortWidth >= 4
+                ? shortHint
+                : "";
+
+        return hint.Length == 0
+            ? TerminalText.Clip(path, width, keepEnd: true)
+            : TerminalText.Clip(path, width - TerminalText.MeasureColumns(hint), keepEnd: true) + hint;
     }
 
-    protected virtual void OnCancelRequested()
+    private KeyGesture? GetSharedPreviewGesture()
     {
-        App?.RequestStop();
+        var bindings = Settings.KeyBindings;
+        foreach (var gesture in bindings.GetGestures(InputContext.DialogTextField, KeyAction.ShowFullPath))
+            if (bindings.TryGetAction(InputContext.DialogButton, gesture, out var action) && action == KeyAction.ShowFullPath)
+                return gesture;
+
+        return null;
+    }
+
+    protected virtual InputContext ResolveInputContext() => MostFocused switch
+    {
+        TextField => InputContext.DialogTextField,
+        ListView => InputContext.DialogList,
+        _ => InputContext.DialogButton
+    };
+
+    protected virtual bool TryHandleBeforeDispatch(Key key) => false;
+
+    protected virtual bool OnFieldSubmitRequested() => false;
+
+    protected virtual bool TryHandleDialogAction(KeyAction action) => false;
+
+    protected virtual void OnCancelRequested() => RequestClose();
+
+    protected void RequestClose()
+    {
+        _closeRequested = true;
+        if (_nestedModalDepth > 0)
+            return;
+
+        App?.RequestStop(this);
     }
 
     protected override bool OnKeyDownNotHandled(Key key)
     {
-        if (key.KeyCode is KeyCode.CursorLeft or KeyCode.CursorRight && MostFocused is Button focused)
-        {
-            var buttons = Buttons;
-            var index = Array.IndexOf(buttons, focused);
-            if (index >= 0)
-            {
-                var step = key.KeyCode == KeyCode.CursorRight ? 1 : -1;
-                buttons[(index + step + buttons.Length) % buttons.Length].SetFocus();
-                return true;
-            }
-        }
+        // TextField and ListView focus states are resolved once in their KeyDown handlers before built-in control handlers.
+        if (MostFocused is TextField or ListView)
+            return base.OnKeyDownNotHandled(key);
 
-        if (key.KeyCode == KeyCode.F3 && FullPathPreview is { } path && App is { } app)
-        {
-            MessageDialog.Show(app, "Full path", path);
-            SetNeedsDraw();
+        if (TryHandleBeforeDispatch(key))
             return true;
-        }
 
-        if (key.KeyCode == KeyCode.Esc && !key.IsCtrl && !key.IsAlt && !key.IsShift)
+        var context = ResolveInputContext();
+        if (Settings.KeyBindings.TryGetAction(context, key, out var action) &&
+            TryDispatchAction(action))
         {
-            OnCancelRequested();
-            return true;
-        }
-
-        if (key.KeyCode == KeyCode.Tab && !key.IsCtrl && !key.IsAlt)
-        {
-            AdvanceFocus(NavigationDirection.Forward, TabBehavior.TabStop);
-            return true;
-        }
-
-        if ((key.KeyCode & ~KeyCode.ShiftMask) == KeyCode.Tab && key.IsShift && !key.IsCtrl && !key.IsAlt)
-        {
-            AdvanceFocus(NavigationDirection.Backward, TabBehavior.TabStop);
             return true;
         }
 
         return base.OnKeyDownNotHandled(key);
+    }
+
+    private bool TryDispatchAction(KeyAction action)
+    {
+        switch (action)
+        {
+            case KeyAction.ShowKeybindings:
+                if (_closeRequested || !AllowHelpDialog || App is not { } helpApp)
+                    return true;
+
+                RunNestedModal(() => KeybindingsHelpDialog.Show(helpApp, Settings, AvailableCommands));
+                return true;
+
+            case KeyAction.ShowFullPath:
+                if (_closeRequested || FullPathPreview is not { } path || App is not { } pathApp)
+                    return false;
+
+                RunNestedModal(() => MessageDialog.Show(pathApp, "Full path", path, Settings, AvailableCommands));
+                return true;
+
+            case KeyAction.DialogCancel:
+                OnCancelRequested();
+                return true;
+
+            case KeyAction.DialogNextControl:
+                AdvanceFocus(NavigationDirection.Forward, TabBehavior.TabStop);
+                return true;
+
+            case KeyAction.DialogPreviousControl:
+                AdvanceFocus(NavigationDirection.Backward, TabBehavior.TabStop);
+                return true;
+
+            case KeyAction.DialogPreviousButton:
+                return MoveButtonFocus(-1);
+
+            case KeyAction.DialogNextButton:
+                return MoveButtonFocus(1);
+
+            case KeyAction.DialogActivate:
+                if (MostFocused is Button focusedButton)
+                {
+                    focusedButton.InvokeCommand(Command.Accept);
+                    return true;
+                }
+                return false;
+
+            case KeyAction.DialogSubmit:
+                return OnFieldSubmitRequested();
+
+            case KeyAction.ListUp:
+                if (MostFocused is ListView upList)
+                {
+                    upList.MoveUp();
+                    return true;
+                }
+                return false;
+
+            case KeyAction.ListDown:
+                if (MostFocused is ListView downList)
+                {
+                    downList.MoveDown();
+                    return true;
+                }
+                return false;
+
+            case KeyAction.ListPageUp:
+                if (MostFocused is ListView pageUpList)
+                {
+                    pageUpList.MovePageUp();
+                    return true;
+                }
+                return false;
+
+            case KeyAction.ListPageDown:
+                if (MostFocused is ListView pageDownList)
+                {
+                    pageDownList.MovePageDown();
+                    return true;
+                }
+                return false;
+
+            case KeyAction.ListHome:
+                if (MostFocused is ListView homeList)
+                {
+                    homeList.MoveHome();
+                    return true;
+                }
+                return false;
+
+            case KeyAction.ListEnd:
+                if (MostFocused is ListView endList)
+                {
+                    endList.MoveEnd();
+                    return true;
+                }
+                return false;
+
+            case KeyAction.ListClose:
+                if (MostFocused is ListView)
+                {
+                    if (DefaultAcceptView is Button defaultButton)
+                        defaultButton.InvokeCommand(Command.Accept);
+                    else
+                        OnCancelRequested();
+                    return true;
+                }
+                return false;
+
+            default:
+                return TryHandleDialogAction(action);
+        }
+    }
+
+    private bool MoveButtonFocus(int step)
+    {
+        if (MostFocused is not Button focused)
+            return false;
+
+        var buttons = Buttons;
+        var index = Array.IndexOf(buttons, focused);
+        if (index < 0)
+            return false;
+
+        buttons[(index + step + buttons.Length) % buttons.Length].SetFocus();
+        return true;
+    }
+
+    private void RunNestedModal(Action show)
+    {
+        var previousFocus = MostFocused;
+        string? previousText = null;
+        int? selectedStart = null;
+        int? insertionPoint = null;
+        if (previousFocus is TextField tf)
+        {
+            previousText = tf.Text;
+            selectedStart = tf.SelectedStart;
+            insertionPoint = tf.InsertionPoint;
+        }
+
+        _nestedModalDepth++;
+        try
+        {
+            show();
+        }
+        finally
+        {
+            _nestedModalDepth--;
+        }
+
+        if (_closeRequested || !IsRunning)
+        {
+            if (_nestedModalDepth == 0)
+                App?.RequestStop(this);
+            return;
+        }
+
+        if (previousFocus is not null && previousFocus.CanFocus)
+        {
+            int? targetSelectedStart = null;
+            int? targetCaret = null;
+            if (previousFocus is TextField tfAfter)
+            {
+                if (string.Equals(tfAfter.Text, previousText, StringComparison.Ordinal))
+                {
+                    targetSelectedStart = selectedStart;
+                    targetCaret = insertionPoint;
+                }
+                else
+                {
+                    targetSelectedStart = tfAfter.SelectedStart;
+                    targetCaret = tfAfter.InsertionPoint;
+                }
+            }
+
+            previousFocus.SetFocus();
+            if (previousFocus is TextField restoredTf && targetSelectedStart is int selStart && targetCaret is int caret)
+            {
+                restoredTf.SelectedStart = selStart;
+                restoredTf.InsertionPoint = caret;
+            }
+        }
+
+        SetNeedsDraw();
     }
 }

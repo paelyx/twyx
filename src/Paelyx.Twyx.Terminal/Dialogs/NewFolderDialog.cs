@@ -1,3 +1,5 @@
+using Paelyx.Twyx.Terminal.Input;
+using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.App;
 using Terminal.Gui.Views;
 
@@ -7,9 +9,11 @@ internal sealed class NewFolderDialog : NamePromptDialog
 {
     internal NewFolderDialog(
         string parentPath,
+        TerminalSettings settings,
         string? initialText = null,
         string? initialError = null,
-        int width = 66)
+        int width = 66,
+        IReadOnlySet<FileCommand>? availableCommands = null)
         : base(
             "New folder",
             "Create",
@@ -18,19 +22,23 @@ internal sealed class NewFolderDialog : NamePromptDialog
             {
                 Text = initialText ?? ""
             },
+            settings,
             initialError,
-            width)
+            width,
+            availableCommands)
     {
     }
 
     public static string? Show(
         IApplication app,
         string parentPath,
+        TerminalSettings settings,
         string? initialText = null,
-        string? initialError = null)
+        string? initialError = null,
+        IReadOnlySet<FileCommand>? availableCommands = null)
     {
         var width = ComputeWidth(app, preferredMax: 70, minWidth: 28);
-        using var dialog = new NewFolderDialog(parentPath, initialText, initialError, width);
+        using var dialog = new NewFolderDialog(parentPath, settings, initialText, initialError, width, availableCommands);
         app.Run(dialog);
         return dialog.SubmittedName;
     }

@@ -1,5 +1,7 @@
 using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Rendering;
+using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.App;
 using Terminal.Gui.Drawing;
 using Terminal.Gui.Drivers;
@@ -28,12 +30,19 @@ internal sealed class GoToPathDialog : TwyxDialog
 
     internal TextField InputField { get; }
     internal string Message => _message.Text;
+    internal string HelpText => _help.Text;
 
-    internal GoToPathDialog(PathNavigation navigation, int width = 76, int rows = 7)
-        : base("Go to path", width, rows + 7)
+    internal GoToPathDialog(
+        PathNavigation navigation,
+        TerminalSettings settings,
+        int width = 76,
+        int rows = 7,
+        IReadOnlySet<FileCommand>? availableCommands = null)
+        : base("Go to path", width, rows + 7, settings, availableCommands)
     {
         _navigation = navigation;
         InputField = new TextField { X = 1, Y = 1, Width = Dim.Fill(1), Text = navigation.BasePath };
+        ConfigureTextField(InputField);
         Add(InputField);
         _message = AddLine(2);
         _message.SetScheme(new Scheme { Normal = TerminalTheme.Default.Accent });
@@ -45,7 +54,11 @@ internal sealed class GoToPathDialog : TwyxDialog
         _help.SetScheme(new Scheme { Normal = TerminalTheme.Default.Title });
         UpdateHelp();
 
-        InputField.KeyDown += HandleKey;
+        InputField.KeyDown += (_, key) =>
+        {
+            if (_closed)
+                key.Handled = true;
+        };
         InputField.TextChanged += (_, _) => Search();
         IsRunningChanged += (_, args) =>
         {
@@ -76,55 +89,68 @@ internal sealed class GoToPathDialog : TwyxDialog
         return line;
     }
 
-    private void HandleKey(object? sender, Key key)
+    protected override InputContext ResolveInputContext() => InputContext.GoToPath;
+
+    protected override bool TryHandleBeforeDispatch(Key key)
     {
         if (_closed)
+            return true;
+
+        // Preserve native caret-to-start behavior when the entire path is initially selected.
+        if (key.KeyCode == KeyCode.CursorLeft &&
+            !key.IsCtrl && !key.IsAlt && !key.IsShift &&
+            InputField.SelectedStart >= 0 &&
+            InputField.SelectedText == InputField.Text)
         {
-            key.Handled = true;
-            return;
+            InputField.SelectedStart = -1;
+            InputField.InsertionPoint = 0;
+            return true;
         }
 
-        switch (key.KeyCode)
+        return false;
+    }
+
+    protected override bool TryHandleDialogAction(KeyAction action)
+    {
+        if (_closed)
+            return true;
+
+        switch (action)
         {
-            case KeyCode.CursorLeft when InputField.SelectedStart >= 0 && InputField.SelectedText == InputField.Text:
-                InputField.SelectedStart = -1;
-                InputField.InsertionPoint = 0;
-                break;
-            case KeyCode.CursorUp:
-            case KeyCode.CursorDown:
-            case KeyCode.PageUp:
-            case KeyCode.PageDown:
-                if (_matches.Length > 0)
-                {
-                    var delta = key.KeyCode switch
-                    {
-                        KeyCode.CursorUp => -1,
-                        KeyCode.PageUp => -_rows.Length,
-                        KeyCode.PageDown => _rows.Length,
-                        _ => 1
-                    };
-                    _selected = Math.Clamp(_selected + delta, 0, _matches.Length - 1);
-                    RenderMatches();
-                }
-                break;
-            case KeyCode.Tab:
+            case KeyAction.GoToPathPreviousMatch:
+                MoveSelection(-1);
+                return true;
+            case KeyAction.GoToPathNextMatch:
+                MoveSelection(1);
+                return true;
+            case KeyAction.GoToPathPageUp:
+                MoveSelection(-_rows.Length);
+                return true;
+            case KeyAction.GoToPathPageDown:
+                MoveSelection(_rows.Length);
+                return true;
+            case KeyAction.GoToPathComplete:
                 if (_searching)
                     _completeOnArrival = true;
                 else if (!_submitting)
                     Complete();
-                break;
-            case KeyCode.Enter:
+                return true;
+            case KeyAction.GoToPathSubmit:
                 if (!_submitting)
                     Submit();
-                break;
-            case KeyCode.Esc:
-                OnCancelRequested();
-                break;
+                return true;
             default:
-                return;
+                return false;
         }
+    }
 
-        key.Handled = true;
+    private void MoveSelection(int delta)
+    {
+        if (_matches.Length == 0)
+            return;
+
+        _selected = Math.Clamp(_selected + delta, 0, _matches.Length - 1);
+        RenderMatches();
     }
 
     protected override void OnCancelRequested() => CloseDialog();
@@ -132,7 +158,7 @@ internal sealed class GoToPathDialog : TwyxDialog
     private void CloseDialog()
     {
         StopNavigation();
-        App?.RequestStop();
+        RequestClose();
     }
 
     private void StopNavigation()
@@ -204,9 +230,58 @@ internal sealed class GoToPathDialog : TwyxDialog
 
     private void UpdateHelp()
     {
-        var prefix = _matches.Length > _rows.Length ? $"{_selected + 1}/{_matches.Length}    PgUp/PgDn    " : "";
-        _help.Text = TerminalText.Clip(prefix + "↑ ↓ Select    Tab Complete    Enter Go    Esc Cancel", InnerWidth);
+        var parts = new List<string>(6);
+        var hasPages = _matches.Length > _rows.Length;
+        if (hasPages)
+            parts.Add($"{_selected + 1}/{_matches.Length}");
+
+        if (Settings.ShowKeyHints)
+        {
+            var bindings = Settings.KeyBindings;
+            if (hasPages)
+            {
+                var pageKeys = FormatPair(
+                    bindings.GetPrimaryGesture(InputContext.GoToPath, KeyAction.GoToPathPageUp),
+                    bindings.GetPrimaryGesture(InputContext.GoToPath, KeyAction.GoToPathPageDown),
+                    "/");
+                if (pageKeys is not null)
+                    parts.Add(pageKeys);
+            }
+
+            var selectKeys = FormatPair(
+                bindings.GetPrimaryGesture(InputContext.GoToPath, KeyAction.GoToPathPreviousMatch),
+                bindings.GetPrimaryGesture(InputContext.GoToPath, KeyAction.GoToPathNextMatch),
+                "/");
+            if (selectKeys is not null)
+                parts.Add($"{selectKeys} Select");
+
+            if (bindings.GetPrimaryGesture(InputContext.GoToPath, KeyAction.GoToPathComplete) is { } complete)
+                parts.Add($"{complete.Format()} Complete");
+
+            if (bindings.GetPrimaryGesture(InputContext.GoToPath, KeyAction.GoToPathSubmit) is { } submit)
+                parts.Add($"{submit.Format()} Go");
+
+            if (bindings.GetPrimaryGesture(InputContext.GoToPath, KeyAction.DialogCancel) is { } cancel)
+                parts.Add($"{cancel.Format()} Cancel");
+
+            if (bindings.GetPrimaryGesture(InputContext.GoToPath, KeyAction.ShowKeybindings) is { } help)
+                parts.Add($"{help.Format()} Help");
+        }
+
+        var text = string.Join("   ", parts);
+        if (TerminalText.MeasureColumns(text) > InnerWidth)
+            text = string.Join("  ", parts);
+        _help.Text = TerminalText.Clip(text, InnerWidth);
     }
+
+    private static string? FormatPair(KeyGesture? first, KeyGesture? second, string separator) =>
+        (first, second) switch
+        {
+            ({ } a, { } b) => $"{a.Format()}{separator}{b.Format()}",
+            ({ } a, null) => a.Format(),
+            (null, { } b) => b.Format(),
+            _ => null
+        };
 
     private void Submit()
     {
@@ -238,7 +313,11 @@ internal sealed class GoToPathDialog : TwyxDialog
         });
     }
 
-    public static void Show(IApplication app, NavigationSession session)
+    public static void Show(
+        IApplication app,
+        NavigationSession session,
+        TerminalSettings settings,
+        IReadOnlySet<FileCommand>? availableCommands = null)
     {
         var width = ComputeWidth(app, preferredMax: 84, minWidth: 28);
         var rows = Math.Clamp((app.Driver?.Screen.Height ?? 24) - 9, 1, 7);
@@ -246,7 +325,7 @@ internal sealed class GoToPathDialog : TwyxDialog
         if (navigation is null)
             return;
 
-        using var dialog = new GoToPathDialog(navigation, width, rows);
+        using var dialog = new GoToPathDialog(navigation, settings, width, rows, availableCommands);
         app.Run(dialog);
     }
 }
