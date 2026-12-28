@@ -104,6 +104,7 @@ internal static class DeleteEngine
                     deletedCount: deletedCount,
                     stoppedPath: item.FullPath,
                     cancelled: true,
+                    sourceInvalidated: RootInvalidated(),
                     failedPhase: FileOperationPhase.Deleting);
             }
 

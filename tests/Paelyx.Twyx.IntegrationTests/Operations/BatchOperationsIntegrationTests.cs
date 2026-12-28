@@ -393,10 +393,12 @@ public class BatchOperationsIntegrationTests : IDisposable
     }
 
     [Theory]
-    [InlineData(1, true)]
-    [InlineData(2, true)]
-    [InlineData(2, false)]
-    public async Task PermanentDelete_AfterFirstFileInvalidatesOnlyAReplacedRoot(int fileCount, bool replace)
+    [InlineData(1, true, false)]
+    [InlineData(2, true, false)]
+    [InlineData(2, false, false)]
+    [InlineData(1, true, true)]
+    [InlineData(1, false, true)]
+    public async Task PermanentDelete_AfterFirstFileInvalidatesOnlyAReplacedRoot(int fileCount, bool replace, bool cancel)
     {
         var folder = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "folder")).FullName;
         for (var n = 0; n < fileCount; n++)
@@ -415,6 +417,7 @@ public class BatchOperationsIntegrationTests : IDisposable
 
         var snapshot = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.DeletePermanently, true).Batch!.Prepare();
         var plan = BatchDeletionPreparer.Prepare(snapshot, _ops, _ => { }, default).PreparedBatchDeletion!;
+        using var cancellation = new CancellationTokenSource();
         FileStream? held = null;
         var result = BatchOperationExecutor.ExecuteDeletion(plan, _ops, null, progress =>
         {
@@ -427,18 +430,40 @@ public class BatchOperationsIntegrationTests : IDisposable
                 Directory.CreateDirectory(folder);
                 File.WriteAllText(Path.Combine(folder, "replacement"), "keep");
             }
-            else
+            else if (!cancel)
                 held = File.OpenRead(Directory.GetFiles(folder).Single());
-        }, default);
+
+            if (cancel)
+                cancellation.Cancel();
+        }, cancellation.Token);
 
         using var lockStream = held;
         var batch = result.BatchResult!;
         batch.PartialCount.Should().Be(1);
-        batch.Items.Single().Result!.SourceInvalidated.Should().Be(replace);
+        var partial = batch.Items.Single().Result!;
+        partial.SourceInvalidated.Should().Be(replace);
+        partial.Cancelled.Should().Be(cancel);
+        partial.DeletedCount.Should().Be(1);
+        partial.FailedPhase.Should().Be(FileOperationPhase.Deleting);
+        if (cancel)
+        {
+            partial.StoppedPath.Should().Be(folder);
+            partial.RefreshPlan!.DeletedPaths.Should().Equal(Path.Combine(folder, "file0"));
+        }
+
         session.ApplyBatchMarkReconciliation(batch);
         await session.RefreshAfterOperationAsync(result.RefreshPlan!);
-        foreach (var pane in new[] { session.Left, session.Right })
-            pane.MarkCount.Should().Be(replace ? 0 : 2);
+        for (var pane = 0; pane < 2; pane++)
+        {
+            session.Active.MarkCount.Should().Be(replace ? 0 : fileCount);
+            var retry = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.DeletePermanently, true).Batch;
+            if (replace)
+                retry.Should().BeNull();
+            else
+                retry!.Prepare().EffectiveTargets.Should().ContainSingle().Which.SourcePath.Should().Be(folder);
+            await session.ExecuteAsync(NavigationCommand.SwitchPane);
+        }
+
         if (replace)
             File.ReadAllText(Path.Combine(folder, "replacement")).Should().Be("keep");
     }
