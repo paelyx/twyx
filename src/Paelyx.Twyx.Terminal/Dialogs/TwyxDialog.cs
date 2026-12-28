@@ -441,7 +441,7 @@ internal abstract class TwyxDialog : Dialog
         if (MostFocused is not Button focused)
             return false;
 
-        var buttons = Buttons;
+        var buttons = Buttons.Where(button => button.Visible && button.Enabled).ToArray();
         var index = Array.IndexOf(buttons, focused);
         if (index < 0)
             return false;

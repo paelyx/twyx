@@ -5,8 +5,8 @@ namespace Paelyx.Twyx.Application.Navigation;
 
 internal sealed class PaneMarks
 {
-    private readonly Dictionary<string, PaneMark> _byExactPath = new(StringComparer.Ordinal);
-    private readonly List<string> _order = [];
+    private Dictionary<string, PaneMark> _byExactPath = new(StringComparer.Ordinal);
+    private List<string> _order = [];
     private long _nextMarkId;
 
     public long Version { get; private set; }
@@ -21,9 +21,6 @@ internal sealed class PaneMarks
         var normalized = PathComparison.Normalize(fullPath);
         return _byExactPath.TryGetValue(normalized, out var mark) && mark.IsDirectory == isDirectory;
     }
-
-    public bool ContainsExact(string normalizedPath) =>
-        _byExactPath.ContainsKey(normalizedPath);
 
     public IReadOnlyList<PaneMark> Snapshot()
     {
@@ -51,28 +48,6 @@ internal sealed class PaneMarks
 
         var mark = new PaneMark(++_nextMarkId, normalized, isDirectory);
         _byExactPath[normalized] = mark;
-        _order.Add(normalized);
-        Version++;
-        return true;
-    }
-
-    public bool Add(string fullPath, bool isDirectory)
-    {
-        var normalized = PathComparison.Normalize(fullPath);
-        if (normalized.Length == 0)
-            return false;
-
-        if (_byExactPath.TryGetValue(normalized, out var existing))
-        {
-            if (existing.IsDirectory == isDirectory)
-                return false;
-
-            _byExactPath[normalized] = new PaneMark(++_nextMarkId, normalized, isDirectory);
-            Version++;
-            return true;
-        }
-
-        _byExactPath[normalized] = new PaneMark(++_nextMarkId, normalized, isDirectory);
         _order.Add(normalized);
         Version++;
         return true;
@@ -123,21 +98,10 @@ internal sealed class PaneMarks
         if (_byExactPath.Count == 0 || markIds.Count == 0)
             return false;
 
-        var removed = false;
-        for (var i = _order.Count - 1; i >= 0; i--)
-        {
-            var path = _order[i];
-            if (_byExactPath.TryGetValue(path, out var mark) && markIds.Contains(mark.Id))
-            {
-                _byExactPath.Remove(path);
-                _order.RemoveAt(i);
-                removed = true;
-            }
-        }
-
-        if (removed)
+        var removed = _order.RemoveAll(path => markIds.Contains(_byExactPath[path].Id) && _byExactPath.Remove(path));
+        if (removed > 0)
             Version++;
-        return removed;
+        return removed > 0;
     }
 
     public bool RemoveConfirmedDeletedSubtrees(IReadOnlyCollection<string> deletedPaths)
@@ -145,129 +109,53 @@ internal sealed class PaneMarks
         if (_byExactPath.Count == 0 || deletedPaths.Count == 0)
             return false;
 
-        var normalizedDeleted = new List<string>(deletedPaths.Count);
-        foreach (var path in deletedPaths)
+        var deleted = deletedPaths.Select(PathComparison.Normalize).ToHashSet(StringComparer.Ordinal);
+        var removed = _order.RemoveAll(path =>
         {
-            var norm = PathComparison.Normalize(path);
-            if (norm.Length > 0)
-                normalizedDeleted.Add(norm);
-        }
-
-        if (normalizedDeleted.Count == 0)
-            return false;
-
-        var removed = false;
-        for (var i = _order.Count - 1; i >= 0; i--)
-        {
-            var path = _order[i];
-            foreach (var deleted in normalizedDeleted)
+            for (var current = path; current is not null; current = PathComparison.GetParentPath(current))
             {
-                if (IsExactSameOrDescendant(path, deleted))
-                {
-                    _byExactPath.Remove(path);
-                    _order.RemoveAt(i);
-                    removed = true;
-                    break;
-                }
+                if (deleted.Contains(current))
+                    return _byExactPath.Remove(path);
             }
-        }
 
-        if (removed)
+            return false;
+        });
+
+        if (removed > 0)
             Version++;
-        return removed;
+        return removed > 0;
     }
 
-    public bool ApplyPathRename(PathRename rename)
+    public bool ApplyPathRewrites(PathRewriteIndex index, string root)
     {
-        if (_byExactPath.Count == 0)
+        if (IsEmpty)
             return false;
 
+        root = PathComparison.Normalize(root);
         var changed = false;
-        var updatedOrder = new List<string>(_order.Count);
-        var updatedMap = new Dictionary<string, PaneMark>(_byExactPath.Count, StringComparer.Ordinal);
-
+        var updated = new Dictionary<string, PaneMark>(Count, StringComparer.Ordinal);
+        var order = new List<string>(Count);
         foreach (var path in _order)
         {
             var mark = _byExactPath[path];
-            if (PathComparison.TryRewritePrefix(mark.NormalizedPath, rename.OldPath, rename.NewPath, out var rewritten))
+            if (index.TryRewrite(path, out var rewritten))
             {
-                var normalized = PathComparison.Normalize(rewritten);
-                if (!string.Equals(normalized, mark.NormalizedPath, StringComparison.Ordinal))
-                    changed = true;
+                changed = true;
+                if (rewritten == root || !PathComparison.IsExactSameOrDescendant(rewritten, root))
+                    continue;
 
-                if (updatedMap.TryAdd(normalized, mark with { NormalizedPath = normalized }))
-                    updatedOrder.Add(normalized);
-                else
-                    changed = true;
+                mark = mark with { NormalizedPath = rewritten };
             }
-            else if (updatedMap.TryAdd(mark.NormalizedPath, mark))
-            {
-                updatedOrder.Add(mark.NormalizedPath);
-            }
+
+            if (updated.TryAdd(mark.NormalizedPath, mark))
+                order.Add(mark.NormalizedPath);
         }
 
         if (!changed)
             return false;
 
-        _byExactPath.Clear();
-        _order.Clear();
-        foreach (var path in updatedOrder)
-        {
-            _byExactPath[path] = updatedMap[path];
-            _order.Add(path);
-        }
-
-        Version++;
-        return true;
-    }
-
-    public bool RewriteRootCasing(string oldRoot, string newRoot)
-    {
-        if (_byExactPath.Count == 0)
-            return false;
-
-        var normOld = PathComparison.Normalize(oldRoot);
-        var normNew = PathComparison.Normalize(newRoot);
-        if (normOld.Length == 0 || normNew.Length == 0 ||
-            string.Equals(normOld, normNew, StringComparison.Ordinal) ||
-            !string.Equals(normOld, normNew, StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        var changed = false;
-        var updatedOrder = new List<string>(_order.Count);
-        var updatedMap = new Dictionary<string, PaneMark>(_byExactPath.Count, StringComparer.Ordinal);
-
-        foreach (var path in _order)
-        {
-            var mark = _byExactPath[path];
-            if (PathComparison.IsSameOrDescendant(mark.NormalizedPath, normOld))
-            {
-                var suffix = mark.NormalizedPath[normOld.Length..];
-                var rewritten = PathComparison.Normalize(normNew + suffix);
-                if (!string.Equals(rewritten, mark.NormalizedPath, StringComparison.Ordinal))
-                    changed = true;
-                if (updatedMap.TryAdd(rewritten, mark with { NormalizedPath = rewritten }))
-                    updatedOrder.Add(rewritten);
-            }
-            else if (updatedMap.TryAdd(mark.NormalizedPath, mark))
-            {
-                updatedOrder.Add(mark.NormalizedPath);
-            }
-        }
-
-        if (!changed)
-            return false;
-
-        _byExactPath.Clear();
-        _order.Clear();
-        foreach (var path in updatedOrder)
-        {
-            _byExactPath[path] = updatedMap[path];
-            _order.Add(path);
-        }
-
+        _byExactPath = updated;
+        _order = order;
         Version++;
         return true;
     }
@@ -282,7 +170,7 @@ internal sealed class PaneMarks
             return false;
 
         // Collect all marks strictly inside parentPath (direct children and deeper descendants).
-        List<(int OrderIndex, PaneMark Mark, string ChildName, bool IsDirectChild, string Remainder)>? affected = null;
+        List<(PaneMark Mark, string ChildName, bool IsDirectChild, string Remainder)>? affected = null;
         for (var i = 0; i < _order.Count; i++)
         {
             var path = _order[i];
@@ -290,7 +178,7 @@ internal sealed class PaneMarks
                 continue;
 
             affected ??= [];
-            affected.Add((i, _byExactPath[path], childName, remainder.Length == 0, remainder));
+            affected.Add((_byExactPath[path], childName, remainder.Length == 0, remainder));
         }
 
         if (affected is null)
@@ -321,7 +209,7 @@ internal sealed class PaneMarks
             if (exact.ContainsKey(name))
                 exact[name] = i;
             if (folded.TryGetValue(name, out var seen))
-                folded[name] = (seen.PreviousCount, seen.PreviousCount <= 1 && seen.Index is null ? i : -1);
+                folded[name] = (seen.PreviousCount, seen.PreviousCount == 1 && seen.Index is null ? i : -1);
         }
 
         // Prevent a disappearing mark from folding onto a surviving case variant that is already matched exactly by another mark.
@@ -377,16 +265,7 @@ internal sealed class PaneMarks
             return false;
 
         if (removals.Count > 0)
-        {
-            for (var i = _order.Count - 1; i >= 0; i--)
-            {
-                if (removals.Contains(_order[i]))
-                {
-                    _byExactPath.Remove(_order[i]);
-                    _order.RemoveAt(i);
-                }
-            }
-        }
+            _order.RemoveAll(path => removals.Contains(path) && _byExactPath.Remove(path));
 
         if (rewrites.Count > 0)
         {
@@ -403,13 +282,8 @@ internal sealed class PaneMarks
                     nextOrder.Add(mark.NormalizedPath);
             }
 
-            _byExactPath.Clear();
-            _order.Clear();
-            foreach (var path in nextOrder)
-            {
-                _byExactPath[path] = nextMap[path];
-                _order.Add(path);
-            }
+            _byExactPath = nextMap;
+            _order = nextOrder;
         }
 
         Version++;
@@ -424,14 +298,6 @@ internal sealed class PaneMarks
             return _byExactPath.Count;
 
         return Math.Max(0, _byExactPath.Count - CollectVisibleMarkIdsInTree(tree).Count);
-    }
-
-    public int CountHiddenInProjection(PaneProjection projection)
-    {
-        if (_byExactPath.Count == 0)
-            return 0;
-
-        return Math.Max(0, _byExactPath.Count - CollectVisibleMarkIdsInProjection(projection).Count);
     }
 
     public HashSet<long> CollectVisibleMarkIdsInTree(DirectoryTree? tree)
@@ -478,27 +344,6 @@ internal sealed class PaneMarks
         return visibleIds;
     }
 
-    public HashSet<long> CollectVisibleMarkIdsInProjection(PaneProjection projection)
-    {
-        var visibleIds = new HashSet<long>();
-        if (_byExactPath.Count == 0)
-            return visibleIds;
-
-        var count = projection.Count;
-        for (var i = 0; i < count; i++)
-        {
-            if (!projection.IsEligible(i))
-                continue;
-
-            var entry = projection.EntryAt(i);
-            var normalized = PathComparison.Normalize(entry.FullPath);
-            if (_byExactPath.TryGetValue(normalized, out var mark) && mark.IsDirectory == entry.Entry.IsDirectory)
-                visibleIds.Add(mark.Id);
-        }
-
-        return visibleIds;
-    }
-
     private static bool TrySplitUnderParent(string normalizedPath, string normalizedParent, out string childName, out string remainder)
     {
         childName = "";
@@ -540,19 +385,5 @@ internal sealed class PaneMarks
         }
 
         return childName.Length > 0;
-    }
-
-    private static bool IsExactSameOrDescendant(string normalizedPath, string normalizedAncestor)
-    {
-        if (string.Equals(normalizedPath, normalizedAncestor, StringComparison.Ordinal))
-            return true;
-
-        if (normalizedPath.Length <= normalizedAncestor.Length ||
-            !normalizedPath.StartsWith(normalizedAncestor, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        return normalizedAncestor.EndsWith('\\') || normalizedPath[normalizedAncestor.Length] == '\\';
     }
 }

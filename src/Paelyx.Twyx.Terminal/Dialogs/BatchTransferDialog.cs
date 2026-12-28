@@ -15,7 +15,7 @@ namespace Paelyx.Twyx.Terminal.Dialogs;
 
 internal sealed class BatchTransferDialog : TwyxDialog
 {
-    private const int TargetsPerPage = 64;
+    private readonly BatchReviewPages _pages;
 
     private readonly BatchOperationSnapshot _snapshot;
     private readonly IFileOperations _operations;
@@ -25,9 +25,9 @@ internal sealed class BatchTransferDialog : TwyxDialog
     private readonly ListView _reviewList;
     private readonly Button _confirmButton;
     private readonly Button _cancelButton;
-    private readonly Button? _prevPageButton;
-    private readonly Button? _nextPageButton;
-    private readonly int _totalPages;
+    private readonly Button _prevPageButton;
+    private readonly Button _nextPageButton;
+    private int _totalPages = 1;
 
     private readonly SemaphoreSlim _validateSlot = new(1, 1);
     private CancellationTokenSource? _pendingValidation;
@@ -41,12 +41,6 @@ internal sealed class BatchTransferDialog : TwyxDialog
 
     public BatchTransferPlan? ConfirmedPlan { get; private set; }
 
-    internal TextField InputField => _input;
-    internal ListView ReviewList => _reviewList;
-    internal Button ConfirmButton => _confirmButton;
-    internal Button CancelButton => _cancelButton;
-    internal string StatusText => _statusLabel.Text;
-    internal bool IsValidating => _validatedVersion != _inputVersion;
     internal bool CanConfirm =>
         !_closed &&
         _validatedVersion == _inputVersion &&
@@ -68,7 +62,7 @@ internal sealed class BatchTransferDialog : TwyxDialog
         _snapshot = snapshot;
         _operations = operations;
         _post = post;
-        _totalPages = Math.Max(1, (snapshot.EffectiveTargetCount + TargetsPerPage - 1) / TargetsPerPage);
+        _pages = new BatchReviewPages(snapshot, settings.KeyBindings);
 
         var row = 1;
         var summaryLabel = new Label
@@ -155,23 +149,20 @@ internal sealed class BatchTransferDialog : TwyxDialog
         AddActionButton(_confirmButton);
         AddActionButton(_cancelButton);
 
-        if (_totalPages > 1)
+        _prevPageButton = new Button { Text = "Prev", Visible = false };
+        _nextPageButton = new Button { Text = "Next", Visible = false };
+        _prevPageButton.Accepting += (_, args) =>
         {
-            _prevPageButton = new Button { Text = "Prev" };
-            _nextPageButton = new Button { Text = "Next" };
-            _prevPageButton.Accepting += (_, args) =>
-            {
-                args.Handled = true;
-                ChangePage(-1);
-            };
-            _nextPageButton.Accepting += (_, args) =>
-            {
-                args.Handled = true;
-                ChangePage(1);
-            };
-            AddActionButton(_prevPageButton);
-            AddActionButton(_nextPageButton);
-        }
+            args.Handled = true;
+            ChangePage(-1);
+        };
+        _nextPageButton.Accepting += (_, args) =>
+        {
+            args.Handled = true;
+            ChangePage(1);
+        };
+        AddActionButton(_prevPageButton);
+        AddActionButton(_nextPageButton);
 
         _input.TextChanged += (_, _) => ScheduleValidate();
 
@@ -244,6 +235,7 @@ internal sealed class BatchTransferDialog : TwyxDialog
         var version = ++_inputVersion;
         var inputText = _input.Text ?? "";
         _validatedResult = null;
+        _prevPageButton.Visible = _nextPageButton.Visible = false;
         _statusLabel.Text = "Checking destination and targets…";
         SetReviewLines(["Checking…"], ["Checking…"]);
 
@@ -300,6 +292,8 @@ internal sealed class BatchTransferDialog : TwyxDialog
         _validatedInput = inputText;
         _validatedResult = result;
         _currentPage = 0;
+        if (result.InvalidatedMarkIds is { Count: > 0 })
+            _input.ReadOnly = true;
 
         RenderCurrentValidationPage();
         SetNeedsDraw();
@@ -321,65 +315,19 @@ internal sealed class BatchTransferDialog : TwyxDialog
         if (_validatedResult is not { } result)
             return;
 
-        if (!result.IsValid)
-        {
-            var count = result.Issues.Count;
-            _statusLabel.Text = TerminalText.Clip(
-                string.Create(CultureInfo.InvariantCulture, $"Blocked: {count} conflict(s) found. Resolve before continuing."),
-                InnerWidth);
-
-            var displayLines = new List<string>();
-            var fullLines = new List<string>();
-            foreach (var issue in result.Issues)
-            {
-                var formatted = OperationMessageFormatter.FormatBatchValidationIssue(issue);
-                var wrapped = TerminalText.Wrap(formatted, Math.Max(10, InnerWidth - 1));
-                foreach (var line in wrapped)
-                {
-                    displayLines.Add(line);
-                    fullLines.Add(formatted);
-                }
-            }
-
-            SetReviewLines(displayLines, fullLines);
-            return;
-        }
-
-        var pageSuffix = _totalPages > 1
-            ? string.Create(CultureInfo.InvariantCulture, $" (page {_currentPage + 1}/{_totalPages})")
+        _totalPages = _pages.Count(result);
+        _prevPageButton.Visible = _nextPageButton.Visible = _totalPages > 1;
+        var page = _totalPages > 1
+            ? string.Create(CultureInfo.InvariantCulture, $"Page {_currentPage + 1}/{_totalPages} · ")
             : "";
-        _statusLabel.Text = TerminalText.Clip($"Ready: {result.DestinationDirectory}{pageSuffix}", InnerWidth);
-
-        var start = _currentPage * TargetsPerPage;
-        var end = Math.Min(start + TargetsPerPage, result.Targets.Count);
-        var lines = new List<string>();
-        var fulls = new List<string>();
-
-        for (var i = start; i < end; i++)
-        {
-            var item = result.Targets[i];
-            var kindTag = item.IsDirectory ? "[Dir] " : "";
-            var hiddenTag = item.Target.IsHidden ? " [hidden]" : "";
-            var raw = $"{kindTag}{item.SourcePath}{hiddenTag} -> {item.DestinationPath}";
-            foreach (var wrapped in TerminalText.Wrap(raw, Math.Max(10, InnerWidth - 1)))
-            {
-                lines.Add(wrapped);
-                fulls.Add($"{item.SourcePath}\n-> {item.DestinationPath}");
-            }
-
-            foreach (var covered in item.Target.CoveredDescendants)
-            {
-                var coveredHidden = covered.IsHidden ? " [hidden]" : "";
-                var coveredRaw = $"  covered: {covered.NormalizedPath}{coveredHidden}";
-                foreach (var wrapped in TerminalText.Wrap(coveredRaw, Math.Max(10, InnerWidth - 1)))
-                {
-                    lines.Add(wrapped);
-                    fulls.Add(covered.NormalizedPath);
-                }
-            }
-        }
-
-        SetReviewLines(lines, fulls);
+        var status = result.IsValid
+            ? $"Ready: {result.DestinationDirectory}"
+            : result.InvalidatedMarkIds is { Count: > 0 }
+                ? "Source changed. Close and review remaining marks."
+                : string.Create(CultureInfo.InvariantCulture, $"Blocked: {result.Issues.Count} conflict(s). Resolve before continuing.");
+        _statusLabel.Text = TerminalText.Clip(page + status, InnerWidth);
+        var (lines, paths) = _pages.Render(_currentPage, Math.Max(10, InnerWidth - 1), result);
+        SetReviewLines(lines, paths);
     }
 
     private void SetReviewLines(List<string> displayLines, List<string> fullLines)
@@ -405,7 +353,7 @@ internal sealed class BatchTransferDialog : TwyxDialog
             return;
 
         StopValidating();
-        ConfirmedPlan = new BatchTransferPlan(_snapshot, confirmed.DestinationDirectory, confirmed.Targets);
+        ConfirmedPlan = new BatchTransferPlan(_snapshot, confirmed.Targets);
         RequestClose();
     }
 
@@ -432,6 +380,7 @@ internal sealed class BatchTransferDialog : TwyxDialog
 
     public static BatchTransferPlan? Show(
         IApplication app,
+        Action<IReadOnlySet<long>> reconcileInvalidated,
         BatchOperationSnapshot snapshot,
         IFileOperations operations,
         Action<Action> post,
@@ -451,6 +400,8 @@ internal sealed class BatchTransferDialog : TwyxDialog
             height,
             availableCommands);
         app.Run(dialog);
+        if (dialog._validatedResult?.InvalidatedMarkIds is { Count: > 0 } ids)
+            reconcileInvalidated(ids);
         return dialog.ConfirmedPlan;
     }
 }

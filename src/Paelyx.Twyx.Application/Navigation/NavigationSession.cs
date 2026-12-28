@@ -149,6 +149,12 @@ public sealed class NavigationSession : IDisposable
             _onChanged?.Invoke();
     }
 
+    public void ReconcileInvalidatedMarks(BatchOperationSnapshot snapshot, IReadOnlySet<long> ids)
+    {
+        if (!_disposed && snapshot.SourcePane.ClearMarksByIds(ids))
+            _onChanged?.Invoke();
+    }
+
     public void ApplyBatchMarkReconciliation(BatchExecutionResult batchResult)
     {
         if (_disposed)
@@ -165,8 +171,8 @@ public sealed class NavigationSession : IDisposable
 
         _operationRefreshVersion++;
         var loader = _loader;
-        var renames = plan.GetAllRenames().ToArray();
-        if (renames.Length > 0)
+        var scope = new RefreshScope(plan);
+        if (scope.Rewrites is { } renames)
         {
             var rewrote = Left.ApplyPathRewrites(renames);
             rewrote |= Right.ApplyPathRewrites(renames);
@@ -174,7 +180,6 @@ public sealed class NavigationSession : IDisposable
                 _onChanged?.Invoke();
         }
 
-        var scope = new RefreshScope(plan);
         var tasks = new List<Task>();
         EnqueuePaneRefresh(Left, scope, loader, tasks);
         EnqueuePaneRefresh(Right, scope, loader, tasks);

@@ -237,7 +237,7 @@ internal sealed class OperationCoordinator : IDisposable
             return;
         }
 
-        if (!FileOperationWorkflow.TryPlanSingleTransfer(_session, kind, out var plan))
+        if (!FileOperationWorkflow.TryPlanSingleTransfer(_session, out var plan))
             return;
 
         var title = kind == FileOperationKind.Copy ? "Copy" : "Move";
@@ -283,6 +283,7 @@ internal sealed class OperationCoordinator : IDisposable
         {
             confirmedPlan = BatchTransferDialog.Show(
                 _app,
+                ids => _session.ReconcileInvalidatedMarks(snapshot, ids),
                 snapshot,
                 _operations,
                 _post,

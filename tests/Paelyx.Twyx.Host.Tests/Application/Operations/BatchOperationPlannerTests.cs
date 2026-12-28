@@ -50,15 +50,13 @@ public class BatchOperationPlannerTests
         snapshot.AllMarks.Select(m => m.NormalizedPath).Should().NotContain(@"C:\work\notes.txt");
 
         var srcTarget = snapshot.EffectiveTargets[0];
-        srcTarget.IsHidden.Should().BeFalse();
-        srcTarget.HasHiddenMarks.Should().BeTrue();
+        srcTarget.CoveredMarks.Should().Contain(m => m.IsHidden);
         srcTarget.CoveredMarks.Select(m => (m.NormalizedPath, m.IsHidden)).Should().Equal(
             (@"C:\work\src", false),
             (@"C:\work\src\a.cs", true));
 
         var srcOldTarget = snapshot.EffectiveTargets[1];
-        srcOldTarget.IsHidden.Should().BeFalse();
-        srcOldTarget.HasHiddenMarks.Should().BeFalse();
+        srcOldTarget.CoveredMarks.Should().NotContain(m => m.IsHidden);
         srcOldTarget.CoveredMarks.Select(m => m.NormalizedPath).Should().Equal(@"C:\work\src-old");
 
         // Snapshot is immutable: clearing marks or navigating afterward does not mutate it
@@ -116,6 +114,59 @@ public class BatchOperationPlannerTests
         targets[0].CoveredMarks.Select(m => m.MarkId).Should().Equal(1, 2, 3);
         targets[1].SourcePath.Should().Be(@"C:\work\ab\file.txt");
         targets[1].CoveredMarks.Select(m => m.MarkId).Should().Equal(4);
+    }
+
+    [Fact]
+    public async Task ReopeningBranch_DoesNotIncludeSurvivingCaseVariantInDeletion()
+    {
+        var children = new DirectoryListing([new("A", false), new("a", false)]);
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"X:\root", (path, _) =>
+            path == @"X:\root" ? new DirectoryListing([new("dir", true), new("keep", false)]) : children);
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        await session.ExecuteAsync(Down);
+        session.Active.SelectedEntry!.Value.Entry.Name.Should().Be("A");
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(Up);
+        await session.ExecuteAsync(Collapse);
+        await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(Up);
+        children = new DirectoryListing([new("a", false)]);
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+
+        BatchOperationPlanner.TryCreateDeletionSnapshot(session, FileOperationKind.DeletePermanently, true, out var snapshot);
+        snapshot!.EffectiveTargets.Should().ContainSingle().Which.SourcePath.Should().Be(@"X:\root\keep");
+    }
+
+    [Fact]
+    public async Task CaseDistinctDirectory_DoesNotCoverItemsOfAnUnmarkedSibling()
+    {
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"X:\root", (path, _) => path == @"X:\root"
+            ? new DirectoryListing([new("A", true), new("a", true)])
+            : new DirectoryListing([new("data", false)]));
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+        await session.ExecuteAsync(ToggleMarkAndAdvance);
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(ToggleMark);
+        BatchOperationPlanner.TryCreateTransferSnapshot(session, FileOperationKind.Copy, out var snapshot);
+
+        var targets = snapshot!.EffectiveTargets;
+        targets.Select(target => target.SourcePath).Should().Equal(@"X:\root\A", @"X:\root\a\data");
+        session.ApplyBatchMarkReconciliation(new BatchExecutionResult(snapshot.Kind, snapshot,
+            [new(targets[0], null, BatchItemStatus.Succeeded), new(targets[1], null, BatchItemStatus.Failed)],
+            Cancelled: false));
+        session.Active.GetMarksSnapshot().Should().ContainSingle().Which.NormalizedPath.Should().Be(@"X:\root\a\data");
     }
 
     private static void Drain(Queue<Action> posted)

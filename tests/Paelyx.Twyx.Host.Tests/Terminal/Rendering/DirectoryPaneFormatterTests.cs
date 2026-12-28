@@ -328,5 +328,14 @@ public class DirectoryPaneFormatterTests
 
         var narrow = Header(pane, 16);
         narrow.Columns.Select(c => c.Text).Should().Contain(" M2 H1 ");
+
+        pane.PrepareFullRefresh().Single().Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+        var error = Header(pane, 24, "Ctrl+R");
+        error.Title.Should().StartWith("Access");
+        error.Columns.Select(c => c.Text).Should().Contain(" M2 H1 ");
+
+        pane.PrepareFullRefresh().Single().Complete(new DirectoryListing([new("Sub", true), new("a.txt", false)]));
+        pane.RefreshError.Should().BeNull();
+        Header(pane, 24).Columns.Select(c => c.Text).Should().Contain(" M2 H1 ");
     }
 }

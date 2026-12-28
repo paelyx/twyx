@@ -78,19 +78,9 @@ public static class BatchOperationPlanner
         if (orderedItems.Count == 0)
             return [];
 
-        // Index marked directories by exact normalized path and unambiguous case-folded path.
-        var exactDirs = new Dictionary<string, BatchMarkedItem>(StringComparer.Ordinal);
-        var foldedDirs = new Dictionary<string, BatchMarkedItem?>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var item in orderedItems)
-        {
-            if (!item.IsDirectory)
-                continue;
-
-            exactDirs[item.NormalizedPath] = item;
-            if (!foldedDirs.TryAdd(item.NormalizedPath, item))
-                foldedDirs[item.NormalizedPath] = null; // Ambiguous case variants: exact match only.
-        }
+        // Unmarked case variants may exist. Only exact tree paths establish ancestry.
+        var exactDirs = orderedItems.Where(item => item.IsDirectory)
+            .ToDictionary(item => item.NormalizedPath, StringComparer.Ordinal);
 
         // For each mark, walk path-component parents to find the highest marked directory ancestor.
         var coveredByRoot = new Dictionary<long, List<BatchMarkedItem>>();
@@ -105,8 +95,6 @@ public static class BatchOperationPlanner
             {
                 if (exactDirs.TryGetValue(parent, out var exactDir))
                     highestAncestor = exactDir;
-                else if (foldedDirs.TryGetValue(parent, out var foldedDir) && foldedDir is not null)
-                    highestAncestor = foldedDir;
             }
 
             if (highestAncestor is not null)
@@ -134,7 +122,7 @@ public static class BatchOperationPlanner
             if (coveredByRoot.TryGetValue(root.MarkId, out var descendants) && descendants.Count > 0)
                 covered.AddRange(descendants);
 
-            targets.Add(new BatchEffectiveTarget(root.Mark, root.IsHidden, covered));
+            targets.Add(new BatchEffectiveTarget(root.Mark, covered));
         }
 
         return targets;

@@ -21,12 +21,16 @@ internal static class TransferPreconditions
         {
             return FileOperationResult.Failure(
                 kind,
-                sourceInspection.Win32Error == Win32Constants.ErrorAccessDenied
-                    ? FileOperationErrorCode.AccessDenied
-                    : FileOperationErrorCode.NotFound,
+                sourceInspection.Win32Error switch
+                {
+                    Win32Constants.ErrorAccessDenied => FileOperationErrorCode.AccessDenied,
+                    Win32Constants.ErrorFileNotFound or Win32Constants.ErrorPathNotFound => FileOperationErrorCode.NotFound,
+                    _ => FileOperationErrorCode.IoError
+                },
                 sourcePath: displaySource,
                 targetPath: displayDest,
-                win32Error: sourceInspection.Win32Error);
+                win32Error: sourceInspection.Win32Error,
+                sourceInvalidated: sourceInspection.Win32Error is Win32Constants.ErrorFileNotFound or Win32Constants.ErrorPathNotFound);
         }
 
         if (sourceInspection.IsUnsupportedReparsePoint)

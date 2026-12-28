@@ -44,14 +44,14 @@ internal static class DirectoryPaneFormatter
             var minHeaderOffset = TerminalText.MeasureColumns(rawError) + TitlePaddingWidth;
             var fitting = candidates.Where(segment => segment.Offset >= minHeaderOffset).ToList();
             if (pane.MarkCount > 0)
-                TryInsertMarkBadge(fitting, pane.MarkCount, pane.HiddenMarkCount, width, minHeaderOffset, allowDroppingColumns: false);
+                TryInsertMarkBadge(fitting, pane.MarkCount, pane.HiddenMarkCount, width, minHeaderOffset);
 
-            var maxTitleWidth = fitting.Count > 0 ? fitting[0].Offset - TitlePaddingWidth : width - TitlePaddingWidth;
+            var maxTitleWidth = fitting.Count > 0 ? Math.Max(0, fitting[0].Offset - TitlePaddingWidth) : width - TitlePaddingWidth;
             return new(TerminalText.Clip(rawError, maxTitleWidth), fitting);
         }
 
         if (pane.MarkCount > 0)
-            TryInsertMarkBadge(candidates, pane.MarkCount, pane.HiddenMarkCount, width, minOffset: TitlePaddingWidth + 4, allowDroppingColumns: true);
+            TryInsertMarkBadge(candidates, pane.MarkCount, pane.HiddenMarkCount, width, minOffset: TitlePaddingWidth + 4);
 
         var pathMaxWidth = candidates.Count > 0 ? Math.Max(0, candidates[0].Offset - TitlePaddingWidth) : width - TitlePaddingWidth;
         var pathTitle = pathMaxWidth > 0
@@ -307,8 +307,7 @@ internal static class DirectoryPaneFormatter
         int markCount,
         int hiddenCount,
         int width,
-        int minOffset,
-        bool allowDroppingColumns)
+        int minOffset)
     {
         var fullBadge = hiddenCount > 0
             ? string.Create(CultureInfo.InvariantCulture, $" {markCount} marked · {hiddenCount} hidden ")
@@ -332,9 +331,6 @@ internal static class DirectoryPaneFormatter
             segments.Insert(0, new(anchor - compactCols, compactBadge));
             return;
         }
-
-        if (!allowDroppingColumns)
-            return;
 
         // Narrow pane: drop sort column headers from left to right until the badge fits.
         while (segments.Count > 0)

@@ -41,15 +41,15 @@ public sealed class FileSystemOperations : IFileOperations
         using var parents = new DirectoryGuard();
         var failure = TransferPreconditions.Validate(kind, displaySource, displayDest, parents, out var sourceInspection, out var sourceId);
         if (failure is not null)
-            return TransferPrecheckResult.Invalid(failure.ErrorCode, displaySource, displayDest, failure.Win32Error);
+            return TransferPrecheckResult.Invalid(failure.ErrorCode, failure.Win32Error, failure.SourceInvalidated);
 
         if (sourceInspection.IsDirectory != expectedIsDirectory)
-            return TransferPrecheckResult.Invalid(FileOperationErrorCode.VerificationMismatch, displaySource, displayDest);
+            return TransferPrecheckResult.Invalid(FileOperationErrorCode.VerificationMismatch, sourceInvalidated: true);
 
         var tokenId = new FileIdentityToken(
             sourceId.VolumeSerialNumber,
             ((ulong)sourceId.FileIndexHigh << 32) | sourceId.FileIndexLow);
-        return TransferPrecheckResult.Valid(displaySource, displayDest, sourceInspection.IsDirectory, tokenId);
+        return TransferPrecheckResult.Valid(tokenId);
     }
 
     public FileOperationResult Rename(string sourcePath, string newName, bool isDirectory, CancellationToken token) =>

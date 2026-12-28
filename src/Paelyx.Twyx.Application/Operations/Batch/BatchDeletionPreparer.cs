@@ -29,7 +29,7 @@ public static class BatchDeletionPreparer
 
             var result = operations.PrepareDeletion(effective.SourcePath, effective.IsDirectory, snapshot.Kind, token);
             if (!result.Succeeded || result.PreparedDeletion is null)
-                return result;
+                return BatchOperationExecutor.ValidationFailure(snapshot, i, PreparationFailure(result, effective));
 
             prepared.Add(new BatchPreparedDeletionTarget(effective, result.PreparedDeletion));
         }
@@ -39,5 +39,15 @@ public static class BatchDeletionPreparer
             snapshot.Kind,
             Succeeded: true,
             PreparedBatchDeletion: plan);
+    }
+
+    internal static FileOperationResult PreparationFailure(FileOperationResult result, BatchEffectiveTarget target)
+    {
+        if (result.Succeeded)
+            return FileOperationResult.Failure(result.Kind, FileOperationErrorCode.VerificationMismatch, sourcePath: target.SourcePath);
+
+        return result.ErrorCode == FileOperationErrorCode.NotFound && (result.SourcePath is null || result.SourcePath == target.SourcePath)
+            ? result with { SourceInvalidated = true }
+            : result;
     }
 }

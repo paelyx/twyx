@@ -39,7 +39,7 @@ public class PaneMarksTests
         session.Left.ContentVersion.Should().Be(contentBefore);
         session.Left.MarkCount.Should().Be(1);
         session.Left.HiddenMarkCount.Should().Be(0);
-        session.Left.IsMarked(0).Should().BeTrue();
+        session.Left.IsMarked(session.Left.EntryAt(0)).Should().BeTrue();
         session.Right.MarkCount.Should().Be(0);
 
         // Insert toggles and advances across viewport, including Windows Hidden file (not counted as hidden mark)
@@ -98,7 +98,7 @@ public class PaneMarksTests
         reads.Should().Be(1);
         session.Left.MarkCount.Should().Be(3);
         session.Left.HiddenMarkCount.Should().Be(0);
-        session.Left.IsMarked(2).Should().BeTrue();
+        session.Left.IsMarked(session.Left.EntryAt(2)).Should().BeTrue();
 
         // ClearMarks from [..] clears all marks
         await session.ExecuteAsync(ClearMarks);
@@ -158,7 +158,7 @@ public class PaneMarksTests
         session.Left.HiddenMarkCount.Should().Be(1);
 
         // GoToPath to SAME root preserves marks
-        session.Left.ApplyPath(@"d:\work", fs[@"D:\Work"], fileIndex: 2);
+        session.Left.ApplyPath(@"D:\Work", fs[@"D:\Work"], fileIndex: 2);
         session.Left.MarkCount.Should().Be(2);
         session.Left.HiddenMarkCount.Should().Be(1);
 
@@ -222,8 +222,8 @@ public class PaneMarksTests
         // Mark only "A", verify "a" is NOT marked
         await session.ExecuteAsync(ToggleMark);
         session.Left.EntryAt(0).Entry.Name.Should().Be("A");
-        session.Left.IsMarked(0).Should().BeTrue();
-        session.Left.IsMarked(1).Should().BeFalse();
+        session.Left.IsMarked(session.Left.EntryAt(0)).Should().BeTrue();
+        session.Left.IsMarked(session.Left.EntryAt(1)).Should().BeFalse();
 
         // Mark "a" as well -> both coexist
         await session.ExecuteAsync(Down);
@@ -238,7 +238,7 @@ public class PaneMarksTests
         Drain(posted);
 
         session.Left.MarkCount.Should().Be(0);
-        session.Left.IsMarked(0).Should().BeFalse();
+        session.Left.IsMarked(session.Left.EntryAt(0)).Should().BeFalse();
     }
 
     [Fact]
@@ -352,68 +352,67 @@ public class PaneMarksTests
     }
 
     [Fact]
-    public async Task Marks_FilterProjectionExcludesContextAncestorsAndPreservesHiddenMarks()
+    public void Marks_FilterProjectionExcludesContextAncestorsAndPreservesHiddenMarks()
     {
-        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
-        {
-            [@"D:\Work"] = new([new("src", true), new("other.txt", false)]),
-            [@"D:\Work\src"] = new([new("match1.cs", false), new("match2.cs", false), new("skip.txt", false)])
-        };
+        var marks = new PaneMarks();
+        marks.Toggle(@"D:\Work\other.txt", false);
+        PaneEntry[] rows =
+        [
+            new(@"D:\Work", new("src", true)),
+            new(@"D:\Work\src", new("match1.cs", false)),
+            new(@"D:\Work\src", new("match2.cs", false))
+        ];
+
+        marks.AddRange(PaneProjection.EligibleEntries(rows.Length, index => index != 0, index => rows[index]));
+        marks.AddRange(PaneProjection.EligibleEntries(0, _ => false, index => rows[index]));
+
+        marks.Snapshot().Select(mark => mark.NormalizedPath).Should().Equal(
+            @"D:\Work\other.txt", @"D:\Work\src\match1.cs", @"D:\Work\src\match2.cs");
+    }
+
+    [Theory]
+    [InlineData(@"D:\Work", 1)]
+    [InlineData(@"D:\WORK", 0)]
+    public async Task GoToPath_UsesStoredSpellingToDistinguishRoots(string storedPath, int expectedCount)
+    {
         var posted = new Queue<Action>();
-        using var session = new NavigationSession(@"D:\Work", (p, _) => fs[p]);
-        session.Resize(10);
+        using var session = new NavigationSession(@"D:\Work", (_, _) => new DirectoryListing([new("file", false)]),
+            probe: (_, _) => new(PathTarget.Directory, storedPath));
         await session.StartAsync(posted.Enqueue, () => { });
         Drain(posted);
-
-        // Mark other.txt first, then expand src
-        await session.ExecuteAsync(Down); // other.txt
         await session.ExecuteAsync(ToggleMark);
-        await session.ExecuteAsync(Up); // src
-        await session.ExecuteAsync(Expand);
+
+        using var navigation = session.TryBeginGoToPath()!;
+        await navigation.SubmitAsync(@"d:\WORK", error => error.Should().BeNull());
         Drain(posted);
 
-        var srcRow = session.Left.EntryAt(0);
-        var match1Row = session.Left.EntryAt(1);
-        var match2Row = session.Left.EntryAt(2);
+        session.Active.Path.Should().Be(storedPath);
+        session.Active.GetMarksSnapshot().Should().HaveCount(expectedCount);
+    }
 
-        // Apply simulated filter projection: src is context-only ancestor (IsEligible=false), match1 & match2 are direct matches
-        session.Left.SetProjectionOverride(
-        [
-            new ProjectedPaneRow(srcRow, IsEligible: false),
-            new ProjectedPaneRow(match1Row, IsEligible: true),
-            new ProjectedPaneRow(match2Row, IsEligible: true)
-        ]);
-
-        // other.txt is now hidden by filter!
-        session.Left.MarkCount.Should().Be(1);
-        session.Left.HiddenMarkCount.Should().Be(1);
-
-        // Cursor on context ancestor (row 0) -> Space and Insert do nothing
-        session.Left.Cursor.Should().Be(0);
-        await session.ExecuteAsync(ToggleMark);
-        await session.ExecuteAsync(ToggleMarkAndAdvance);
-        session.Left.MarkCount.Should().Be(1);
-        session.Left.Cursor.Should().Be(0);
-
-        // Ctrl+A adds ONLY direct matches (match1, match2) and preserves hidden other.txt
+    [Fact]
+    public async Task Move_OnlyRetainsMarksInsideFinalPaneRoot()
+    {
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\Work", (_, _) => new DirectoryListing(
+            [new("inside", false), new("outside", false), new("stay", false)]));
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+        await session.ExecuteAsync(SwitchPane);
         await session.ExecuteAsync(MarkAll);
-        session.Left.MarkCount.Should().Be(3);
-        session.Left.HiddenMarkCount.Should().Be(1);
-        session.Left.IsMarked(srcRow).Should().BeFalse();
-        session.Left.IsMarked(match1Row).Should().BeTrue();
-        session.Left.IsMarked(match2Row).Should().BeTrue();
+        await session.ExecuteAsync(SwitchPane);
 
-        // Zero-match filter hides all 3 marks
-        session.Left.SetProjectionOverride([]);
-        session.Left.MarkCount.Should().Be(3);
-        session.Left.HiddenMarkCount.Should().Be(3);
-        await session.ExecuteAsync(ToggleMark);
-        session.Left.MarkCount.Should().Be(3);
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan([], RenamedPaths:
+        [
+            new(@"D:\Work\inside", @"D:\Work\sub\inside"),
+            new(@"D:\Work\outside", @"D:\Work-old\outside")
+        ]));
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan([], RenamedPath: new(@"D:\Work", @"E:\new")));
 
-        // Clearing filter restores view and preserves all 3 marks
-        session.Left.SetProjectionOverride(null);
-        session.Left.MarkCount.Should().Be(3);
-        session.Left.HiddenMarkCount.Should().Be(0);
+        session.Right.Path.Should().Be(@"E:\new");
+        session.Right.GetMarksSnapshot().Select(mark => mark.NormalizedPath).Should().Equal(
+            @"E:\new\sub\inside", @"E:\new\stay");
+        session.Left.GetMarksSnapshot().Should().BeEmpty();
     }
 
     private static void Drain(Queue<Action> posted)

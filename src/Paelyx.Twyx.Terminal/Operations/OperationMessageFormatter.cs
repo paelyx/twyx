@@ -114,8 +114,17 @@ internal static class OperationMessageFormatter
                 : $"{kindName} Failed";
 
         var sb = new StringBuilder();
-        if (!string.IsNullOrEmpty(batch.StopReason))
-            sb.AppendLine(batch.StopReason);
+        var stopMessage = batch.StopReason switch
+        {
+            BatchStopReason.ValidationCancelled => "Operation cancelled during validation.",
+            BatchStopReason.ValidationFailed => "Validation failed. No items were modified.",
+            BatchStopReason.Cancelled => "Operation cancelled.",
+            BatchStopReason.PartialCompletion => "Stopped after partial completion.",
+            BatchStopReason.Failed => "Stopped after an error.",
+            _ => null
+        };
+        if (stopMessage is not null)
+            sb.AppendLine(stopMessage);
 
         sb.AppendLine(CultureInfo.InvariantCulture,
             $"Succeeded: {batch.SucceededCount}  Failed: {batch.FailedCount}  Partial: {batch.PartialCount}  Cancelled: {batch.CancelledCount}  Not started: {batch.NotStartedCount}");
@@ -143,9 +152,9 @@ internal static class OperationMessageFormatter
                 : $"[{statusLabel}] {item.SourcePath}";
             details.Add(line);
 
-            if (item.Status == BatchItemStatus.NotStarted && !string.IsNullOrEmpty(item.SkipReason))
+            if (item.Status == BatchItemStatus.NotStarted && stopMessage is not null)
             {
-                details.Add($"  Reason: {item.SkipReason}");
+                details.Add($"  Reason: {stopMessage}");
                 continue;
             }
 
@@ -204,13 +213,13 @@ internal static class OperationMessageFormatter
                 FileOperationErrorCode.DestinationInsideSource =>
                     $"Cannot place folder '{issue.SourcePath}' inside itself ('{issue.DestinationPath}'). Choose a folder outside marked directories.",
                 FileOperationErrorCode.NotFound =>
-                    $"Source item no longer exists: '{issue.SourcePath}'. Refresh the pane and review marks.",
+                    $"Source item no longer exists: '{issue.SourcePath}'. Close and review remaining marks.",
                 FileOperationErrorCode.AccessDenied =>
                     $"Access denied for '{issue.SourcePath}'. Check permissions or close open handles.",
                 FileOperationErrorCode.UnsupportedReparsePoint =>
                     $"Unsupported link/reparse point: '{issue.SourcePath}'. Unmark this item to continue.",
                 FileOperationErrorCode.VerificationMismatch =>
-                    $"Item changed type or identity: '{issue.SourcePath}'. Refresh the pane and try again.",
+                    $"Cannot verify source or destination: '{issue.SourcePath}'. Review the paths and try again.",
                 _ => $"Cannot process '{issue.SourcePath}': {FormatEnglishErrorSummary(FileOperationResult.Failure(FileOperationKind.Copy, issue.ErrorCode))}."
             }
         };

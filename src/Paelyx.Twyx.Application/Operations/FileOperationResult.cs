@@ -21,7 +21,8 @@ public sealed record FileOperationResult(
     DeletionTarget? PreparedDeletion = null,
     MoveStopReason? MoveStopReason = null,
     BatchDeletionPlan? PreparedBatchDeletion = null,
-    BatchExecutionResult? BatchResult = null)
+    BatchExecutionResult? BatchResult = null,
+    bool SourceInvalidated = false)
 {
     public static int GetSystemErrorCode(Exception exception) =>
         (uint)exception.HResult >> 16 == 0x8007 ? exception.HResult & 0xFFFF : exception.HResult;
@@ -48,10 +49,11 @@ public sealed record FileOperationResult(
         string? cleanupFailedPath = null,
         bool cancelled = false,
         int? win32Error = null,
-        FileOperationPhase? failedPhase = null) =>
+        FileOperationPhase? failedPhase = null,
+        bool sourceInvalidated = false) =>
         new(kind, Succeeded: false, Cancelled: cancelled, ErrorCode: errorCode, Detail: detail,
             SourcePath: sourcePath, TargetPath: targetPath, RefreshPlan: refreshPlan,
             RemainingPaths: remainingPaths, DeletedCount: deletedCount,
             StoppedPath: stoppedPath, CleanupFailedPath: cleanupFailedPath,
-            Win32Error: win32Error, FailedPhase: failedPhase);
+            Win32Error: win32Error, FailedPhase: failedPhase, SourceInvalidated: sourceInvalidated);
 }

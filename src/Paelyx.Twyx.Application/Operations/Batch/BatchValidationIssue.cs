@@ -5,5 +5,4 @@ public sealed record BatchValidationIssue(
     FileOperationErrorCode ErrorCode,
     string SourcePath,
     string? DestinationPath = null,
-    string? ConflictingSourcePath = null,
-    int? Win32Error = null);
+    string? ConflictingSourcePath = null);

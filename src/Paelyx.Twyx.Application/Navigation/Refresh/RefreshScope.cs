@@ -10,6 +10,8 @@ internal sealed class RefreshScope
     public RefreshScope(OperationRefreshPlan plan)
     {
         Plan = plan;
+        if (plan.RenamedPath is not null || plan.RenamedPaths is { Count: > 0 })
+            Rewrites = new PathRewriteIndex(plan.GetAllRenames().ToArray());
         if (plan.DeletedPath is not null)
             _deleted.Add(PathComparison.Normalize(plan.DeletedPath));
         if (plan.DeletedPaths is not null)
@@ -39,6 +41,7 @@ internal sealed class RefreshScope
         }
     }
 
+    public PathRewriteIndex? Rewrites { get; }
     public OperationRefreshPlan Plan { get; }
     public bool Affects(string path) => _affected.Contains(PathComparison.Normalize(path));
 

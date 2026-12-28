@@ -8,7 +8,6 @@ public static class FileOperationWorkflow
 {
     public static bool TryPlanSingleTransfer(
         NavigationSession session,
-        FileOperationKind kind,
         [NotNullWhen(true)] out TransferRequestPlan? plan)
     {
         plan = null;
@@ -21,10 +20,8 @@ public static class FileOperationWorkflow
             return false;
 
         plan = new TransferRequestPlan(
-            kind,
             active.CaptureAnchor(),
             selected.FullPath,
-            selected.Entry.IsDirectory,
             inactive.Path);
         return true;
     }

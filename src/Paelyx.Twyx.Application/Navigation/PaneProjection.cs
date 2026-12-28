@@ -5,36 +5,29 @@ namespace Paelyx.Twyx.Application.Navigation;
 internal sealed class PaneProjection
 {
     private DirectoryTree? _tree;
-    private IReadOnlyList<ProjectedPaneRow>? _overrideRows;
 
-    public bool HasOverride => _overrideRows is not null;
+    public int Count => _tree?.Count ?? 0;
 
-    public int Count => _overrideRows?.Count ?? _tree?.Count ?? 0;
+    public void BindTree(DirectoryTree tree) => _tree = tree;
 
-    public void BindTree(DirectoryTree? tree)
+    public PaneEntry EntryAt(int index) =>
+        _tree?.EntryAt(index) ?? throw new ArgumentOutOfRangeException(nameof(index));
+
+    public bool IsEligible(int index) => (uint)index < (uint)Count;
+
+    public IEnumerable<(string FullPath, bool IsDirectory)> EligibleEntries() =>
+        EligibleEntries(Count, IsEligible, EntryAt);
+
+    public static IEnumerable<(string FullPath, bool IsDirectory)> EligibleEntries(
+        int count, Func<int, bool> isEligible, Func<int, PaneEntry> entryAt)
     {
-        _tree = tree;
-        _overrideRows = null;
-    }
+        for (var i = 0; i < count; i++)
+        {
+            if (!isEligible(i))
+                continue;
 
-    public void SetOverride(IReadOnlyList<ProjectedPaneRow>? rows) =>
-        _overrideRows = rows;
-
-    public PaneEntry EntryAt(int index)
-    {
-        if (_overrideRows is { } rows)
-            return rows[index].Entry;
-
-        return _tree is { } tree
-            ? tree.EntryAt(index)
-            : throw new ArgumentOutOfRangeException(nameof(index));
-    }
-
-    public bool IsEligible(int index)
-    {
-        if ((uint)index >= (uint)Count)
-            return false;
-
-        return _overrideRows is null || _overrideRows[index].IsEligible;
+            var entry = entryAt(i);
+            yield return (entry.FullPath, entry.Entry.IsDirectory);
+        }
     }
 }

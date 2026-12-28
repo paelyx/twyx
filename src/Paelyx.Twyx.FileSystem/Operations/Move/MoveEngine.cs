@@ -35,7 +35,8 @@ internal static class MoveEngine
                 FileOperationKind.Move,
                 FileOperationErrorCode.VerificationMismatch,
                 sourcePath: displaySource,
-                targetPath: displayDest);
+                targetPath: displayDest,
+                sourceInvalidated: true);
         }
 
         token.ThrowIfCancellationRequested();
@@ -56,11 +57,13 @@ internal static class MoveEngine
             if (source.IsInvalid)
                 return Win32ErrorMapper.MapFailure(FileOperationKind.Move, Marshal.GetLastPInvokeError(), displaySource, displayDest, FileOperationPhase.Moving);
 
-            if (!FileIdentity.TryGetFromHandle(source, out var actual) || !FileIdentity.SameId(sourceId, actual) ||
+            var identified = FileIdentity.TryGetFromHandle(source, out var actual);
+            if (!identified || !FileIdentity.SameId(sourceId, actual) ||
                 ((actual.Attributes & Win32Constants.FileAttributeDirectory) != 0) != sourceInspection.IsDirectory ||
                 !DirectoryGuard.IsSupported(displaySource, actual))
                 return FileOperationResult.Failure(FileOperationKind.Move, FileOperationErrorCode.VerificationMismatch,
-                    sourcePath: displaySource, targetPath: displayDest, failedPhase: FileOperationPhase.Moving);
+                    sourcePath: displaySource, targetPath: displayDest, failedPhase: FileOperationPhase.Moving,
+                    sourceInvalidated: identified && !FileIdentity.SameId(sourceId, actual));
 
             moveErr = Kernel32.RenameWithoutReplace(source, displayDest);
         }

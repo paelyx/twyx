@@ -13,9 +13,8 @@ namespace Paelyx.Twyx.Terminal.Dialogs;
 
 internal sealed class BatchDeleteDialog : TwyxDialog
 {
-    private const int TargetsPerPage = 64;
+    private readonly BatchReviewPages _pages;
 
-    private readonly BatchDeletionPlan _plan;
     private readonly ListView _reviewList;
     private readonly Label _pageLabel;
     private readonly Button _confirmButton;
@@ -25,10 +24,6 @@ internal sealed class BatchDeleteDialog : TwyxDialog
     private int _currentPage;
 
     public bool Confirmed { get; private set; }
-
-    internal ListView ReviewList => _reviewList;
-    internal Button ConfirmButton => _confirmButton;
-    internal Button CancelButton => _cancelButton;
 
     protected override bool AllowListCloseConfirm => false;
 
@@ -40,10 +35,10 @@ internal sealed class BatchDeleteDialog : TwyxDialog
         IReadOnlySet<FileCommand>? availableCommands = null)
         : base(BuildTitle(plan.Snapshot), width, height, settings, availableCommands)
     {
-        _plan = plan;
         var snapshot = plan.Snapshot;
         var isRecycle = snapshot.Kind == FileOperationKind.Recycle;
-        _totalPages = Math.Max(1, (plan.Targets.Count + TargetsPerPage - 1) / TargetsPerPage);
+        _pages = new BatchReviewPages(snapshot, settings.KeyBindings);
+        _totalPages = _pages.Count();
 
         var row = 1;
         var summary = BuildSummaryLine(snapshot);
@@ -189,35 +184,7 @@ internal sealed class BatchDeleteDialog : TwyxDialog
             ? string.Create(CultureInfo.InvariantCulture, $"Targets (page {_currentPage + 1}/{_totalPages}):")
             : "Targets:";
 
-        var start = _currentPage * TargetsPerPage;
-        var end = Math.Min(start + TargetsPerPage, _plan.Targets.Count);
-        var displayLines = new List<string>();
-        var fullLines = new List<string>();
-
-        for (var i = start; i < end; i++)
-        {
-            var prepared = _plan.Targets[i];
-            var kindTag = prepared.DeletionTarget.IsDirectory ? "[Folder] " : "[File] ";
-            var hiddenTag = prepared.Target.IsHidden ? " [hidden]" : "";
-            var raw = $"{kindTag}{prepared.DeletionTarget.Path}{hiddenTag}";
-            foreach (var wrapped in TerminalText.Wrap(raw, Math.Max(10, InnerWidth - 1)))
-            {
-                displayLines.Add(wrapped);
-                fullLines.Add(prepared.DeletionTarget.Path);
-            }
-
-            foreach (var covered in prepared.Target.CoveredDescendants)
-            {
-                var coveredHidden = covered.IsHidden ? " [hidden]" : "";
-                var coveredRaw = $"  covered: {covered.NormalizedPath}{coveredHidden}";
-                foreach (var wrapped in TerminalText.Wrap(coveredRaw, Math.Max(10, InnerWidth - 1)))
-                {
-                    displayLines.Add(wrapped);
-                    fullLines.Add(covered.NormalizedPath);
-                }
-            }
-        }
-
+        var (displayLines, fullLines) = _pages.Render(_currentPage, Math.Max(10, InnerWidth - 1));
         _fullItemTexts = fullLines;
         _reviewList.SetSource(new ObservableCollection<string>(displayLines));
         if (displayLines.Count > 0)

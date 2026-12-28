@@ -43,7 +43,7 @@ public class SilentRefreshTests
         var rename = new PathRename(@"D:\root\src\item", @"D:\root\dst\item");
         var scope = new RefreshScope(new([@"D:\root\src", @"D:\root\dst"], pane.CaptureAnchor(),
             RefreshSelectionKind.KeepPositionAfterRemoval, RenamedPath: rename));
-        pane.ApplyPathRewrite(rename);
+        pane.ApplyPathRewrites(new PathRewriteIndex([rename]));
         var reads = pane.PrepareSilentRefresh(scope, _ => { });
         var source = reads.Single(r => r.Path == @"D:\root\src");
         var destination = reads.Single(r => r.Path == @"D:\root\dst");
@@ -581,7 +581,7 @@ public class SilentRefreshTests
         }
 
         var rename = new PathRename(old.Path, @"D:\root\renamed");
-        pane.ApplyPathRewrite(rename);
+        pane.ApplyPathRewrites(new PathRewriteIndex([rename]));
         var parent = pane.PrepareSilentRefresh(new(new([pane.Path], RenamedPath: rename)), followUps.Add).Single();
         parent.Complete(new([new("renamed", true)]));
         old.Complete(new([new("stale", false)])).Should().BeFalse();
@@ -647,7 +647,7 @@ public class SilentRefreshTests
         nav.Execute(Down, 10);
         var old = nav.Execute(Expand, 10)!;
 
-        nav.Active.ApplyPathRewrite(new(@"D:\root\old", @"D:\root\new"));
+        nav.Active.ApplyPathRewrites(new PathRewriteIndex([new(@"D:\root\old", @"D:\root\new")]));
 
         old.IsCancelled.Should().BeTrue();
         var restarted = followUps.Single();
@@ -682,7 +682,7 @@ public class SilentRefreshTests
         pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\dir\NEW");
 
         var rename = new PathRename(@"D:\root\dir", @"D:\root\renamed");
-        pane.ApplyPathRewrite(rename);
+        pane.ApplyPathRewrites(new PathRewriteIndex([rename]));
         var parent = pane.PrepareSilentRefresh(new(new([pane.Path], RenamedPath: rename)), _ => { }).Single();
         parent.Complete(new([new("renamed", true), new("DIR", true)]));
         pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\renamed\NEW");
@@ -721,7 +721,7 @@ public class SilentRefreshTests
         var pane = nav.Active;
         var rename = new PathRename(@"D:\root\dir\sub", @"D:\root\dir\new");
 
-        pane.ApplyPathRewrite(rename).Should().BeFalse();
+        pane.ApplyPathRewrites(new PathRewriteIndex([rename])).Should().BeFalse();
         var refresh = pane.PrepareSilentRefresh(new(new([@"D:\root\dir"], RenamedPath: rename)), _ => { });
         pane.EntryAt(1).FullPath.Should().Be(@"D:\root\DIR\sub\other");
         foreach (var request in refresh)
@@ -744,7 +744,7 @@ public class SilentRefreshTests
         var stale = pane.PrepareSilentRefresh(new(new([@"D:\root"], DeletedPath: pane.Path)), _ => { }).Single();
         var rename = renameParent ? new PathRename(@"D:\root", @"D:\other") : null;
         if (rename is not null)
-            pane.ApplyPathRewrite(rename);
+            pane.ApplyPathRewrites(new PathRewriteIndex([rename]));
         var current = pane.PrepareSilentRefresh(
             new(new([renameParent ? @"D:\" : @"D:\root"], RenamedPath: rename)), _ => { }).Single();
 

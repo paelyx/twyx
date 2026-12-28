@@ -59,12 +59,13 @@ internal sealed class DirectoryTree
     public IEnumerable<BranchNode> FindRefreshTargets(RefreshScope? scope = null) =>
         BranchReconciler.FindRefreshTargets(_root, scope);
 
-    public bool ApplyPathRename(PathRename rename)
+    public bool ApplyPathRewrites(PathRewriteIndex index)
     {
-        var changed = BranchReconciler.ApplyPathRename(_root, rename, out var structureChanged);
-        if (structureChanged)
-            _index.Rebuild(_root);
-        return changed;
+        if (!BranchReconciler.ApplyPathRewrites(_root, index))
+            return false;
+
+        _index.Rebuild(_root);
+        return true;
     }
 
     public bool TryReconcileNode(BranchNode node, DirectoryListing newListing)

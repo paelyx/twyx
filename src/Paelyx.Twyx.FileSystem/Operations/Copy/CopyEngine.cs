@@ -32,7 +32,7 @@ internal static class CopyEngine
         if ((expectedDirectory is { } directory && sourceInspection.IsDirectory != directory) ||
             (expectedSource is { } expected && !FileIdentity.SameId(expected, sourceId)))
             return new CopyExecutionResult(FileOperationResult.Failure(
-                kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource), null);
+                kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource, sourceInvalidated: true), null);
 
         var sourceParent = PathComparison.GetParentPath(displaySource)!;
         var destParent = PathComparison.GetParentPath(displayDest)!;
@@ -274,8 +274,11 @@ internal static class CopyEngine
             targetPath: state.DisplayDest, failedPhase: FileOperationPhase.Copying);
 
         if (!state.OwnedTracker.HoldParents(destFile, guard) ||
-            !FileIdentity.TryGetFromHandle(source, out var actual) ||
-            !FileIdentity.SameId(file.Id, actual) || !DirectoryGuard.IsSupported(sourceFile, actual))
+            !FileIdentity.TryGetFromHandle(source, out var actual))
+            return Mismatch();
+        if (!FileIdentity.SameId(file.Id, actual))
+            return Mismatch() with { SourceInvalidated = sourceFile == state.DisplaySource };
+        if (!DirectoryGuard.IsSupported(sourceFile, actual))
             return Mismatch();
 
         var sourceMismatch = false;

@@ -4,8 +4,7 @@ public sealed record BatchItemOutcome(
     BatchEffectiveTarget Target,
     string? DestinationPath,
     BatchItemStatus Status,
-    FileOperationResult? Result = null,
-    string? SkipReason = null)
+    FileOperationResult? Result = null)
 {
     public string SourcePath => Target.SourcePath;
 }

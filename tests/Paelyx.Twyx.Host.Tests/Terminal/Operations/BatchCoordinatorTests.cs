@@ -12,6 +12,7 @@ using Paelyx.Twyx.Terminal.Operations;
 using Paelyx.Twyx.Terminal.Rendering;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
+using Terminal.Gui.Views;
 using Xunit;
 using GuiApplication = Terminal.Gui.App.Application;
 
@@ -61,8 +62,8 @@ public class BatchCoordinatorTests
         app.Invoke(() =>
         {
             // Hidden marks default focus to Cancel and label button with hidden count
-            dialog.CancelButton.HasFocus.Should().BeTrue();
-            dialog.ConfirmButton.Text.Should().Contain("1 hidden");
+            Cancel(dialog).HasFocus.Should().BeTrue();
+            Confirm(dialog).Text.Should().Contain("1 hidden");
             sawHiddenButton = true;
 
             // Initial validation against C:\work fails (not D:\out), then switch destination to D:\out
@@ -70,8 +71,8 @@ public class BatchCoordinatorTests
             firstVal!();
             dialog.CanConfirm.Should().BeFalse();
 
-            dialog.InputField.SetFocus();
-            dialog.InputField.Text = @"D:\out";
+            Field(dialog).SetFocus();
+            Field(dialog).Text = @"D:\out";
             posted.TryTake(out var secondVal, TimeSpan.FromSeconds(5)).Should().BeTrue();
             secondVal!();
             dialog.CanConfirm.Should().BeTrue();
@@ -81,12 +82,12 @@ public class BatchCoordinatorTests
             stillOpenAfterFieldEnter = dialog.ConfirmedPlan is null && dialog.IsRunning;
 
             // Focusing review list and pressing Enter (listClose) must NOT confirm batch
-            dialog.ReviewList.SetFocus();
+            Review(dialog).SetFocus();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
             stillOpenAfterListClose = dialog.ConfirmedPlan is null && dialog.IsRunning;
 
             // Explicitly focusing ConfirmButton and pressing Enter DOES confirm
-            dialog.ConfirmButton.SetFocus();
+            Confirm(dialog).SetFocus();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
         });
 
@@ -132,8 +133,8 @@ public class BatchCoordinatorTests
         app.Invoke(() =>
         {
             var dlg = (BatchDeleteDialog)app.TopRunnableView!;
-            sawCancelFocused = dlg.CancelButton.HasFocus;
-            sawExpectedButton = dlg.ConfirmButton.Text.Contains(expectedButtonSubstring, StringComparison.Ordinal);
+            sawCancelFocused = Cancel(dlg).HasFocus;
+            sawExpectedButton = Confirm(dlg).Text.Contains(expectedButtonSubstring, StringComparison.Ordinal);
             // Pressing Enter immediately activates Cancel!
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
         });
@@ -177,10 +178,10 @@ public class BatchCoordinatorTests
             openedBatchDialog = true;
             posted.TryTake(out var v1, TimeSpan.FromSeconds(5)).Should().BeTrue();
             v1!();
-            dlg.InputField.Text = @"D:\dst";
+            Field(dlg).Text = @"D:\dst";
             posted.TryTake(out var v2, TimeSpan.FromSeconds(5)).Should().BeTrue();
             v2!();
-            dlg.ConfirmButton.SetFocus();
+            Confirm(dlg).SetFocus();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
         });
 
@@ -236,9 +237,8 @@ public class BatchCoordinatorTests
                         stoppedPath: @"C:\work\b.txt",
                         cleanupFailedPath: @"D:\dst\~twyx.tmp") with { MoveStopReason = MoveStopReason.SourceChanged })
             ],
-            StoppedEarly: true,
             Cancelled: false,
-            StopReason: "Stopped after partial completion.");
+            StopReason: BatchStopReason.PartialCompletion);
 
         var (title, body, details) = OperationMessageFormatter.FormatBatchReport(batch);
         title.Should().Be("Move Partially Completed");
@@ -318,10 +318,10 @@ public class BatchCoordinatorTests
             var dlg = (BatchTransferDialog)app.TopRunnableView!;
             posted.TryTake(out var v1, TimeSpan.FromSeconds(5)).Should().BeTrue();
             v1!();
-            dlg.InputField.Text = @"D:\dst";
+            Field(dlg).Text = @"D:\dst";
             posted.TryTake(out var v2, TimeSpan.FromSeconds(5)).Should().BeTrue();
             v2!();
-            dlg.ConfirmButton.SetFocus();
+            Confirm(dlg).SetFocus();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
         });
 
@@ -383,9 +383,9 @@ public class BatchCoordinatorTests
 
         app.Invoke(() =>
         {
-            dialog.InputField.HasFocus.Should().BeTrue();
+            Field(dialog).HasFocus.Should().BeTrue();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.F1));
-            dialog.InputField.HasFocus.Should().BeTrue();
+            Field(dialog).HasFocus.Should().BeTrue();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
         });
 
@@ -394,17 +394,172 @@ public class BatchCoordinatorTests
         dialog.ConfirmedPlan.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BatchReview_NextAndFullPathReachTheLastConflictOrCoveredMark(bool conflicts)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(92, 24);
+        using var posted = new BlockingCollection<Action>();
+        var nav = new DirectoryNavigation(@"C:\work");
+        var count = conflicts ? 65 : 2048;
+        var entries = new DirectoryListing([.. Enumerable.Range(1, count).Select(i => new DirectoryEntry($"item-{i:D4}", false))]);
+        nav.InitialRead.Complete(conflicts ? entries : new DirectoryListing([new("parent", true)]));
+        if (!conflicts)
+            nav.Execute(NavigationCommand.Expand, 10)!.Complete(entries);
+        nav.Execute(NavigationCommand.MarkAll, 10);
+        var kind = conflicts ? FileOperationKind.Copy : FileOperationKind.DeletePermanently;
+        var snapshot = BatchOperationPlanner.CreateSnapshotCore(kind, nav.Left, @"D:\out")!;
+        var ops = new BatchStubOps
+        {
+            ProbeOverride = _ => PathProbeKind.Directory,
+            Precheck = TransferPrecheckResult.Invalid(FileOperationErrorCode.NameAlreadyExists)
+        };
+        using TwyxDialog dialog = conflicts
+            ? new BatchTransferDialog(snapshot, ops, posted.Add, TestSettings.Default, 88, 20)
+            : new BatchDeleteDialog(BatchDeletionPreparer.Prepare(snapshot, ops, _ => { }, default).PreparedBatchDeletion!,
+                TestSettings.Default, 88, 20);
+        string? preview = null;
+        app.Iteration += (_, _) =>
+        {
+            if (app.TopRunnableView is not MessageDialog details)
+                return;
+            preview = details.SubViews.OfType<Label>().Single().Text.Replace("\n", "");
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        };
+        app.Invoke(() =>
+        {
+            if (conflicts)
+            {
+                posted.TryTake(out var validated, TimeSpan.FromSeconds(5)).Should().BeTrue();
+                validated!();
+            }
+            var list = Review(dialog);
+            list.Source!.Count.Should().Be(64);
+            Cancel(dialog).SetFocus();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
+            dialog.MostFocused.Should().Be(dialog.Buttons.Single(button => button.Text == "Next"));
+            for (var page = 0; page < snapshot.TotalMarkCount / 64; page++)
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            list.Source!.Count.Should().Be(1);
+            list.SetFocus();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.F3));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+        app.Run(dialog);
+
+        preview.Should().Contain($"item-{count:D4}");
+        ops.DeleteCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void BatchReview_WhenFullPathIsDisabledWrapsTheEntireSourceAndDestination()
+    {
+        var nav = new DirectoryNavigation(@"X:\source");
+        var name = new string('a', 100) + ".txt";
+        nav.InitialRead.Complete(new DirectoryListing([new(name, false)]));
+        nav.Execute(NavigationCommand.MarkAll, 10);
+        var snapshot = BatchOperationPlanner.CreateSnapshotCore(FileOperationKind.Copy, nav.Left, @"X:\target")!;
+        var ops = new BatchStubOps { ProbeOverride = _ => PathProbeKind.Directory };
+        var validation = BatchTransferValidator.Validate(snapshot, @"X:\target", ops);
+        var bindings = TestSettings.WithKeybindings("""{"showFullPath":null}""", out _);
+
+        var page = new BatchReviewPages(snapshot, bindings).Render(0, 30, validation);
+
+        string.Concat(page.Lines).Should().Contain(@"X:\source\" + name).And.Contain(@"X:\target\" + name);
+    }
+
+    [Theory]
+    [InlineData(FileOperationErrorCode.NotFound, 0)]
+    [InlineData(FileOperationErrorCode.AccessDenied, 1)]
+    public async Task TransferPreview_ReconcilesConfirmedMissingHiddenSourceWhenDialogCloses(
+        FileOperationErrorCode error, int expectedHidden)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(92, 24);
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"X:\root", (path, _) => path == @"X:\root"
+            ? new DirectoryListing([new("folder", true)])
+            : new DirectoryListing([new("child", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
+        session.Resize(10);
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+        await session.ExecuteAsync(NavigationCommand.Expand);
+        while (posted.TryTake(out var action)) action();
+        await session.ExecuteAsync(NavigationCommand.Down);
+        await session.ExecuteAsync(NavigationCommand.ToggleMark);
+        await session.ExecuteAsync(NavigationCommand.Up);
+        await session.ExecuteAsync(NavigationCommand.Collapse);
+        session.Active.HiddenMarkCount.Should().Be(1);
+
+        var ops = new BatchStubOps
+        {
+            ProbeOverride = _ => PathProbeKind.Directory,
+            Precheck = TransferPrecheckResult.Invalid(error)
+        };
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
+        app.Invoke(() =>
+        {
+            posted.TryTake(out var validated, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            validated!();
+            var dialog = (BatchTransferDialog)app.TopRunnableView!;
+            dialog.CanConfirm.Should().BeFalse();
+            Field(dialog).ReadOnly.Should().Be(error == FileOperationErrorCode.NotFound);
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        coordinator.HandleCommand(FileCommand.Copy);
+
+        session.Active.HiddenMarkCount.Should().Be(expectedHidden);
+        ops.CopyCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void CancelledFirstCopy_WithFailedCleanupRequiresDetailedReport()
+    {
+        var nav = new DirectoryNavigation(@"C:\work");
+        nav.InitialRead.Complete(new DirectoryListing([new("a", false)]));
+        nav.Execute(NavigationCommand.MarkAll, 10);
+        var snapshot = BatchOperationPlanner.CreateSnapshotCore(FileOperationKind.Copy, nav.Left, @"D:\out")!;
+        var failed = FileOperationResult.Failure(snapshot.Kind, FileOperationErrorCode.Cancelled,
+            cancelled: true, cleanupFailedPath: @"D:\out\temporary");
+        var batch = new BatchExecutionResult(snapshot.Kind, snapshot,
+            [new(snapshot.EffectiveTargets[0], @"D:\out\a", BatchItemStatus.Cancelled, failed)],
+            Cancelled: true, BatchStopReason.Cancelled);
+
+        batch.IsCleanCancellation.Should().BeFalse();
+        OperationMessageFormatter.FormatBatchReport(batch).DetailLines.Should()
+            .Contain(line => line.Contains(@"D:\out\temporary"));
+    }
+
+    private static TextField Field(TwyxDialog dialog) => dialog.SubViews.OfType<TextField>().Single();
+    private static ListView Review(TwyxDialog dialog) => dialog.SubViews.OfType<ListView>().Single();
+    private static Button Confirm(TwyxDialog dialog) => dialog.Buttons[0];
+    private static Button Cancel(TwyxDialog dialog) => dialog.Buttons.Single(button => button.Text == "Cancel");
+
     private sealed class BatchStubOps : IFileOperations
     {
         public Func<string, PathProbeKind>? ProbeOverride { get; init; }
+        public TransferPrecheckResult? Precheck { get; init; }
         public Action<string, string, CancellationToken>? OnCopy { get; init; }
         public List<(string Src, string Dst)> CopyCalls { get; } = [];
         public List<DeletionTarget> DeleteCalls { get; } = [];
 
+        public FileOperationResult Copy(string s, string d, Action<FileOperationProgress> report, bool? isDirectory, FileIdentityToken? identity, CancellationToken token) =>
+            Copy(s, d, report, token);
+
+        public FileOperationResult Move(string s, string d, Action<FileOperationProgress> report, bool? isDirectory, FileIdentityToken? identity, CancellationToken token) =>
+            Move(s, d, report, token);
+
         public PathProbeKind ProbePath(string path) => ProbeOverride?.Invoke(path) ?? PathProbeKind.Missing;
 
         public TransferPrecheckResult ValidateTransferTarget(FileOperationKind kind, string sourcePath, bool expectedIsDirectory, string destinationPath, CancellationToken token) =>
-            TransferPrecheckResult.Valid(sourcePath, destinationPath, expectedIsDirectory, new FileIdentityToken(1, 1));
+            Precheck ?? TransferPrecheckResult.Valid(new FileIdentityToken(1, 1));
 
         public FileOperationResult Rename(string s, string n, bool d, CancellationToken t) => FileOperationResult.Success(FileOperationKind.Rename);
         public FileOperationResult CreateEmptyFile(string p, string f, CancellationToken t) => FileOperationResult.Success(FileOperationKind.CreateFile);

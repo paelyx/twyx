@@ -27,7 +27,7 @@ internal static class CopySourceScanner
                 return CopyScanResult.Failed(Win32ErrorMapper.MapFailure(kind, metaErr, displaySource, null, FileOperationPhase.Scanning));
 
             if (!FileIdentity.SameId(id, rootId))
-                return CopyScanResult.Failed(FileOperationResult.Failure(kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource));
+                return CopyScanResult.Failed(FileOperationResult.Failure(kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource, sourceInvalidated: true));
             if (kind == FileOperationKind.Move && isRo)
                 return CopyScanResult.Failed(FileOperationResult.Failure(kind, FileOperationErrorCode.ReadOnlyProtected, sourcePath: displaySource));
 

@@ -11,128 +11,19 @@ public static class BatchOperationExecutor
         Action<FileOperationProgress> reportProgress,
         CancellationToken token)
     {
-        var snapshot = plan.Snapshot;
-        var total = plan.Targets.Count;
-        var outcomes = new List<BatchItemOutcome>(total);
+        var failure = RevalidateAllTransfers(plan, operations, reportProgress, token);
+        if (failure is { } stop)
+            return ValidationFailure(plan.Snapshot, stop.FailedIndex, stop.FailureResult, i => plan.Targets[i].DestinationPath);
 
-        // Phase 1: Sequentially revalidate EVERY confirmed target BEFORE the first write.
-        var revalidation = RevalidateAllTransfers(plan, operations, reportProgress, token);
-        if (revalidation is { FailedIndex: int failIdx, FailureResult: var failRes, Cancelled: var cancelled })
-        {
-            for (var i = 0; i < total; i++)
+        var copy = plan.Snapshot.Kind == FileOperationKind.Copy;
+        return Execute(plan.Snapshot, copy ? FileOperationPhase.Scanning : FileOperationPhase.Moving,
+            i => plan.Targets[i].DestinationPath, (i, report) =>
             {
-                var t = plan.Targets[i];
-                if (i == failIdx)
-                {
-                    outcomes.Add(new BatchItemOutcome(
-                        t.Target,
-                        t.DestinationPath,
-                        cancelled ? BatchItemStatus.Cancelled : BatchItemStatus.Failed,
-                        failRes));
-                }
-                else
-                {
-                    outcomes.Add(new BatchItemOutcome(
-                        t.Target,
-                        t.DestinationPath,
-                        BatchItemStatus.NotStarted,
-                        SkipReason: cancelled
-                            ? "Cancelled during pre-write validation."
-                            : "Stopped before writing because a batch precheck failed."));
-                }
-            }
-
-            return BuildFinalResult(
-                snapshot.Kind,
-                snapshot,
-                outcomes,
-                stoppedEarly: true,
-                cancelled: cancelled,
-                stopReason: cancelled
-                    ? "Operation cancelled before writing."
-                    : "Pre-write validation failed; no items were modified.");
-        }
-
-        // Phase 2: Execute targets sequentially, stopping on first failure, partial completion, or cancellation.
-        var stoppedEarly = false;
-        var wasCancelled = false;
-        string? stopReason = null;
-
-        for (var i = 0; i < total; i++)
-        {
-            var item = plan.Targets[i];
-            if (token.IsCancellationRequested)
-            {
-                wasCancelled = true;
-                stoppedEarly = true;
-                stopReason = "Operation cancelled by user.";
-                AppendNotStarted(outcomes, plan.Targets, i, "Cancelled before starting.");
-                break;
-            }
-
-            var currentNumber = i + 1;
-            void ReportItemProgress(FileOperationProgress progress) =>
-                reportProgress(progress with
-                {
-                    BatchCurrentTarget = currentNumber,
-                    BatchTotalTargets = total
-                });
-
-            ReportItemProgress(new FileOperationProgress(
-                snapshot.Kind,
-                snapshot.Kind == FileOperationKind.Copy ? FileOperationPhase.Scanning : FileOperationPhase.Moving,
-                item.Target.RootMark.Name,
-                IsIndeterminate: true,
-                CanCancel: true));
-
-            FileOperationResult itemResult;
-            try
-            {
-                itemResult = snapshot.Kind == FileOperationKind.Copy
-                    ? operations.Copy(item.SourcePath, item.DestinationPath, ReportItemProgress, item.IsDirectory, item.SourceIdentity, token)
-                    : operations.Move(item.SourcePath, item.DestinationPath, ReportItemProgress, item.IsDirectory, item.SourceIdentity, token);
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
-            {
-                itemResult = FileOperationResult.Failure(
-                    snapshot.Kind,
-                    FileOperationErrorCode.Cancelled,
-                    sourcePath: item.SourcePath,
-                    targetPath: item.DestinationPath,
-                    cancelled: true);
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                itemResult = FileOperationResult.Failure(
-                    snapshot.Kind,
-                    FileOperationErrorCode.IoError,
-                    sourcePath: item.SourcePath,
-                    targetPath: item.DestinationPath,
-                    win32Error: FileOperationResult.GetSystemErrorCode(ex));
-            }
-
-            var status = ClassifyResult(itemResult);
-            outcomes.Add(new BatchItemOutcome(item.Target, item.DestinationPath, status, itemResult));
-
-            if (status != BatchItemStatus.Succeeded)
-            {
-                stoppedEarly = true;
-                wasCancelled = status == BatchItemStatus.Cancelled || itemResult.Cancelled;
-                stopReason = wasCancelled
-                    ? "Operation cancelled."
-                    : status == BatchItemStatus.Partial
-                        ? "Stopped after partial completion."
-                        : "Stopped after an error.";
-                AppendNotStarted(
-                    outcomes,
-                    plan.Targets,
-                    i + 1,
-                    wasCancelled ? "Cancelled before starting." : "Skipped after earlier failure.");
-                break;
-            }
-        }
-
-        return BuildFinalResult(snapshot.Kind, snapshot, outcomes, stoppedEarly, wasCancelled, stopReason);
+                var item = plan.Targets[i];
+                return copy
+                    ? operations.Copy(item.SourcePath, item.DestinationPath, report, item.IsDirectory, item.SourceIdentity, token)
+                    : operations.Move(item.SourcePath, item.DestinationPath, report, item.IsDirectory, item.SourceIdentity, token);
+            }, reportProgress, token);
     }
 
     public static FileOperationResult ExecuteDeletion(
@@ -142,134 +33,90 @@ public static class BatchOperationExecutor
         Action<FileOperationProgress> reportProgress,
         CancellationToken token)
     {
-        var snapshot = plan.Snapshot;
-        var total = plan.Targets.Count;
+        var failure = RevalidateAllDeletions(plan, operations, reportProgress, token);
+        if (failure is { } stop)
+            return ValidationFailure(plan.Snapshot, stop.FailedIndex, stop.FailureResult);
+
+        var kind = plan.Snapshot.Kind;
+        return Execute(plan.Snapshot, kind == FileOperationKind.Recycle ? FileOperationPhase.Recycling : FileOperationPhase.Scanning,
+            static _ => null, (i, report) => FileOperationWorkflow.ExecuteDeletion(
+                operations, recycleBin, kind, plan.Targets[i].DeletionTarget, report, token), reportProgress, token);
+    }
+
+    internal static FileOperationResult ValidationFailure(
+        BatchOperationSnapshot snapshot, int failedIndex, FileOperationResult failure, Func<int, string?>? destination = null)
+    {
+        var status = ClassifyResult(failure);
+        var outcomes = snapshot.EffectiveTargets.Select((target, i) => i == failedIndex
+            ? new BatchItemOutcome(target, destination?.Invoke(i), status, failure)
+            : new BatchItemOutcome(target, destination?.Invoke(i), BatchItemStatus.NotStarted)).ToList();
+        return BuildFinalResult(snapshot, outcomes, status == BatchItemStatus.Cancelled
+            ? BatchStopReason.ValidationCancelled
+            : BatchStopReason.ValidationFailed);
+    }
+
+    private static FileOperationResult Execute(
+        BatchOperationSnapshot snapshot,
+        FileOperationPhase phase,
+        Func<int, string?> destination,
+        Func<int, Action<FileOperationProgress>, FileOperationResult> run,
+        Action<FileOperationProgress> reportProgress,
+        CancellationToken token)
+    {
+        var total = snapshot.EffectiveTargetCount;
         var outcomes = new List<BatchItemOutcome>(total);
-
-        // Phase 1: Sequentially revalidate EVERY prepared DeletionTarget BEFORE deleting the first item.
-        var revalidation = RevalidateAllDeletions(plan, operations, reportProgress, token);
-        if (revalidation is { FailedIndex: int failIdx, FailureResult: var failRes, Cancelled: var cancelled })
-        {
-            for (var i = 0; i < total; i++)
-            {
-                var t = plan.Targets[i];
-                if (i == failIdx)
-                {
-                    outcomes.Add(new BatchItemOutcome(
-                        t.Target,
-                        DestinationPath: null,
-                        cancelled ? BatchItemStatus.Cancelled : BatchItemStatus.Failed,
-                        failRes));
-                }
-                else
-                {
-                    outcomes.Add(new BatchItemOutcome(
-                        t.Target,
-                        DestinationPath: null,
-                        BatchItemStatus.NotStarted,
-                        SkipReason: cancelled
-                            ? "Cancelled during pre-delete validation."
-                            : "Stopped before deleting because a target changed or could not be verified."));
-                }
-            }
-
-            return BuildFinalResult(
-                snapshot.Kind,
-                snapshot,
-                outcomes,
-                stoppedEarly: true,
-                cancelled: cancelled,
-                stopReason: cancelled
-                    ? "Operation cancelled before deleting."
-                    : "Pre-delete verification failed; no items were deleted.");
-        }
-
-        // Phase 2: Execute deletions sequentially.
-        var stoppedEarly = false;
-        var wasCancelled = false;
-        string? stopReason = null;
-
+        BatchStopReason? stop = null;
         for (var i = 0; i < total; i++)
         {
-            var item = plan.Targets[i];
+            var target = snapshot.EffectiveTargets[i];
+            var path = destination(i);
             if (token.IsCancellationRequested)
+                stop ??= BatchStopReason.Cancelled;
+            if (stop is not null)
             {
-                wasCancelled = true;
-                stoppedEarly = true;
-                stopReason = "Operation cancelled by user.";
-                AppendNotStartedDeletions(outcomes, plan.Targets, i, "Cancelled before starting.");
-                break;
+                outcomes.Add(new BatchItemOutcome(target, path, BatchItemStatus.NotStarted));
+                continue;
             }
 
-            var currentNumber = i + 1;
-            var isRecycle = snapshot.Kind == FileOperationKind.Recycle;
-            void ReportItemProgress(FileOperationProgress progress) =>
-                reportProgress(progress with
-                {
-                    BatchCurrentTarget = currentNumber,
-                    BatchTotalTargets = total
-                });
+            var number = i + 1;
+            void Report(FileOperationProgress progress) =>
+                reportProgress(progress with { BatchCurrentTarget = number, BatchTotalTargets = total });
 
-            ReportItemProgress(new FileOperationProgress(
-                snapshot.Kind,
-                isRecycle ? FileOperationPhase.Recycling : FileOperationPhase.Scanning,
-                item.Target.RootMark.Name,
-                IsIndeterminate: true,
-                CanCancel: !isRecycle || i < total - 1));
-
-            FileOperationResult itemResult;
+            FileOperationResult result;
             try
             {
-                itemResult = FileOperationWorkflow.ExecuteDeletion(
-                    operations,
-                    recycleBin,
-                    snapshot.Kind,
-                    item.DeletionTarget,
-                    ReportItemProgress,
-                    token);
+                Report(new FileOperationProgress(snapshot.Kind, phase, target.RootMark.Name,
+                    IsIndeterminate: true, CanCancel: phase != FileOperationPhase.Recycling || number < total));
+                token.ThrowIfCancellationRequested();
+                result = run(i, Report);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
-                itemResult = FileOperationResult.Failure(
-                    snapshot.Kind,
-                    FileOperationErrorCode.Cancelled,
-                    sourcePath: item.DeletionTarget.Path,
-                    cancelled: true);
+                result = FileOperationResult.Failure(snapshot.Kind, FileOperationErrorCode.Cancelled,
+                    sourcePath: target.SourcePath, targetPath: path, cancelled: true);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                itemResult = FileOperationResult.Failure(
-                    snapshot.Kind,
-                    FileOperationErrorCode.IoError,
-                    sourcePath: item.DeletionTarget.Path,
-                    win32Error: FileOperationResult.GetSystemErrorCode(ex));
+                result = FileOperationResult.Failure(snapshot.Kind, FileOperationErrorCode.IoError,
+                    sourcePath: target.SourcePath, targetPath: path, win32Error: FileOperationResult.GetSystemErrorCode(ex));
             }
 
-            var status = ClassifyResult(itemResult);
-            outcomes.Add(new BatchItemOutcome(item.Target, DestinationPath: null, status, itemResult));
-
-            if (status != BatchItemStatus.Succeeded)
+            var status = ClassifyResult(result);
+            outcomes.Add(new BatchItemOutcome(target, path, status, result));
+            stop = status switch
             {
-                stoppedEarly = true;
-                wasCancelled = status == BatchItemStatus.Cancelled || itemResult.Cancelled;
-                stopReason = wasCancelled
-                    ? "Operation cancelled."
-                    : status == BatchItemStatus.Partial
-                        ? "Stopped after partial completion."
-                        : "Stopped after an error.";
-                AppendNotStartedDeletions(
-                    outcomes,
-                    plan.Targets,
-                    i + 1,
-                    wasCancelled ? "Cancelled before starting." : "Skipped after earlier failure.");
-                break;
-            }
+                BatchItemStatus.Succeeded => null,
+                BatchItemStatus.Cancelled => BatchStopReason.Cancelled,
+                BatchItemStatus.Partial when result.Cancelled => BatchStopReason.Cancelled,
+                BatchItemStatus.Partial => BatchStopReason.PartialCompletion,
+                _ => BatchStopReason.Failed
+            };
         }
 
-        return BuildFinalResult(snapshot.Kind, snapshot, outcomes, stoppedEarly, wasCancelled, stopReason);
+        return BuildFinalResult(snapshot, outcomes, stop);
     }
 
-    private static (int FailedIndex, FileOperationResult FailureResult, bool Cancelled)? RevalidateAllTransfers(
+    private static (int FailedIndex, FileOperationResult FailureResult)? RevalidateAllTransfers(
         BatchTransferPlan plan,
         IFileOperations operations,
         Action<FileOperationProgress> reportProgress,
@@ -288,7 +135,7 @@ public static class BatchOperationExecutor
                     FileOperationErrorCode.Cancelled,
                     sourcePath: item.SourcePath,
                     targetPath: item.DestinationPath,
-                    cancelled: true), true);
+                    cancelled: true));
             }
 
             reportProgress(new FileOperationProgress(
@@ -308,7 +155,7 @@ public static class BatchOperationExecutor
                     plan.Snapshot.Kind,
                     FileOperationErrorCode.NameAlreadyExists,
                     sourcePath: item.SourcePath,
-                    targetPath: item.DestinationPath), false);
+                    targetPath: item.DestinationPath));
             }
 
             TransferPrecheckResult precheck;
@@ -328,7 +175,7 @@ public static class BatchOperationExecutor
                     FileOperationErrorCode.Cancelled,
                     sourcePath: item.SourcePath,
                     targetPath: item.DestinationPath,
-                    cancelled: true), true);
+                    cancelled: true));
             }
 
             if (!precheck.IsValid)
@@ -347,12 +194,11 @@ public static class BatchOperationExecutor
                     sourcePath: item.SourcePath,
                     targetPath: item.DestinationPath,
                     refreshPlan: dirs.Count > 0 ? new OperationRefreshPlan(dirs) : null,
-                    win32Error: precheck.Win32Error), false);
+                    win32Error: precheck.Win32Error,
+                    sourceInvalidated: precheck.SourceInvalidated));
             }
 
-            if (item.SourceIdentity is { } expectedId &&
-                precheck.SourceIdentity is { } currentId &&
-                expectedId != currentId)
+            if (item.SourceIdentity is null || item.SourceIdentity != precheck.SourceIdentity)
             {
                 var parent = PathComparison.GetParentPath(item.SourcePath);
                 return (i, FileOperationResult.Failure(
@@ -360,14 +206,15 @@ public static class BatchOperationExecutor
                     FileOperationErrorCode.VerificationMismatch,
                     sourcePath: item.SourcePath,
                     targetPath: item.DestinationPath,
-                    refreshPlan: !string.IsNullOrEmpty(parent) ? new OperationRefreshPlan([parent]) : null), false);
+                    sourceInvalidated: item.SourceIdentity is not null && precheck.SourceIdentity is not null,
+                    refreshPlan: !string.IsNullOrEmpty(parent) ? new OperationRefreshPlan([parent]) : null));
             }
         }
 
         return null;
     }
 
-    private static (int FailedIndex, FileOperationResult FailureResult, bool Cancelled)? RevalidateAllDeletions(
+    private static (int FailedIndex, FileOperationResult FailureResult)? RevalidateAllDeletions(
         BatchDeletionPlan plan,
         IFileOperations operations,
         Action<FileOperationProgress> reportProgress,
@@ -383,7 +230,7 @@ public static class BatchOperationExecutor
                     plan.Snapshot.Kind,
                     FileOperationErrorCode.Cancelled,
                     sourcePath: item.DeletionTarget.Path,
-                    cancelled: true), true);
+                    cancelled: true));
             }
 
             reportProgress(new FileOperationProgress(
@@ -412,11 +259,11 @@ public static class BatchOperationExecutor
                     plan.Snapshot.Kind,
                     FileOperationErrorCode.Cancelled,
                     sourcePath: item.DeletionTarget.Path,
-                    cancelled: true), true);
+                    cancelled: true));
             }
 
             if (!check.Succeeded || check.PreparedDeletion is null)
-                return (i, check, false);
+                return (i, BatchDeletionPreparer.PreparationFailure(check, item.Target));
 
             if (check.PreparedDeletion != item.DeletionTarget)
             {
@@ -425,7 +272,8 @@ public static class BatchOperationExecutor
                     plan.Snapshot.Kind,
                     FileOperationErrorCode.VerificationMismatch,
                     sourcePath: item.DeletionTarget.Path,
-                    refreshPlan: !string.IsNullOrEmpty(parent) ? new OperationRefreshPlan([parent]) : null), false);
+                    sourceInvalidated: true,
+                    refreshPlan: !string.IsNullOrEmpty(parent) ? new OperationRefreshPlan([parent]) : null));
             }
         }
 
@@ -443,36 +291,13 @@ public static class BatchOperationExecutor
         return BatchItemStatus.Failed;
     }
 
-    private static void AppendNotStarted(
-        List<BatchItemOutcome> outcomes,
-        IReadOnlyList<BatchTransferTarget> targets,
-        int startIndex,
-        string reason)
-    {
-        for (var i = startIndex; i < targets.Count; i++)
-            outcomes.Add(new BatchItemOutcome(targets[i].Target, targets[i].DestinationPath, BatchItemStatus.NotStarted, SkipReason: reason));
-    }
-
-    private static void AppendNotStartedDeletions(
-        List<BatchItemOutcome> outcomes,
-        IReadOnlyList<BatchPreparedDeletionTarget> targets,
-        int startIndex,
-        string reason)
-    {
-        for (var i = startIndex; i < targets.Count; i++)
-            outcomes.Add(new BatchItemOutcome(targets[i].Target, DestinationPath: null, BatchItemStatus.NotStarted, SkipReason: reason));
-    }
-
     private static FileOperationResult BuildFinalResult(
-        FileOperationKind kind,
-        BatchOperationSnapshot snapshot,
-        List<BatchItemOutcome> outcomes,
-        bool stoppedEarly,
-        bool cancelled,
-        string? stopReason)
+        BatchOperationSnapshot snapshot, List<BatchItemOutcome> outcomes, BatchStopReason? stopReason)
     {
+        var kind = snapshot.Kind;
+        var cancelled = stopReason is BatchStopReason.Cancelled or BatchStopReason.ValidationCancelled;
         var refreshPlan = MergeRefreshPlans(kind, snapshot, outcomes);
-        var batchResult = new BatchExecutionResult(kind, snapshot, outcomes, stoppedEarly, cancelled, stopReason, refreshPlan);
+        var batchResult = new BatchExecutionResult(kind, snapshot, outcomes, cancelled, stopReason);
 
         var deletedTotal = outcomes.Sum(static o => o.Result?.DeletedCount ?? 0);
         if (batchResult.AllSucceeded)
@@ -498,7 +323,7 @@ public static class BatchOperationExecutor
 
         var errorCode = batchResult.SucceededCount > 0 || batchResult.PartialCount > 0
             ? FileOperationErrorCode.PartialCompletion
-            : outcomes.FirstOrDefault(static o => o.Status is BatchItemStatus.Failed or BatchItemStatus.Partial)?.Result?.ErrorCode
+            : outcomes.FirstOrDefault(static o => o.Status is BatchItemStatus.Failed or BatchItemStatus.Partial or BatchItemStatus.Cancelled)?.Result?.ErrorCode
               ?? FileOperationErrorCode.IoError;
 
         return new FileOperationResult(
@@ -511,7 +336,7 @@ public static class BatchOperationExecutor
             BatchResult: batchResult);
     }
 
-    public static OperationRefreshPlan? MergeRefreshPlans(
+    private static OperationRefreshPlan? MergeRefreshPlans(
         FileOperationKind kind,
         BatchOperationSnapshot snapshot,
         IReadOnlyList<BatchItemOutcome> outcomes)
@@ -519,7 +344,9 @@ public static class BatchOperationExecutor
         var affectedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var deletedPaths = new HashSet<string>(StringComparer.Ordinal);
         var renames = new List<PathRename>();
-        var anyRemovedFromSource = false;
+        var anchor = snapshot.Anchor;
+        var selectedPath = anchor.EntryName is null ? null : Path.Combine(anchor.ParentPath, anchor.EntryName);
+        var selectionRemoved = false;
 
         foreach (var outcome in outcomes)
         {
@@ -550,10 +377,11 @@ public static class BatchOperationExecutor
             foreach (var rename in plan.GetAllRenames())
                 renames.Add(rename);
 
-            if (outcome.Status == BatchItemStatus.Succeeded &&
-                kind is FileOperationKind.Move or FileOperationKind.Recycle or FileOperationKind.DeletePermanently)
+            if (selectedPath is not null && outcome.Status == BatchItemStatus.Succeeded &&
+                kind is FileOperationKind.Move or FileOperationKind.Recycle or FileOperationKind.DeletePermanently &&
+                PathComparison.IsExactSameOrDescendant(selectedPath, outcome.SourcePath))
             {
-                anyRemovedFromSource = true;
+                selectionRemoved = true;
             }
         }
 
@@ -563,7 +391,7 @@ public static class BatchOperationExecutor
         return new OperationRefreshPlan(
             [.. affectedDirs],
             OriginAnchor: snapshot.Anchor,
-            SelectionKind: anyRemovedFromSource ? RefreshSelectionKind.KeepPositionAfterRemoval : RefreshSelectionKind.PreserveCurrent,
+            SelectionKind: selectionRemoved ? RefreshSelectionKind.KeepPositionAfterRemoval : RefreshSelectionKind.PreserveCurrent,
             RenamedPath: renames.Count == 1 ? renames[0] : null,
             RenamedPaths: renames.Count > 1 ? renames : null,
             DeletedPaths: deletedPaths.Count > 0 ? [.. deletedPaths] : null);

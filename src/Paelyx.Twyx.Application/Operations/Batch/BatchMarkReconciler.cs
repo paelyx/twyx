@@ -11,21 +11,21 @@ public static class BatchMarkReconciler
         var sourcePane = snapshot.SourcePane;
         var changed = false;
 
-        // 1. In the source pane, clear all marks belonging to succeeded snapshot targets (including covered descendants).
+        // 1. In the source pane, clear successful and invalidated snapshot marks (including covered descendants).
         //    Mark IDs ensure user re-marks or root switches are never clobbered.
         if (PathComparison.AreEqual(sourcePane.Path, snapshot.SourceRootPath))
         {
-            var succeededIds = new HashSet<long>();
+            var clearedIds = new HashSet<long>();
             foreach (var outcome in batchResult.Items)
             {
-                if (outcome.Status != BatchItemStatus.Succeeded)
+                if (outcome.Status != BatchItemStatus.Succeeded && outcome.Result?.SourceInvalidated != true)
                     continue;
 
                 foreach (var covered in outcome.Target.CoveredMarks)
-                    succeededIds.Add(covered.MarkId);
+                    clearedIds.Add(covered.MarkId);
             }
 
-            if (succeededIds.Count > 0 && sourcePane.ClearMarksByIds(succeededIds))
+            if (clearedIds.Count > 0 && sourcePane.ClearMarksByIds(clearedIds))
                 changed = true;
         }
 

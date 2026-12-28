@@ -43,7 +43,7 @@ public class BatchOperationsTests
             ProbeOverride = p => p.Equals(@"D:\out", StringComparison.OrdinalIgnoreCase)
                 ? PathProbeKind.Directory
                 : PathProbeKind.Missing,
-            ValidateOverride = (_, src, isDir, dst) => TransferPrecheckResult.Valid(src, dst, isDir)
+            ValidateOverride = (_, src, isDir, dst) => TransferPrecheckResult.Valid(new FileIdentityToken(1, 1))
         };
 
         var dupResult = BatchTransferValidator.Validate(snapshot!, @"D:\out", ops);
@@ -74,7 +74,6 @@ public class BatchOperationsTests
         var snapshot = await CreateTwoFileSnapshotAsync(FileOperationKind.Copy);
         var plan = new BatchTransferPlan(
             snapshot,
-            @"D:\out",
             [
                 new BatchTransferTarget(snapshot.EffectiveTargets[0], @"D:\out\a.txt", new FileIdentityToken(1, 10)),
                 new BatchTransferTarget(snapshot.EffectiveTargets[1], @"D:\out\b.txt", new FileIdentityToken(1, 20))
@@ -83,8 +82,8 @@ public class BatchOperationsTests
         var ops = new FakeBatchFileOperations
         {
             ValidateOverride = (_, src, isDir, dst) => dst.EndsWith("b.txt", StringComparison.OrdinalIgnoreCase)
-                ? TransferPrecheckResult.Invalid(FileOperationErrorCode.NameAlreadyExists, src, dst)
-                : TransferPrecheckResult.Valid(src, dst, isDir, new FileIdentityToken(1, 10))
+                ? TransferPrecheckResult.Invalid(FileOperationErrorCode.NameAlreadyExists)
+                : TransferPrecheckResult.Valid(new FileIdentityToken(1, 10))
         };
 
         var result = BatchOperationExecutor.ExecuteTransfer(plan, ops, _ => { }, CancellationToken.None);
@@ -106,7 +105,6 @@ public class BatchOperationsTests
         var snapshot = await CreateThreeFileSnapshotAsync(FileOperationKind.Copy);
         var plan = new BatchTransferPlan(
             snapshot,
-            @"D:\out",
             snapshot.EffectiveTargets.Select((t, i) =>
                 new BatchTransferTarget(t, Path.Combine(@"D:\out", t.RootMark.Name), new FileIdentityToken(1, (ulong)(i + 1)))).ToArray());
 
@@ -116,7 +114,7 @@ public class BatchOperationsTests
             ValidateOverride = (_, src, isDir, dst) =>
             {
                 var idx = src.EndsWith("a.txt") ? 1UL : src.EndsWith("b.txt") ? 2UL : 3UL;
-                return TransferPrecheckResult.Valid(src, dst, isDir, new FileIdentityToken(1, idx));
+                return TransferPrecheckResult.Valid(new FileIdentityToken(1, idx));
             },
             CopyOverride = (src, dst, report, _) =>
             {
@@ -208,7 +206,7 @@ public class BatchOperationsTests
             new BatchItemOutcome(snapshot.EffectiveTargets[1], @"D:\out\src-old", BatchItemStatus.Failed,
                 FileOperationResult.Failure(FileOperationKind.Copy, FileOperationErrorCode.AccessDenied, sourcePath: @"C:\work\src-old"))
         };
-        var batchResult = new BatchExecutionResult(FileOperationKind.Copy, snapshot, outcomes, StoppedEarly: true, Cancelled: false);
+        var batchResult = new BatchExecutionResult(FileOperationKind.Copy, snapshot, outcomes, Cancelled: false);
 
         session.ApplyBatchMarkReconciliation(batchResult);
 
@@ -227,7 +225,6 @@ public class BatchOperationsTests
             secondSnap!,
             [new BatchItemOutcome(secondSnap!.EffectiveTargets[0], @"D:\out\src-old", BatchItemStatus.Succeeded,
                 FileOperationResult.Success(FileOperationKind.Copy, @"C:\work\src-old", @"D:\out\src-old"))],
-            StoppedEarly: false,
             Cancelled: false);
         session.ApplyBatchMarkReconciliation(secondBatch);
 
@@ -324,6 +321,163 @@ public class BatchOperationsTests
         delivered.PreparedBatchDeletion.Should().BeNull();
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task ReplacedRoot_ClearsOnlyOriginalMarksIncludingCoveredDescendants(bool directory, bool remark)
+    {
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"X:\root", (path, _) => path == @"X:\root"
+            ? new DirectoryListing([new("a", directory), new("b", false)])
+            : new DirectoryListing([new("child", false)]));
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+        if (directory)
+        {
+            await session.ExecuteAsync(Expand);
+            Drain(posted);
+        }
+        await session.ExecuteAsync(MarkAll);
+        if (directory)
+            await session.ExecuteAsync(Collapse);
+        var ops = new FakeBatchFileOperations();
+        BatchOperationPlanner.TryCreateDeletionSnapshot(session, FileOperationKind.DeletePermanently, true, out var snapshot);
+        var plan = BatchDeletionPreparer.Prepare(snapshot!, ops, _ => { }, default).PreparedBatchDeletion!;
+        ops.PrepareDeletionOverride = (path, isDir, kind) =>
+            new(kind, true, PreparedDeletion: new DeletionTarget(path, isDir, 1, 2));
+        if (remark)
+        {
+            await session.ExecuteAsync(ToggleMark);
+            await session.ExecuteAsync(ToggleMark);
+        }
+
+        var result = BatchOperationExecutor.ExecuteDeletion(plan, ops, null, _ => { }, default);
+        session.ApplyBatchMarkReconciliation(result.BatchResult!);
+        await session.RefreshAfterOperationAsync(result.RefreshPlan!);
+        Drain(posted);
+
+        ops.DeleteCalls.Should().BeEmpty();
+        BatchOperationPlanner.TryCreateDeletionSnapshot(session, FileOperationKind.DeletePermanently, true, out var retry);
+        retry!.AllMarks.Select(mark => mark.NormalizedPath).Should().Equal(remark
+            ? new[] { @"X:\root\a", @"X:\root\b" }
+            : new[] { @"X:\root\b" });
+        retry.AllMarks.Should().NotContain(mark => mark.MarkId == snapshot!.EffectiveTargets[0].RootMark.Id);
+    }
+
+    [Theory]
+    [InlineData(false, FileOperationErrorCode.NotFound, 0)]
+    [InlineData(true, FileOperationErrorCode.NotFound, 0)]
+    [InlineData(false, FileOperationErrorCode.AccessDenied, 1)]
+    [InlineData(true, FileOperationErrorCode.IoError, 1)]
+    public async Task HiddenSource_ReconcilesOnlyConfirmedAbsenceDuringPreparationAndRevalidation(
+        bool prepared, FileOperationErrorCode error, int expectedHidden)
+    {
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"X:\root", (path, _) => path == @"X:\root"
+            ? new DirectoryListing([new("folder", true), new("other", false)])
+            : new DirectoryListing([new("file", false)]));
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(Home);
+        await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(Collapse);
+        var ops = new FakeBatchFileOperations();
+        BatchOperationPlanner.TryCreateDeletionSnapshot(session, FileOperationKind.Recycle, true, out var snapshot);
+        var plan = prepared ? BatchDeletionPreparer.Prepare(snapshot!, ops, _ => { }, default).PreparedBatchDeletion : null;
+        ops.PrepareDeletionOverride = (path, _, kind) => FileOperationResult.Failure(kind, error, sourcePath: path);
+
+        var result = plan is null
+            ? BatchDeletionPreparer.Prepare(snapshot!, ops, _ => { }, default)
+            : BatchOperationExecutor.ExecuteDeletion(plan, ops, null, _ => { }, default);
+        session.ApplyBatchMarkReconciliation(result.BatchResult!);
+
+        session.Active.HiddenMarkCount.Should().Be(expectedHidden);
+        session.Active.GetMarksSnapshot().Should().Contain(mark => mark.Name == "other");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Revalidation_RejectsMissingIdentityOrReplacementBeforeWriting(bool replacement)
+    {
+        var snapshot = await CreateTwoFileSnapshotAsync(FileOperationKind.Copy);
+        var ops = new FakeBatchFileOperations { ProbeOverride = _ => PathProbeKind.Directory };
+        var validation = BatchTransferValidator.Validate(snapshot, @"D:\out", ops);
+        ops.ValidateOverride = (_, _, _, _) => TransferPrecheckResult.Valid(replacement ? new FileIdentityToken(2, 1) : null);
+
+        var result = BatchOperationExecutor.ExecuteTransfer(new(snapshot, validation.Targets), ops, _ => { }, default);
+
+        result.ErrorCode.Should().Be(FileOperationErrorCode.VerificationMismatch);
+        result.BatchResult!.Items[0].Result!.SourceInvalidated.Should().Be(replacement);
+        ops.CopyCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task NestedVerificationFailure_PreservesUnchangedRootForRetry()
+    {
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"X:\root", (_, _) => new DirectoryListing([new("folder", true)]));
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+        await session.ExecuteAsync(MarkAll);
+        BatchOperationPlanner.TryCreateTransferSnapshot(session, FileOperationKind.Copy, out var snapshot);
+        var ops = new FakeBatchFileOperations
+        {
+            ProbeOverride = _ => PathProbeKind.Directory,
+            CopyOverride = (_, _, _, _) => FileOperationResult.Failure(FileOperationKind.Copy,
+                FileOperationErrorCode.VerificationMismatch, sourcePath: @"X:\root\folder\file")
+        };
+        var validation = BatchTransferValidator.Validate(snapshot!, @"D:\out", ops);
+        var result = BatchOperationExecutor.ExecuteTransfer(new(snapshot!, validation.Targets), ops, _ => { }, default);
+        session.ApplyBatchMarkReconciliation(result.BatchResult!);
+
+        session.Active.GetMarksSnapshot().Should().ContainSingle().Which.Should().Be(snapshot!.EffectiveTargets[0].RootMark);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void BatchMove_TracksSurvivingSelectionInEitherRefreshOrder(bool destinationFirst, bool userMoved)
+    {
+        var nav = new DirectoryNavigation(@"X:\root");
+        nav.InitialRead.Complete(new([new("dst", true), new("src", true)]));
+        nav.Execute(Expand, 10)!.Complete(new([]));
+        nav.Execute(Down, 10);
+        nav.Execute(Expand, 10)!.Complete(new([new("a", false), new("b", false), new("c", false), new("d", false)]));
+        nav.Execute(Down, 10);
+        nav.Execute(ToggleMarkAndAdvance, 10);
+        var snapshot = BatchOperationPlanner.CreateSnapshotCore(FileOperationKind.Move, nav.Left, @"X:\root\dst")!;
+        var ops = new FakeBatchFileOperations { ProbeOverride = _ => PathProbeKind.Directory };
+        var validation = BatchTransferValidator.Validate(snapshot, @"X:\root\dst", ops);
+        var result = BatchOperationExecutor.ExecuteTransfer(new(snapshot, validation.Targets), ops, _ => { }, default);
+        var scope = new RefreshScope(result.RefreshPlan!);
+        nav.Left.ApplyPathRewrites(scope.Rewrites!);
+        var reads = nav.Left.PrepareSilentRefresh(scope, _ => { });
+        if (userMoved)
+            nav.Execute(Down, 10);
+        var destination = reads.Single(read => read.Path == @"X:\root\dst");
+        var source = reads.Single(read => read.Path == @"X:\root\src");
+
+        if (destinationFirst)
+            destination.Complete(new([new("a", false)]));
+        source.Complete(new([new("b", false), new("c", false), new("d", false)]));
+        if (!destinationFirst)
+            destination.Complete(new([new("a", false)]));
+
+        nav.Left.SelectedEntry!.Value.Entry.Name.Should().Be(userMoved ? "c" : "b");
+    }
+
     private static async Task<BatchOperationSnapshot> CreateTwoFileSnapshotAsync(FileOperationKind kind)
     {
         var listing = new DirectoryListing([new("a.txt", false), new("b.txt", false)]);
@@ -363,11 +517,17 @@ public class BatchOperationsTests
         public List<(string Src, string Dst)> CopyCalls { get; } = [];
         public List<DeletionTarget> DeleteCalls { get; } = [];
 
+        public FileOperationResult Copy(string s, string d, Action<FileOperationProgress> report, bool? isDirectory, FileIdentityToken? identity, CancellationToken token) =>
+            Copy(s, d, report, token);
+
+        public FileOperationResult Move(string s, string d, Action<FileOperationProgress> report, bool? isDirectory, FileIdentityToken? identity, CancellationToken token) =>
+            Move(s, d, report, token);
+
         public PathProbeKind ProbePath(string path) => ProbeOverride?.Invoke(path) ?? PathProbeKind.Missing;
 
         public TransferPrecheckResult ValidateTransferTarget(FileOperationKind kind, string sourcePath, bool expectedIsDirectory, string destinationPath, CancellationToken token) =>
             ValidateOverride?.Invoke(kind, sourcePath, expectedIsDirectory, destinationPath)
-            ?? TransferPrecheckResult.Valid(sourcePath, destinationPath, expectedIsDirectory);
+            ?? TransferPrecheckResult.Valid(new FileIdentityToken(1, 1));
 
         public FileOperationResult Rename(string s, string n, bool d, CancellationToken t) => FileOperationResult.Success(FileOperationKind.Rename);
         public FileOperationResult CreateEmptyFile(string p, string f, CancellationToken t) => FileOperationResult.Success(FileOperationKind.CreateFile);
@@ -381,7 +541,9 @@ public class BatchOperationsTests
         }
 
         public FileOperationResult Move(string sourcePath, string destinationPath, Action<FileOperationProgress> reportProgress, CancellationToken token) =>
-            FileOperationResult.Success(FileOperationKind.Move, sourcePath, destinationPath);
+            FileOperationResult.Success(FileOperationKind.Move, sourcePath, destinationPath,
+                new OperationRefreshPlan([Path.GetDirectoryName(sourcePath)!, Path.GetDirectoryName(destinationPath)!],
+                    RenamedPath: new PathRename(sourcePath, destinationPath)));
 
         public FileOperationResult PrepareDeletion(string path, bool isDirectory, FileOperationKind kind, CancellationToken token) =>
             PrepareDeletionOverride?.Invoke(path, isDirectory, kind)

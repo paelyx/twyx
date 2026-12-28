@@ -915,6 +915,15 @@ public class OperationCoordinatorTests
     private sealed class BlockingCopyOperations(ManualResetEventSlim started) : IFileOperations
     {
         public bool WasCancelled { get; private set; }
+        public FileOperationResult Copy(string s, string d, Action<FileOperationProgress> report, bool? isDirectory, FileIdentityToken? identity, CancellationToken token) =>
+            Copy(s, d, report, token);
+
+        public FileOperationResult Move(string s, string d, Action<FileOperationProgress> report, bool? isDirectory, FileIdentityToken? identity, CancellationToken token) =>
+            Move(s, d, report, token);
+
+        public TransferPrecheckResult ValidateTransferTarget(FileOperationKind kind, string source, bool isDirectory, string destination, CancellationToken token) =>
+            throw new NotSupportedException();
+
         public PathProbeKind ProbePath(string path) =>
             path.EndsWith("Work", StringComparison.OrdinalIgnoreCase) ? PathProbeKind.Directory : PathProbeKind.Missing;
         public FileOperationResult Rename(string s, string n, bool d, CancellationToken t) => FileOperationResult.Success(FileOperationKind.Rename);
@@ -948,6 +957,15 @@ public class OperationCoordinatorTests
         public List<(string Source, string Destination)> CopyCalls { get; } = [];
         public List<(string Source, string Destination)> MoveCalls { get; } = [];
         public Func<string, PathProbeKind>? ProbeOverride { get; init; }
+        public FileOperationResult Copy(string s, string d, Action<FileOperationProgress> report, bool? isDirectory, FileIdentityToken? identity, CancellationToken token) =>
+            Copy(s, d, report, token);
+
+        public FileOperationResult Move(string s, string d, Action<FileOperationProgress> report, bool? isDirectory, FileIdentityToken? identity, CancellationToken token) =>
+            Move(s, d, report, token);
+
+        public TransferPrecheckResult ValidateTransferTarget(FileOperationKind kind, string source, bool isDirectory, string destination, CancellationToken token) =>
+            throw new NotSupportedException();
+
         public PathProbeKind ProbePath(string path) => ProbeOverride?.Invoke(path) ?? PathProbeKind.Missing;
         public FileOperationResult Rename(string sourcePath, string newName, bool isDirectory, CancellationToken token) =>
             FileOperationResult.Success(FileOperationKind.Rename);

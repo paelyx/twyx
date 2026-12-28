@@ -40,6 +40,7 @@ public static class BatchTransferValidator
                 Issues: [new BatchValidationIssue(BatchConflictKind.InvalidDestination, error, destDir, destDir)]);
         }
 
+        var invalidated = new HashSet<long>();
         var issues = new List<BatchValidationIssue>();
         var plannedTargets = new List<BatchTransferTarget>(snapshot.EffectiveTargets.Count);
         var seenDestinations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -110,14 +111,19 @@ public static class BatchTransferValidator
                 planned.DestinationPath,
                 token);
 
-            if (!precheck.IsValid)
+            if (!precheck.IsValid || precheck.SourceIdentity is null)
             {
+                if (precheck.SourceInvalidated)
+                {
+                    foreach (var mark in planned.Target.CoveredMarks)
+                        invalidated.Add(mark.MarkId);
+                }
+
                 issues.Add(new BatchValidationIssue(
                     BatchConflictKind.TargetConflict,
-                    precheck.ErrorCode,
+                    precheck.IsValid ? FileOperationErrorCode.VerificationMismatch : precheck.ErrorCode,
                     planned.SourcePath,
-                    planned.DestinationPath,
-                    Win32Error: precheck.Win32Error));
+                    planned.DestinationPath));
                 validatedTargets.Add(planned);
             }
             else
@@ -130,6 +136,7 @@ public static class BatchTransferValidator
             IsValid: issues.Count == 0 && validatedTargets.Count > 0,
             DestinationDirectory: destDir,
             Targets: validatedTargets,
-            Issues: issues);
+            Issues: issues,
+            InvalidatedMarkIds: invalidated);
     }
 }
