@@ -824,6 +824,83 @@ public class OperationCoordinatorTests
         ops.CopyCalls.Should().Equal((@"C:\Work\doc.txt", @"C:\Work\doc-copy.txt"));
     }
 
+    [Fact]
+    public async Task SingleMove_EditedDestinationPassesExactResolvedPathAndPreservesNewCursor()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(80, 24);
+
+        var ops = new StubFileOperations
+        {
+            ProbeOverride = path => path.Equals(@"C:\Work", StringComparison.OrdinalIgnoreCase)
+                ? PathProbeKind.Directory
+                : PathProbeKind.Missing
+        };
+        var entries = new DirectoryListing([new("first.txt", false), new("second.txt", false)]);
+        using var session = new NavigationSession(@"C:\Work", (_, _) => entries);
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        session.Resize(10);
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
+
+        app.Invoke(() =>
+        {
+            var dialog = (DestinationDialog)app.TopRunnableView!;
+            dialog.InputField.Text = @"C:\Work\moved.txt";
+            posted.TryTake(out var resolve, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            resolve!();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+
+        coordinator.HandleCommand(FileCommand.Move);
+
+        // User moves cursor to second.txt before move completes.
+        await session.ExecuteAsync(NavigationCommand.Down);
+        session.Active.SelectedEntry!.Value.Entry.Name.Should().Be("second.txt");
+
+        entries = new DirectoryListing([new("moved.txt", false), new("second.txt", false)]);
+        posted.TryTake(out var moveDone, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        moveDone!();
+
+        while (posted.TryTake(out var refresh, TimeSpan.FromMilliseconds(200)))
+            refresh();
+
+        ops.MoveCalls.Should().Equal((@"C:\Work\first.txt", @"C:\Work\moved.txt"));
+        session.Active.SelectedEntry!.Value.Entry.Name.Should().Be("second.txt");
+    }
+
+    [Fact]
+    public async Task Deletion_CancelBeforeConfirmationReachesUiSkipsDialogAndDoesNotDelete()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+
+        var ops = new StubFileOperations();
+        var bin = new StubRecycleBin(FileOperationResult.Success(FileOperationKind.Recycle));
+        using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("doc.txt", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, bin, posted.Add);
+        coordinator.HandleCommand(FileCommand.DeletePermanently);
+        posted.TryTake(out var prepared, TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+        // Cancel before the prepared-deletion callback runs on the UI thread.
+        coordinator.HandleCommand(FileCommand.CancelOperation);
+        prepared!();
+        while (posted.TryTake(out var action)) action();
+
+        ops.DeleteCalls.Should().BeEmpty();
+        bin.Calls.Should().BeEmpty();
+        window.FooterText.Should().Be("Delete permanently cancelled");
+    }
+
     private static void CompleteFolderCreation(BlockingCollection<Action> posted)
     {
         posted.TryTake(out var success, TimeSpan.FromSeconds(5)).Should().BeTrue();
@@ -869,6 +946,7 @@ public class OperationCoordinatorTests
         public List<(string Parent, string Name)> CreateDirCalls { get; } = [];
         public List<(string Parent, string Name)> CreateFileCalls { get; } = [];
         public List<(string Source, string Destination)> CopyCalls { get; } = [];
+        public List<(string Source, string Destination)> MoveCalls { get; } = [];
         public Func<string, PathProbeKind>? ProbeOverride { get; init; }
         public PathProbeKind ProbePath(string path) => ProbeOverride?.Invoke(path) ?? PathProbeKind.Missing;
         public FileOperationResult Rename(string sourcePath, string newName, bool isDirectory, CancellationToken token) =>
@@ -906,8 +984,20 @@ public class OperationCoordinatorTests
             CopyCalls.Add((sourcePath, destinationPath));
             return FileOperationResult.Success(FileOperationKind.Copy);
         }
-        public FileOperationResult Move(string sourcePath, string destinationPath, Action<FileOperationProgress> reportProgress, CancellationToken token) =>
-            FileOperationResult.Success(FileOperationKind.Move);
+        public FileOperationResult Move(string sourcePath, string destinationPath, Action<FileOperationProgress> reportProgress, CancellationToken token)
+        {
+            MoveCalls.Add((sourcePath, destinationPath));
+            var srcParent = Path.GetDirectoryName(sourcePath)!;
+            var dstParent = Path.GetDirectoryName(destinationPath)!;
+            return FileOperationResult.Success(
+                FileOperationKind.Move,
+                sourcePath: sourcePath,
+                targetPath: destinationPath,
+                refreshPlan: new OperationRefreshPlan(
+                    [srcParent, dstParent],
+                    SelectionKind: RefreshSelectionKind.KeepPositionAfterRemoval,
+                    RenamedPath: new Paelyx.Twyx.Application.Paths.PathRename(sourcePath, destinationPath)));
+        }
         public FileOperationResult PrepareDeletion(string path, bool isDirectory, FileOperationKind kind, CancellationToken token) =>
             new(kind, true, PreparedDeletion: new DeletionTarget(path, isDirectory, 1, 42));
         public FileOperationResult DeletePermanently(DeletionTarget targetPath, Action<FileOperationProgress> reportProgress, CancellationToken token)

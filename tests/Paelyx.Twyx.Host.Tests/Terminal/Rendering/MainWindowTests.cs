@@ -661,6 +661,66 @@ public class MainWindowTests : IDisposable
         AssertSpanAttribute(cells, row: 5, startX: layout.Right.X + rightCols.NameX, length: "Program.cs".Length, customTheme.Source);
     }
 
+    [Fact]
+    public async Task Draw_MarkingTouchesOnlyAffectedRowsAndHeaderAndMatchesFullRedrawAcrossScrollAndResize()
+    {
+        var created = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+        var root = new DirectoryListing(
+        [
+            new("Sub", true, created, null),
+            new("alpha.txt", false, created, 100),
+            new("beta.txt", false, created, 200),
+            new("gamma.txt", false, created, 300),
+            new("delta.txt", false, created, 400),
+            new("epsilon.txt", false, created, 500)
+        ]);
+        await Prepare(root, width: 140, height: 10);
+        var layout = PaneLayout.Create(new Rectangle(0, 0, 140, 10), showKeyHints: true);
+
+        // Space toggles row 0 (y=3) -> touches ONLY header (y=1) and row 0 (y=3)!
+        await Step(ToggleMark,
+            new Rectangle(layout.Left.X, 1, layout.Left.Width, 1),
+            new Rectangle(layout.Left.X, 3, layout.Left.Width, 1));
+        Buffer.Contents![3, layout.Left.X].Grapheme.Should().Be("*");
+
+        // Insert on row 0 unmarks row 0 and moves cursor to row 1 -> touches ONLY header (y=1) and rows 0..1 (y=3..4)
+        await Step(ToggleMarkAndAdvance,
+            new Rectangle(layout.Left.X, 1, layout.Left.Width, 1),
+            new Rectangle(layout.Left.X, 3, layout.Left.Width, 2));
+        Buffer.Contents![3, layout.Left.X].Grapheme.Should().NotBe("*");
+
+        // Insert marks alpha.txt and moves to beta.txt; check * remains visible when highlight leaves alpha.txt
+        await Step(ToggleMarkAndAdvance,
+            new Rectangle(layout.Left.X, 1, layout.Left.Width, 1),
+            new Rectangle(layout.Left.X, 4, layout.Left.Width, 2));
+        Buffer.Contents![4, layout.Left.X].Grapheme.Should().Be("*");
+        Buffer.Contents![4, layout.Left.X].Attribute.Should().Be(TerminalTheme.Default.Accent);
+
+        // MarkAll and ClearMarks match full redraw cleanly
+        await Step(MarkAll);
+        await Step(End); // scroll with marked rows
+        await Step(Home);
+        await Step(ClearMarks);
+        Buffer.Contents![4, layout.Left.X].Grapheme.Should().NotBe("*");
+
+        // Expand Sub, mark child, collapse Sub -> header displays hidden count across wide and narrow widths
+        await Step(Down); // Sub
+        _reads.Enqueue(new DirectoryListing([new("nested.txt", false, created, 10)]));
+        await Step(Expand);
+        CompleteRead();
+        await Step(Down); // nested.txt
+        await Step(ToggleMark);
+        await Step(Up); // Sub
+        await Step(ToggleMark);
+        await Step(Collapse);
+
+        foreach (var width in new[] { 90, 60, 40, 28, 20, 140 })
+        {
+            Resize(width, 10);
+            CompareFrame();
+        }
+    }
+
     private static void AssertSpanAttribute(Cell[,] cells, int row, int startX, int length, Attribute expected)
     {
         for (var i = 0; i < length; i++)

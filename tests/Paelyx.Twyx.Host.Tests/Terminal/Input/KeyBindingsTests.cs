@@ -48,6 +48,25 @@ public class KeyBindingsTests
         bindings.GetGesture(FileCommand.Recycle)!.Value.Format().Should().Be("Del");
         bindings.GetGesture(FileCommand.DeletePermanently)!.Value.Format().Should().Be("Shift+Del");
         bindings.GetGesture(FileCommand.CancelOperation)!.Value.Format().Should().Be("Esc");
+
+        // Marking defaults
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMark)!.Value.Format().Should().Be("Space");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndAdvance)!.Value.Format().Should().Be("Ins");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.MarkAll)!.Value.Format().Should().Be("Ctrl+A");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ClearMarks)!.Value.Format().Should().Be("Ctrl+Shift+A");
+
+        // Russian physical layout Ctrl+Ф -> MarkAll, Ctrl+Shift+Ф -> ClearMarks
+        var ruCtrlA = new Key((KeyCode)'ф' | KeyCode.CtrlMask) { BaseLayoutKeyCode = (KeyCode)'a' };
+        bindings.TryGetNavigationCommand(ruCtrlA, out var markAllCmd).Should().BeTrue();
+        markAllCmd.Should().Be(NavigationCommand.MarkAll);
+        var ruCtrlShiftA = new Key((KeyCode)'ф' | KeyCode.CtrlMask | KeyCode.ShiftMask) { BaseLayoutKeyCode = (KeyCode)'a' };
+        bindings.TryGetNavigationCommand(ruCtrlShiftA, out var clearMarksCmd).Should().BeTrue();
+        clearMarksCmd.Should().Be(NavigationCommand.ClearMarks);
+
+        // Mark actions must NOT be bound in DriveSelector or DialogTextField
+        bindings.TryGetAction(InputContext.DriveSelector, new Key(KeyCode.Space), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.DialogTextField, new Key(KeyCode.Space), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.DialogTextField, new Key(KeyCode.A | KeyCode.CtrlMask), out _).Should().BeFalse();
     }
 
     [Theory]

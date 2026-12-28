@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using Paelyx.Twyx.Application.Operations;
+using Paelyx.Twyx.Application.Operations.Batch;
 using Paelyx.Twyx.Application.Operations.Validation;
 
 namespace Paelyx.Twyx.Terminal.Operations;
@@ -84,6 +85,135 @@ internal static class OperationMessageFormatter
         }
 
         return (title, sb.ToString().TrimEnd());
+    }
+
+    public static string FormatBatchSuccessStatus(BatchExecutionResult batch)
+    {
+        if (batch.IsCleanCancellation)
+            return $"{FormatKindName(batch.Kind)} cancelled";
+
+        var count = batch.SucceededCount;
+        var noun = count == 1 ? "item" : "items";
+        return batch.Kind switch
+        {
+            FileOperationKind.Copy => string.Create(CultureInfo.InvariantCulture, $"Copied {count} {noun}"),
+            FileOperationKind.Move => string.Create(CultureInfo.InvariantCulture, $"Moved {count} {noun}"),
+            FileOperationKind.Recycle => string.Create(CultureInfo.InvariantCulture, $"Moved {count} {noun} to Recycle Bin"),
+            FileOperationKind.DeletePermanently => string.Create(CultureInfo.InvariantCulture, $"Deleted {count} {noun} permanently"),
+            _ => "Done"
+        };
+    }
+
+    public static (string Title, string Body, IReadOnlyList<string> DetailLines) FormatBatchReport(BatchExecutionResult batch)
+    {
+        var kindName = FormatKindName(batch.Kind);
+        var title = batch.SucceededCount > 0 || batch.PartialCount > 0
+            ? $"{kindName} Partially Completed"
+            : batch.Cancelled
+                ? $"{kindName} Cancelled"
+                : $"{kindName} Failed";
+
+        var sb = new StringBuilder();
+        if (!string.IsNullOrEmpty(batch.StopReason))
+            sb.AppendLine(batch.StopReason);
+
+        sb.AppendLine(CultureInfo.InvariantCulture,
+            $"Succeeded: {batch.SucceededCount}  Failed: {batch.FailedCount}  Partial: {batch.PartialCount}  Cancelled: {batch.CancelledCount}  Not started: {batch.NotStartedCount}");
+
+        if (batch.SucceededCount > 0 || batch.PartialCount > 0)
+            sb.AppendLine("Already completed changes remain on disk. No rollback was performed.");
+
+        sb.AppendLine();
+        sb.AppendLine("Item results:");
+
+        var details = new List<string>(batch.Items.Count * 2);
+        foreach (var item in batch.Items)
+        {
+            var statusLabel = item.Status switch
+            {
+                BatchItemStatus.Succeeded => "Succeeded",
+                BatchItemStatus.Failed => "Failed",
+                BatchItemStatus.Partial => "Partial",
+                BatchItemStatus.Cancelled => "Cancelled",
+                _ => "Not started"
+            };
+
+            var line = item.DestinationPath is { Length: > 0 } dst
+                ? $"[{statusLabel}] {item.SourcePath} -> {dst}"
+                : $"[{statusLabel}] {item.SourcePath}";
+            details.Add(line);
+
+            if (item.Status == BatchItemStatus.NotStarted && !string.IsNullOrEmpty(item.SkipReason))
+            {
+                details.Add($"  Reason: {item.SkipReason}");
+                continue;
+            }
+
+            if (item.Result is { } res && item.Status != BatchItemStatus.Succeeded)
+            {
+                details.Add($"  Reason: {FormatEnglishErrorSummary(res)}");
+
+                if (res.Win32Error is int code && code != 0)
+                {
+                    var formattedCode = code < 0
+                        ? string.Create(CultureInfo.InvariantCulture, $"0x{code:X8}")
+                        : code.ToString(CultureInfo.InvariantCulture);
+                    details.Add($"  System error code: {formattedCode}");
+                }
+
+                if (res.DeletedCount > 0)
+                    details.Add(string.Create(CultureInfo.InvariantCulture, $"  Deleted items: {res.DeletedCount}"));
+
+                if (!string.IsNullOrEmpty(res.StoppedPath))
+                    details.Add($"  Stopped at: {res.StoppedPath}");
+
+                if (!string.IsNullOrEmpty(res.CleanupFailedPath))
+                    details.Add($"  Temporary item remaining: {res.CleanupFailedPath}");
+
+                if (res.RemainingPaths is { Count: > 0 } remaining)
+                {
+                    details.Add(string.Create(CultureInfo.InvariantCulture, $"  Remaining original items ({remaining.Count}):"));
+                    foreach (var rem in remaining)
+                        details.Add($"    {rem}");
+                }
+            }
+        }
+
+        return (title, sb.ToString().TrimEnd(), details);
+    }
+
+    public static string FormatBatchValidationIssue(BatchValidationIssue issue)
+    {
+        return issue.Kind switch
+        {
+            BatchConflictKind.InvalidDestination => issue.ErrorCode switch
+            {
+                FileOperationErrorCode.AccessDenied => $"Destination folder is inaccessible: {issue.SourcePath}. Choose another folder.",
+                FileOperationErrorCode.UnsupportedReparsePoint => $"Destination folder is an unsupported link/reparse point: {issue.SourcePath}. Choose a regular folder.",
+                FileOperationErrorCode.ParentNotFound => $"Destination folder does not exist: {issue.SourcePath}. Enter an existing folder path.",
+                _ => "Invalid destination folder path. Enter an existing folder path."
+            },
+            BatchConflictKind.DuplicateDestination =>
+                $"Duplicate destination '{issue.DestinationPath}' for '{issue.ConflictingSourcePath}' and '{issue.SourcePath}'. Rename one item or unmark duplicates.",
+            _ => issue.ErrorCode switch
+            {
+                FileOperationErrorCode.NameAlreadyExists =>
+                    $"Destination already exists: '{issue.DestinationPath}' (from '{issue.SourcePath}'). Choose another folder or remove the existing item.",
+                FileOperationErrorCode.SameObject =>
+                    $"Source and destination are the same object: '{issue.SourcePath}'. Choose a different destination folder.",
+                FileOperationErrorCode.DestinationInsideSource =>
+                    $"Cannot place folder '{issue.SourcePath}' inside itself ('{issue.DestinationPath}'). Choose a folder outside marked directories.",
+                FileOperationErrorCode.NotFound =>
+                    $"Source item no longer exists: '{issue.SourcePath}'. Refresh the pane and review marks.",
+                FileOperationErrorCode.AccessDenied =>
+                    $"Access denied for '{issue.SourcePath}'. Check permissions or close open handles.",
+                FileOperationErrorCode.UnsupportedReparsePoint =>
+                    $"Unsupported link/reparse point: '{issue.SourcePath}'. Unmark this item to continue.",
+                FileOperationErrorCode.VerificationMismatch =>
+                    $"Item changed type or identity: '{issue.SourcePath}'. Refresh the pane and try again.",
+                _ => $"Cannot process '{issue.SourcePath}': {FormatEnglishErrorSummary(FileOperationResult.Failure(FileOperationKind.Copy, issue.ErrorCode))}."
+            }
+        };
     }
 
     private static string FormatEnglishErrorSummary(FileOperationResult result)

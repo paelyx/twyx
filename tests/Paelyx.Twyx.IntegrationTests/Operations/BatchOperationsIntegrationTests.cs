@@ -1,0 +1,341 @@
+using FluentAssertions;
+using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Application.Operations;
+using Paelyx.Twyx.Application.Operations.Batch;
+using Paelyx.Twyx.FileSystem;
+using Paelyx.Twyx.FileSystem.Operations.Move;
+using Paelyx.Twyx.IntegrationTests.Infrastructure;
+using Xunit;
+
+namespace Paelyx.Twyx.IntegrationTests.Operations;
+
+public class BatchOperationsIntegrationTests : IDisposable
+{
+    private readonly TempTestDirectory _temp = new();
+    private readonly FileSystemOperations _ops = new();
+
+    [Theory]
+    [InlineData(FileOperationKind.Copy)]
+    [InlineData(FileOperationKind.Move)]
+    public void BatchTransfer_CollisionOnLastTargetLeavesFirstTargetUnwrittenOnDisk(FileOperationKind kind)
+    {
+        var srcDir = Path.Combine(_temp.RootPath, "src");
+        var dstDir = Path.Combine(_temp.RootPath, "dst");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(dstDir);
+
+        var file1 = Path.Combine(srcDir, "a.txt");
+        var file2 = Path.Combine(srcDir, "b.txt");
+        File.WriteAllText(file1, "one");
+        File.WriteAllText(file2, "two");
+
+        var snapshot = CreateSnapshot(kind, srcDir, dstDir, (file1, false), (file2, false));
+        var validation = BatchTransferValidator.Validate(snapshot, dstDir, _ops);
+        validation.IsValid.Should().BeTrue();
+
+        // Destination for the LAST target appears AFTER preview, BEFORE execution!
+        var conflictPath = Path.Combine(dstDir, "b.txt");
+        File.WriteAllText(conflictPath, "existing");
+
+        var plan = new BatchTransferPlan(snapshot, dstDir, validation.Targets);
+        var result = BatchOperationExecutor.ExecuteTransfer(plan, _ops, _ => { }, CancellationToken.None);
+
+        result.Succeeded.Should().BeFalse();
+        result.BatchResult!.SucceededCount.Should().Be(0);
+        result.BatchResult.FailedCount.Should().Be(1);
+        result.BatchResult.NotStartedCount.Should().Be(1);
+        File.Exists(Path.Combine(dstDir, "a.txt")).Should().BeFalse();
+        File.ReadAllText(file1).Should().Be("one");
+        File.ReadAllText(file2).Should().Be("two");
+        File.ReadAllText(conflictPath).Should().Be("existing");
+    }
+
+    [Fact]
+    public void BatchCopy_DestinationCreatedMidBatchStopsWithoutOverwritingAndLeavesRemainingNotStarted()
+    {
+        var srcDir = Path.Combine(_temp.RootPath, "src");
+        var dstDir = Path.Combine(_temp.RootPath, "dst");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(dstDir);
+
+        var f1 = Path.Combine(srcDir, "1.txt");
+        var f2 = Path.Combine(srcDir, "2.txt");
+        var f3 = Path.Combine(srcDir, "3.txt");
+        File.WriteAllText(f1, "one");
+        File.WriteAllText(f2, "two");
+        File.WriteAllText(f3, "three");
+
+        var snapshot = CreateSnapshot(FileOperationKind.Copy, srcDir, dstDir, (f1, false), (f2, false), (f3, false));
+        var validation = BatchTransferValidator.Validate(snapshot, dstDir, _ops);
+        validation.IsValid.Should().BeTrue();
+        var plan = new BatchTransferPlan(snapshot, dstDir, validation.Targets);
+
+        // Inject conflict on 2.txt AFTER 1.txt finishes copying!
+        var interceptor = new InterceptingFileOperations(_ops, onAfterCopy: (src, _) =>
+        {
+            if (src.EndsWith("1.txt", StringComparison.OrdinalIgnoreCase))
+                File.WriteAllText(Path.Combine(dstDir, "2.txt"), "concurrent");
+        });
+
+        var result = BatchOperationExecutor.ExecuteTransfer(plan, interceptor, _ => { }, CancellationToken.None);
+
+        result.Succeeded.Should().BeFalse();
+        result.BatchResult!.SucceededCount.Should().Be(1);
+        result.BatchResult.FailedCount.Should().Be(1);
+        result.BatchResult.NotStartedCount.Should().Be(1);
+        File.ReadAllText(Path.Combine(dstDir, "1.txt")).Should().Be("one");
+        File.ReadAllText(Path.Combine(dstDir, "2.txt")).Should().Be("concurrent");
+        File.Exists(Path.Combine(dstDir, "3.txt")).Should().BeFalse();
+    }
+
+    [Fact]
+    public void BatchTransfer_DetectsReplacedSourceIdentityBetweenPreviewAndExecution()
+    {
+        var srcDir = Path.Combine(_temp.RootPath, "src");
+        var dstDir = Path.Combine(_temp.RootPath, "dst");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(dstDir);
+
+        var file = Path.Combine(srcDir, "swap.txt");
+        File.WriteAllText(file, "original");
+
+        var snapshot = CreateSnapshot(FileOperationKind.Copy, srcDir, dstDir, (file, false));
+        var validation = BatchTransferValidator.Validate(snapshot, dstDir, _ops);
+        validation.IsValid.Should().BeTrue();
+        validation.Targets[0].SourceIdentity.Should().NotBeNull();
+
+        // Replace source file with a brand new file (different FileIndex on NTFS)
+        var replacement = Path.Combine(srcDir, "temp.txt");
+        File.WriteAllText(replacement, "impostor");
+        File.Delete(file);
+        File.Move(replacement, file);
+
+        var plan = new BatchTransferPlan(snapshot, dstDir, validation.Targets);
+        var result = BatchOperationExecutor.ExecuteTransfer(plan, _ops, _ => { }, CancellationToken.None);
+
+        result.Succeeded.Should().BeFalse();
+        result.BatchResult!.Items[0].Status.Should().Be(BatchItemStatus.Failed);
+        result.BatchResult.Items[0].Result!.ErrorCode.Should().Be(FileOperationErrorCode.VerificationMismatch);
+        File.Exists(Path.Combine(dstDir, "swap.txt")).Should().BeFalse();
+    }
+
+    [Fact]
+    public void BatchValidation_RejectsJunctionAndDirectoryWithAlternateDataStream()
+    {
+        var srcDir = Path.Combine(_temp.RootPath, "src");
+        var targetDir = Path.Combine(_temp.RootPath, "real-target");
+        var dstDir = Path.Combine(_temp.RootPath, "dst");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(targetDir);
+        Directory.CreateDirectory(dstDir);
+
+        var junction = Path.Combine(srcDir, "link");
+        _temp.CreateJunction(junction, targetDir);
+
+        var juncSnapshot = CreateSnapshot(FileOperationKind.Copy, srcDir, dstDir, (junction, true));
+        var juncValidation = BatchTransferValidator.Validate(juncSnapshot, dstDir, _ops);
+        juncValidation.IsValid.Should().BeFalse();
+        juncValidation.Issues.Should().Contain(i => i.ErrorCode == FileOperationErrorCode.UnsupportedReparsePoint);
+
+        var delPrep = BatchDeletionPreparer.Prepare(
+            CreateSnapshot(FileOperationKind.DeletePermanently, srcDir, null, (junction, true)),
+            _ops,
+            _ => { },
+            CancellationToken.None);
+        delPrep.Succeeded.Should().BeFalse();
+        delPrep.ErrorCode.Should().Be(FileOperationErrorCode.UnsupportedReparsePoint);
+
+        // Directory with ADS is rejected by CopyEngine during execution
+        var adsDir = Path.Combine(srcDir, "ads-folder");
+        Directory.CreateDirectory(adsDir);
+        File.WriteAllText(adsDir + ":secret", "hidden stream");
+        var adsSnap = CreateSnapshot(FileOperationKind.Copy, srcDir, dstDir, (adsDir, true));
+        var adsVal = BatchTransferValidator.Validate(adsSnap, dstDir, _ops);
+        adsVal.IsValid.Should().BeTrue();
+        var adsResult = BatchOperationExecutor.ExecuteTransfer(
+            new BatchTransferPlan(adsSnap, dstDir, adsVal.Targets),
+            _ops,
+            _ => { },
+            CancellationToken.None);
+        adsResult.Succeeded.Should().BeFalse();
+        adsResult.BatchResult!.Items[0].Result!.ErrorCode.Should().Be(FileOperationErrorCode.UnsupportedDirectoryStreams);
+    }
+
+    [Fact]
+    public void BatchPermanentDelete_PartialFailureStopsCleanlyAndLeavesRemainingTargetUntouched()
+    {
+        var srcDir = Path.Combine(_temp.RootPath, "src");
+        Directory.CreateDirectory(srcDir);
+
+        var f1 = Path.Combine(srcDir, "1-ok.txt");
+        var dir2 = Path.Combine(srcDir, "2-partial");
+        var f3 = Path.Combine(srcDir, "3-untouched.txt");
+        Directory.CreateDirectory(dir2);
+        File.WriteAllText(f1, "ok");
+        var roFile = Path.Combine(dir2, "locked.txt");
+        File.WriteAllText(roFile, "locked");
+        File.SetAttributes(roFile, FileAttributes.ReadOnly);
+        _temp.TrackReadOnlyFile(roFile);
+        File.WriteAllText(f3, "stay");
+
+        var snapshot = CreateSnapshot(FileOperationKind.DeletePermanently, srcDir, null, (f1, false), (dir2, true), (f3, false));
+        var prep = BatchDeletionPreparer.Prepare(snapshot, _ops, _ => { }, CancellationToken.None);
+        prep.Succeeded.Should().BeTrue();
+
+        var result = BatchOperationExecutor.ExecuteDeletion(prep.PreparedBatchDeletion!, _ops, null, _ => { }, CancellationToken.None);
+
+        result.Succeeded.Should().BeFalse();
+        result.BatchResult!.SucceededCount.Should().Be(1);
+        result.BatchResult.FailedCount.Should().Be(1);
+        result.BatchResult.NotStartedCount.Should().Be(1);
+        File.Exists(f1).Should().BeFalse();
+        File.Exists(roFile).Should().BeTrue();
+        File.Exists(f3).Should().BeTrue();
+    }
+
+    [Fact]
+    public void BatchCrossVolumeMove_PreservesVerifiedSemanticsViaCrossVolumeEngine()
+    {
+        var srcDir = Path.Combine(_temp.RootPath, "src");
+        var dstDir = Path.Combine(_temp.RootPath, "dst");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(dstDir);
+
+        var f1 = Path.Combine(srcDir, "a.txt");
+        var f2 = Path.Combine(srcDir, "b.txt");
+        File.WriteAllText(f1, "alpha");
+        File.WriteAllText(f2, "beta");
+
+        var snapshot = CreateSnapshot(FileOperationKind.Move, srcDir, dstDir, (f1, false), (f2, false));
+        var validation = BatchTransferValidator.Validate(snapshot, dstDir, _ops);
+        validation.IsValid.Should().BeTrue();
+
+        // Force cross-volume path where f2's source changes before verification -> f1 succeeds, f2 stops without deleting original!
+        var xvolOps = new CrossVolumeMoveTestOps(_ops, tamperSourceOnSecond: f2);
+        var result = BatchOperationExecutor.ExecuteTransfer(
+            new BatchTransferPlan(snapshot, dstDir, validation.Targets),
+            xvolOps,
+            _ => { },
+            CancellationToken.None);
+
+        result.Succeeded.Should().BeFalse();
+        result.BatchResult!.SucceededCount.Should().Be(1);
+        result.BatchResult.PartialCount.Should().Be(1);
+        File.Exists(f1).Should().BeFalse();
+        File.ReadAllText(Path.Combine(dstDir, "a.txt")).Should().Be("alpha");
+        // f2 original was NOT deleted because verification detected modification!
+        File.Exists(f2).Should().BeTrue();
+        File.ReadAllText(f2).Should().Be("mutated-during-move");
+        result.BatchResult.Items[1].Result!.MoveStopReason.Should().Be(MoveStopReason.VerificationFailed);
+    }
+
+    [Fact]
+    public void BatchTransfer_MissingSourceBeforeExecutionBlocksEntireBatch()
+    {
+        var srcDir = Path.Combine(_temp.RootPath, "src");
+        var dstDir = Path.Combine(_temp.RootPath, "dst");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(dstDir);
+
+        var f1 = Path.Combine(srcDir, "keep.txt");
+        var f2 = Path.Combine(srcDir, "vanish.txt");
+        File.WriteAllText(f1, "keep");
+        File.WriteAllText(f2, "vanish");
+
+        var snapshot = CreateSnapshot(FileOperationKind.Copy, srcDir, dstDir, (f1, false), (f2, false));
+        var validation = BatchTransferValidator.Validate(snapshot, dstDir, _ops);
+        validation.IsValid.Should().BeTrue();
+
+        File.Delete(f2);
+
+        var result = BatchOperationExecutor.ExecuteTransfer(
+            new BatchTransferPlan(snapshot, dstDir, validation.Targets),
+            _ops,
+            _ => { },
+            CancellationToken.None);
+
+        result.Succeeded.Should().BeFalse();
+        result.BatchResult!.SucceededCount.Should().Be(0);
+        result.BatchResult.Items[1].Result!.ErrorCode.Should().Be(FileOperationErrorCode.NotFound);
+        File.Exists(Path.Combine(dstDir, "keep.txt")).Should().BeFalse();
+    }
+
+    private static BatchOperationSnapshot CreateSnapshot(
+        FileOperationKind kind,
+        string srcDir,
+        string? dstDir,
+        params (string Path, bool IsDirectory)[] items)
+    {
+        var entries = items.Select(i => new DirectoryEntry(Path.GetFileName(i.Path), i.IsDirectory)).ToArray();
+        var listing = new DirectoryListing([.. entries]);
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(srcDir, (_, _) => listing);
+        session.Resize(20);
+        session.StartAsync(posted.Enqueue, () => { }).GetAwaiter().GetResult();
+        while (posted.Count > 0) posted.Dequeue()();
+        session.ExecuteAsync(NavigationCommand.MarkAll).GetAwaiter().GetResult();
+
+        if (kind is FileOperationKind.Copy or FileOperationKind.Move)
+        {
+            BatchOperationPlanner.TryCreateTransferSnapshot(session, kind, out var transfer).Should().BeTrue();
+            return transfer! with { BaseDestinationDirectory = dstDir };
+        }
+
+        BatchOperationPlanner.TryCreateDeletionSnapshot(session, kind, recycleAvailable: true, out var deletion).Should().BeTrue();
+        return deletion!;
+    }
+
+    public void Dispose() => _temp.Dispose();
+
+    private sealed class InterceptingFileOperations(
+        FileSystemOperations inner,
+        Action<string, string> onAfterCopy) : IFileOperations
+    {
+        public PathProbeKind ProbePath(string path) => inner.ProbePath(path);
+        public TransferPrecheckResult ValidateTransferTarget(FileOperationKind kind, string sourcePath, bool expectedIsDirectory, string destinationPath, CancellationToken token) =>
+            inner.ValidateTransferTarget(kind, sourcePath, expectedIsDirectory, destinationPath, token);
+        public FileOperationResult Rename(string s, string n, bool d, CancellationToken t) => inner.Rename(s, n, d, t);
+        public FileOperationResult CreateEmptyFile(string p, string f, CancellationToken t) => inner.CreateEmptyFile(p, f, t);
+        public FileOperationResult CreateDirectory(string p, string f, CancellationToken t) => inner.CreateDirectory(p, f, t);
+        public FileOperationResult Copy(string s, string d, Action<FileOperationProgress> r, CancellationToken t) =>
+            Copy(s, d, r, null, null, t);
+        public FileOperationResult Copy(string s, string d, Action<FileOperationProgress> r, bool? expectedIsDirectory, FileIdentityToken? expectedSource, CancellationToken t)
+        {
+            var res = inner.Copy(s, d, r, expectedIsDirectory, expectedSource, t);
+            onAfterCopy(s, d);
+            return res;
+        }
+        public FileOperationResult Move(string s, string d, Action<FileOperationProgress> r, CancellationToken t) => inner.Move(s, d, r, t);
+        public FileOperationResult PrepareDeletion(string p, bool d, FileOperationKind k, CancellationToken t) => inner.PrepareDeletion(p, d, k, t);
+        public FileOperationResult DeletePermanently(DeletionTarget target, Action<FileOperationProgress> r, CancellationToken t) => inner.DeletePermanently(target, r, t);
+    }
+
+    private sealed class CrossVolumeMoveTestOps(FileSystemOperations inner, string tamperSourceOnSecond) : IFileOperations
+    {
+        public PathProbeKind ProbePath(string path) => inner.ProbePath(path);
+        public TransferPrecheckResult ValidateTransferTarget(FileOperationKind kind, string sourcePath, bool expectedIsDirectory, string destinationPath, CancellationToken token) =>
+            inner.ValidateTransferTarget(kind, sourcePath, expectedIsDirectory, destinationPath, token);
+        public FileOperationResult Rename(string s, string n, bool d, CancellationToken t) => inner.Rename(s, n, d, t);
+        public FileOperationResult CreateEmptyFile(string p, string f, CancellationToken t) => inner.CreateEmptyFile(p, f, t);
+        public FileOperationResult CreateDirectory(string p, string f, CancellationToken t) => inner.CreateDirectory(p, f, t);
+        public FileOperationResult Copy(string s, string d, Action<FileOperationProgress> r, CancellationToken t) => inner.Copy(s, d, r, t);
+        public FileOperationResult Move(string s, string d, Action<FileOperationProgress> r, CancellationToken t) =>
+            Move(s, d, r, false, null, t);
+        public FileOperationResult Move(string s, string d, Action<FileOperationProgress> r, bool? expectedIsDirectory, FileIdentityToken? expectedSource, CancellationToken t)
+        {
+            return MoveEngine.ExecuteCrossVolumeMove(
+                s,
+                d,
+                expectedIsDirectory ?? false,
+                r,
+                t,
+                beforeVerificationHook: _ =>
+                {
+                    if (string.Equals(s, tamperSourceOnSecond, StringComparison.OrdinalIgnoreCase))
+                        File.WriteAllText(s, "mutated-during-move");
+                });
+        }
+        public FileOperationResult PrepareDeletion(string p, bool d, FileOperationKind k, CancellationToken t) => inner.PrepareDeletion(p, d, k, t);
+        public FileOperationResult DeletePermanently(DeletionTarget target, Action<FileOperationProgress> r, CancellationToken t) => inner.DeletePermanently(target, r, t);
+    }
+}

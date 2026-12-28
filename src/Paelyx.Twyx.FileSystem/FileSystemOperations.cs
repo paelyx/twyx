@@ -26,6 +26,32 @@ public sealed class FileSystemOperations : IFileOperations
         return inspection.IsDirectory ? PathProbeKind.Directory : PathProbeKind.File;
     }
 
+    public TransferPrecheckResult ValidateTransferTarget(
+        FileOperationKind kind,
+        string sourcePath,
+        bool expectedIsDirectory,
+        string destinationPath,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+
+        var displaySource = Win32PathHelper.ToDisplayPath(sourcePath);
+        var displayDest = Win32PathHelper.ToDisplayPath(destinationPath);
+
+        using var parents = new DirectoryGuard();
+        var failure = TransferPreconditions.Validate(kind, displaySource, displayDest, parents, out var sourceInspection, out var sourceId);
+        if (failure is not null)
+            return TransferPrecheckResult.Invalid(failure.ErrorCode, displaySource, displayDest, failure.Win32Error);
+
+        if (sourceInspection.IsDirectory != expectedIsDirectory)
+            return TransferPrecheckResult.Invalid(FileOperationErrorCode.VerificationMismatch, displaySource, displayDest);
+
+        var tokenId = new FileIdentityToken(
+            sourceId.VolumeSerialNumber,
+            ((ulong)sourceId.FileIndexHigh << 32) | sourceId.FileIndexLow);
+        return TransferPrecheckResult.Valid(displaySource, displayDest, sourceInspection.IsDirectory, tokenId);
+    }
+
     public FileOperationResult Rename(string sourcePath, string newName, bool isDirectory, CancellationToken token) =>
         RenameEngine.Rename(sourcePath, newName, isDirectory, token);
 
@@ -42,12 +68,48 @@ public sealed class FileSystemOperations : IFileOperations
         CancellationToken token) =>
         CopyEngine.ExecuteCopy(FileOperationKind.Copy, sourcePath, destinationPath, reportProgress, token).Result;
 
+    public FileOperationResult Copy(
+        string sourcePath,
+        string destinationPath,
+        Action<FileOperationProgress> reportProgress,
+        bool? expectedIsDirectory,
+        FileIdentityToken? expectedSource,
+        CancellationToken token) =>
+        CopyEngine.ExecuteCopy(
+            FileOperationKind.Copy,
+            sourcePath,
+            destinationPath,
+            reportProgress,
+            token,
+            expectedDirectory: expectedIsDirectory,
+            expectedSource: ToFileObjectId(expectedSource)).Result;
+
     public FileOperationResult Move(
         string sourcePath,
         string destinationPath,
         Action<FileOperationProgress> reportProgress,
         CancellationToken token) =>
         MoveEngine.ExecuteMove(sourcePath, destinationPath, reportProgress, token);
+
+    public FileOperationResult Move(
+        string sourcePath,
+        string destinationPath,
+        Action<FileOperationProgress> reportProgress,
+        bool? expectedIsDirectory,
+        FileIdentityToken? expectedSource,
+        CancellationToken token) =>
+        MoveEngine.ExecuteMove(
+            sourcePath,
+            destinationPath,
+            reportProgress,
+            token,
+            expectedDirectory: expectedIsDirectory,
+            expectedSource: ToFileObjectId(expectedSource));
+
+    private static FileObjectId? ToFileObjectId(FileIdentityToken? token) =>
+        token is { } id
+            ? new FileObjectId(id.VolumeSerialNumber, (uint)(id.FileIndex >> 32), (uint)id.FileIndex, 0)
+            : null;
 
     public FileOperationResult PrepareDeletion(string path, bool isDirectory, FileOperationKind kind, CancellationToken token)
     {

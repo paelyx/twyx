@@ -43,12 +43,20 @@ internal static class DirectoryPaneFormatter
                 : FormatRefreshError(pane.RefreshError!.Value, retryKeyText);
             var minHeaderOffset = TerminalText.MeasureColumns(rawError) + TitlePaddingWidth;
             var fitting = candidates.Where(segment => segment.Offset >= minHeaderOffset).ToList();
+            if (pane.MarkCount > 0)
+                TryInsertMarkBadge(fitting, pane.MarkCount, pane.HiddenMarkCount, width, minHeaderOffset, allowDroppingColumns: false);
+
             var maxTitleWidth = fitting.Count > 0 ? fitting[0].Offset - TitlePaddingWidth : width - TitlePaddingWidth;
             return new(TerminalText.Clip(rawError, maxTitleWidth), fitting);
         }
 
-        var pathMaxWidth = candidates.Count > 0 ? candidates[0].Offset - TitlePaddingWidth : width - TitlePaddingWidth;
-        var pathTitle = TerminalText.Clip(pane.LoadingPath ?? pane.Path, pathMaxWidth, keepEnd: true);
+        if (pane.MarkCount > 0)
+            TryInsertMarkBadge(candidates, pane.MarkCount, pane.HiddenMarkCount, width, minOffset: TitlePaddingWidth + 4, allowDroppingColumns: true);
+
+        var pathMaxWidth = candidates.Count > 0 ? Math.Max(0, candidates[0].Offset - TitlePaddingWidth) : width - TitlePaddingWidth;
+        var pathTitle = pathMaxWidth > 0
+            ? TerminalText.Clip(pane.LoadingPath ?? pane.Path, pathMaxWidth, keepEnd: true)
+            : "";
         return new(pathTitle, candidates);
     }
 
@@ -138,11 +146,11 @@ internal static class DirectoryPaneFormatter
         return BuildRow(parts, layout, selected);
     }
 
-    public static PaneRowParts FormatRowParts(PaneEntry entry, PaneColumnLayout layout, TimeZoneInfo? timeZone = null)
+    public static PaneRowParts FormatRowParts(PaneEntry entry, PaneColumnLayout layout, TimeZoneInfo? timeZone = null, bool isMarked = false)
     {
         var cachedUtcMinute = long.MinValue;
         var cachedDate = "";
-        return FormatRowParts(entry, layout, timeZone, ref cachedUtcMinute, ref cachedDate);
+        return FormatRowParts(entry, layout, timeZone, ref cachedUtcMinute, ref cachedDate, isMarked);
     }
 
     public static PaneRowParts FormatRowParts(
@@ -150,7 +158,8 @@ internal static class DirectoryPaneFormatter
         PaneColumnLayout layout,
         TimeZoneInfo? timeZone,
         ref long cachedUtcMinute,
-        ref string cachedDate)
+        ref string cachedDate,
+        bool isMarked = false)
     {
         var typeText = layout.ShowType && !entry.Entry.IsDirectory
             ? TerminalText.Clip(FormatType(entry.Entry), layout.TypeWidth)
@@ -189,11 +198,12 @@ internal static class DirectoryPaneFormatter
         }
 
         var (prefix, name, label) = FormatNameCell(entry, nameBudget);
-        return new(prefix, name, label, typeText, dateText, sizeText);
+        return new(prefix, name, label, typeText, dateText, sizeText, isMarked);
     }
 
     public static string BuildRow(PaneRowParts parts, PaneColumnLayout layout, bool selected)
     {
+        var lead = parts.IsMarked ? '*' : ' ';
         if (!layout.HasMetadataColumns)
         {
             var text = parts.Prefix + parts.Name + parts.Label;
@@ -201,12 +211,12 @@ internal static class DirectoryPaneFormatter
                 return text;
 
             var fill = Math.Max(0, layout.NameWidth - parts.NameCellWidth);
-            return " " + text + new string(' ', fill);
+            return lead + text + new string(' ', fill);
         }
 
         var sb = new StringBuilder(layout.Width);
         if (selected)
-            sb.Append(' ');
+            sb.Append(lead);
 
         sb.Append(parts.Prefix).Append(parts.Name).Append(parts.Label);
         var col = layout.NameX + parts.NameCellWidth;
@@ -290,6 +300,70 @@ internal static class DirectoryPaneFormatter
 
         segments.Sort(static (a, b) => a.Offset.CompareTo(b.Offset));
         return segments;
+    }
+
+    private static void TryInsertMarkBadge(
+        List<PaneHeaderSegment> segments,
+        int markCount,
+        int hiddenCount,
+        int width,
+        int minOffset,
+        bool allowDroppingColumns)
+    {
+        var fullBadge = hiddenCount > 0
+            ? string.Create(CultureInfo.InvariantCulture, $" {markCount} marked · {hiddenCount} hidden ")
+            : string.Create(CultureInfo.InvariantCulture, $" {markCount} marked ");
+        var compactBadge = hiddenCount > 0
+            ? string.Create(CultureInfo.InvariantCulture, $" M{markCount} H{hiddenCount} ")
+            : string.Create(CultureInfo.InvariantCulture, $" M{markCount} ");
+
+        var fullCols = TerminalText.MeasureColumns(fullBadge);
+        var compactCols = TerminalText.MeasureColumns(compactBadge);
+
+        var anchor = segments.Count > 0 ? segments[0].Offset - 1 : width - 1;
+        if (anchor - fullCols >= Math.Max(minOffset, MinOffsetBeforeHeaders))
+        {
+            segments.Insert(0, new(anchor - fullCols, fullBadge));
+            return;
+        }
+
+        if (anchor - compactCols >= minOffset)
+        {
+            segments.Insert(0, new(anchor - compactCols, compactBadge));
+            return;
+        }
+
+        if (!allowDroppingColumns)
+            return;
+
+        // Narrow pane: drop sort column headers from left to right until the badge fits.
+        while (segments.Count > 0)
+        {
+            segments.RemoveAt(0);
+            anchor = segments.Count > 0 ? segments[0].Offset - 1 : width - 1;
+            if (anchor - fullCols >= Math.Max(minOffset, MinOffsetBeforeHeaders))
+            {
+                segments.Insert(0, new(anchor - fullCols, fullBadge));
+                return;
+            }
+
+            if (anchor - compactCols >= minOffset)
+            {
+                segments.Insert(0, new(anchor - compactCols, compactBadge));
+                return;
+            }
+        }
+
+        var edgeOffset = width - 1 - compactCols;
+        if (edgeOffset >= 1)
+        {
+            segments.Add(new(edgeOffset, compactBadge));
+            return;
+        }
+
+        var available = width - 2;
+        if (available > 0)
+            segments.Add(new(1, TerminalText.Clip(compactBadge.Trim(), available)));
     }
 
     private static string FormatColumnHeader(PaneSortColumn column, PaneSort activeSort)

@@ -101,4 +101,40 @@ public class FileOperationRunnerTests
         secondId.Should().BeGreaterThan(firstId);
         await Task.Delay(50);
     }
+
+    [Fact]
+    public void Runner_CancelBeforePreparedDeletionReachesUiTurnsResultIntoCancelled()
+    {
+        var queued = new Queue<Action>();
+        var workerDone = new ManualResetEventSlim(false);
+        FileOperationResult? delivered = null;
+
+        using var runner = new FileOperationRunner(
+            post: action =>
+            {
+                queued.Enqueue(action);
+                workerDone.Set();
+            },
+            onProgress: _ => { },
+            onCompleted: (_, r) => delivered = r,
+            initialDelay: TimeSpan.FromSeconds(5));
+
+        var prepared = new DeletionTarget(@"C:\Work\doc.txt", false, 1, 99);
+        runner.TryStart(
+            FileOperationKind.DeletePermanently,
+            (_, _) => new FileOperationResult(FileOperationKind.DeletePermanently, Succeeded: true, SourcePath: prepared.Path, PreparedDeletion: prepared),
+            out _).Should().BeTrue();
+
+        workerDone.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        runner.RequestCancel().Should().BeTrue();
+
+        while (queued.Count > 0)
+            queued.Dequeue()();
+
+        delivered.Should().NotBeNull();
+        delivered!.Cancelled.Should().BeTrue();
+        delivered.Succeeded.Should().BeFalse();
+        delivered.ErrorCode.Should().Be(FileOperationErrorCode.Cancelled);
+        delivered.PreparedDeletion.Should().BeNull();
+    }
 }

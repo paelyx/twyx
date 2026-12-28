@@ -27,6 +27,7 @@ public class KeyHintsFormatterTests
     {
         var wide = KeyHintsFormatter.Format(TestSettings.DefaultBindings, AllBarCommands, 200);
         wide.Should().Contain("Ctrl+N New file");
+        wide.Should().Contain("Space Mark");
         wide.Should().Contain("F1 Help");
         wide.Should().Contain("Alt+N Sort name");
         wide.Should().Contain("Alt+T Sort type");
@@ -40,8 +41,8 @@ public class KeyHintsFormatterTests
     }
 
     [Theory]
-    [InlineData("\"F9\"", " F9 Go to path   F1 Help   Alt+N Sort name   Alt+T Sort type   Alt+D Sort date   Alt+S Sort size")]
-    [InlineData("null", " F1 Help   Alt+N Sort name   Alt+T Sort type   Alt+D Sort date   Alt+S Sort size")]
+    [InlineData("\"F9\"", " F9 Go to path   Space Mark   F1 Help   Alt+N Sort name   Alt+T Sort type   Alt+D Sort date   Alt+S Sort size")]
+    [InlineData("null", " Space Mark   F1 Help   Alt+N Sort name   Alt+T Sort type   Alt+D Sort date   Alt+S Sort size")]
     public void GoToPath_BindingControlsBothKeyHandlingAndHint(string jsonValue, string expected)
     {
         var bindings = TestSettings.WithKeybindings($$"""{ "goToPath": {{jsonValue}} }""", out var warning);
@@ -64,6 +65,7 @@ public class KeyHintsFormatterTests
               "copy": "F9",
               "newFolder": "F8",
               "deletePermanently": null,
+              "toggleMark": null,
               "showKeybindings": null,
               "sortByName": null,
               "sortByType": null,

@@ -25,6 +25,10 @@ public enum KeyAction
     SortByType,
     SortByDate,
     SortBySize,
+    ToggleMark,
+    ToggleMarkAndAdvance,
+    MarkAll,
+    ClearMarks,
 
     // File operations
     GoToPath,

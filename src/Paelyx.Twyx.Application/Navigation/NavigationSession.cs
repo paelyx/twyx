@@ -1,6 +1,7 @@
 using Paelyx.Twyx.Application.Navigation.Loading;
 using Paelyx.Twyx.Application.Navigation.Refresh;
 using Paelyx.Twyx.Application.Navigation.Sorting;
+using Paelyx.Twyx.Application.Operations.Batch;
 
 namespace Paelyx.Twyx.Application.Navigation;
 
@@ -148,6 +149,15 @@ public sealed class NavigationSession : IDisposable
             _onChanged?.Invoke();
     }
 
+    public void ApplyBatchMarkReconciliation(BatchExecutionResult batchResult)
+    {
+        if (_disposed)
+            return;
+
+        if (BatchMarkReconciler.ReconcileAfterBatch(this, batchResult))
+            _onChanged?.Invoke();
+    }
+
     public Task RefreshAfterOperationAsync(OperationRefreshPlan plan)
     {
         if (_disposed || _loader is null)
@@ -155,10 +165,11 @@ public sealed class NavigationSession : IDisposable
 
         _operationRefreshVersion++;
         var loader = _loader;
-        if (plan.RenamedPath is { } rename)
+        var renames = plan.GetAllRenames().ToArray();
+        if (renames.Length > 0)
         {
-            var rewrote = Left.ApplyPathRewrite(rename);
-            rewrote |= Right.ApplyPathRewrite(rename);
+            var rewrote = Left.ApplyPathRewrites(renames);
+            rewrote |= Right.ApplyPathRewrites(renames);
             if (rewrote)
                 _onChanged?.Invoke();
         }
@@ -232,8 +243,8 @@ public sealed class NavigationSession : IDisposable
             _ = _loader.SortListingAsync(sortRequest);
     }
 
-    private (DirectoryPane Pane, long ContentVersion, bool ParentSelected, int? Cursor, int Top, DirectoryReadError? Error, DirectoryReadError? RefreshError, PaneSort Sort) Selection =>
-        (Active, Active.ContentVersion, Active.IsParentSelected, Active.Cursor, Active.Top, Active.OpenError, Active.RefreshError, Active.Sort);
+    private (DirectoryPane Pane, long ContentVersion, long MarkVersion, bool ParentSelected, int? Cursor, int Top, DirectoryReadError? Error, DirectoryReadError? RefreshError, PaneSort Sort) Selection =>
+        (Active, Active.ContentVersion, Active.MarkVersion, Active.IsParentSelected, Active.Cursor, Active.Top, Active.OpenError, Active.RefreshError, Active.Sort);
 
     public void Resize(int rows)
     {

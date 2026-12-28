@@ -19,6 +19,7 @@ internal static class KeyHintsFormatter
 
     private static readonly KeyAction[] SecondaryPaneActions =
     [
+        KeyAction.ToggleMark,
         KeyAction.ShowKeybindings,
         KeyAction.SortByName,
         KeyAction.SortByType,

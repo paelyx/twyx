@@ -30,7 +30,8 @@ public class KeyboardInputTests
 
         var matched = bindings.TryGetAction(InputContext.Pane, key, out var action) && action == KeyAction.Quit;
         matched.Should().Be(expected);
-        bindings.TryGetNavigationCommand(key, out _).Should().BeFalse();
+        if (expected)
+            bindings.TryGetNavigationCommand(key, out _).Should().BeFalse();
     }
 
     [Theory]

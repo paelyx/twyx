@@ -186,7 +186,7 @@ public sealed class FileOperationRunner : IDisposable
                         return;
 
                     // If cancel was requested before a prepared-deletion confirmation reached the UI, turn it into Cancelled.
-                    if (_isCancelling && result.PreparedDeletion is not null)
+                    if (_isCancelling && (result.PreparedDeletion is not null || result.PreparedBatchDeletion is not null))
                         result = FileOperationResult.Failure(kind, FileOperationErrorCode.Cancelled, cancelled: true);
 
                     ResetActiveStateLocked();

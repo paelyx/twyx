@@ -19,5 +19,9 @@ public enum NavigationCommand
     SortByName,
     SortByType,
     SortByDate,
-    SortBySize
+    SortBySize,
+    ToggleMark,
+    ToggleMarkAndAdvance,
+    MarkAll,
+    ClearMarks
 }

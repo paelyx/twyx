@@ -300,4 +300,33 @@ public class DirectoryPaneFormatterTests
         unselected.Should().EndWith(expectedSizeCell.TrimStart());
         unselected.Should().NotContain("…");
     }
+
+    [Fact]
+    public void Header_ShowsMarkedAndHiddenCountsInFullOnWideAndCompactOnNarrowPanes()
+    {
+        var nav = new DirectoryNavigation(@"D:\Work");
+        nav.InitialRead.Complete(new DirectoryListing([new("Sub", true), new("a.txt", false), new("b.txt", false)]));
+        var pane = nav.Left;
+
+        // Expand Sub, mark child, collapse Sub, mark a.txt -> 2 marked, 1 hidden
+        nav.Execute(NavigationCommand.Expand, 10)!.Complete(new DirectoryListing([new("child.txt", false)]));
+        nav.Execute(NavigationCommand.Down, 10); // child.txt
+        nav.Execute(NavigationCommand.ToggleMark, 10);
+        nav.Execute(NavigationCommand.Up, 10); // Sub
+        nav.Execute(NavigationCommand.Collapse, 10);
+        nav.Execute(NavigationCommand.Down, 10); // a.txt
+        nav.Execute(NavigationCommand.ToggleMark, 10);
+
+        pane.MarkCount.Should().Be(2);
+        pane.HiddenMarkCount.Should().Be(1);
+
+        var wide = Header(pane, 100);
+        wide.Columns.Select(c => c.Text).Should().Contain(" 2 marked · 1 hidden ");
+
+        var medium = Header(pane, 45);
+        medium.Columns.Select(c => c.Text).Should().Contain(" M2 H1 ");
+
+        var narrow = Header(pane, 16);
+        narrow.Columns.Select(c => c.Text).Should().Contain(" M2 H1 ");
+    }
 }

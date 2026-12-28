@@ -24,19 +24,34 @@ Every Twyx shortcut is configurable under `keybindings` in `settings.json`, with
 | `Alt+T` | Sort active pane by Type (`Type ↑` A–Z, then `Type ↓` Z–A; folders at end A–Z) |
 | `Alt+D` | Sort active pane by Date (`Date ↓` newest first, then `Date ↑` oldest first; folders with files) |
 | `Alt+S` | Sort active pane by Size (`Size ↓` largest first, then `Size ↑` smallest first; folders at end A–Z) |
-| `F2` | Rename selected file or folder (selects file stem before extension) |
-| `F5` | Copy selected file or folder to the other pane's directory |
-| `F6` | Move selected file or folder (same-volume atomic move or verified cross-volume move) |
+| `Space` | Toggle mark on the focused entry without moving the cursor |
+| `Insert` | Toggle mark on the focused entry and advance to the next eligible row |
+| `Ctrl+A` | Mark all eligible entries in the active pane's current view (including off-screen rows), preserving existing marks |
+| `Ctrl+Shift+A` | Clear all marks in the active pane, including hidden marks |
+| `F2` | Rename selected file or folder (selects file stem before extension; cursor-only) |
+| `F5` | Copy marked items (or selected item when no marks exist) to the other pane's directory |
+| `F6` | Move marked items (or selected item when no marks exist; same-volume atomic move or verified cross-volume move) |
 | `F7` | Create a new empty folder in the active directory or selected item's parent |
 | `Ctrl+N` | Create a new empty file in the active directory or selected item's parent |
-| `Del` | Move selected item to Windows Recycle Bin (with confirmation) |
-| `Shift+Del` | Permanently delete selected item (with explicit confirmation) |
+| `Del` | Move marked items (or selected item) to Windows Recycle Bin (with confirmation) |
+| `Shift+Del` | Permanently delete marked items (or selected item; with explicit confirmation) |
 | `Esc` | Close dialog, cancel drive selection, or request cancellation of the active background operation |
 | `Ctrl+Q` | Exit Twyx (prompts to stay or cancel if an operation is running) |
 
 `Ctrl+D` and `Ctrl+Shift+D` are intentionally unbound in the default pane keybindings.
 
 A horizontal drive bar sits above each pane, highlighting each pane's current open drive (for example `[C:]`) with the cursor color. Press `Alt+1` or `Alt+2` to focus the left or right drive bar. A thin border in the cursor color frames the drive letters on that side, the selected drive changes to `‹C:›`, and the file cursor disappears until you leave the selector. Use `←` / `→` and `Enter` to open a drive root, or press a drive letter directly to jump immediately—even when reselecting the current drive (for example `C:\Work` → `C:\`). Press `Esc` to cancel without changing directory or canceling an in-flight file operation. Inside subdirectories, a pinned `[..]` row appears at the top of the list for navigating to the parent directory (hidden at drive and UNC share roots).
+
+### Marking and batch operations
+
+Each pane maintains an independent set of marked files and folders identified by full path (not row index or basename). Marked rows show a `*` indicator in the left margin regardless of cursor highlight or colors, and the pane header shows the total and hidden counts (for example `5 marked · 2 hidden`, or `M5 H2` in narrow panes).
+
+- **Eligible items:** Only real files and directories can be marked; `[..]`, placeholders, error rows, and filter-context ancestors are excluded. `Ctrl+A` marks all eligible rows in the current view without scanning collapsed folders on disk and preserves any earlier hidden marks.
+- **Persistence and clearing:** Marks stay intact across cursor movement, pane switching, scrolling, sorting, branch collapse, failed navigation, and reopening the same root. Confirmed removals or type changes are reconciled on refresh and branch re-expansion. Navigating successfully to a different root directory clears that pane's marks.
+- **Targeting rules:** When the active pane has at least one mark, `F5` (Copy), `F6` (Move), `Del` (Recycle), and `Shift+Del` (Delete permanently) target **only** the marked items of the active pane—the unfocused cursor item is never implicitly added, and operations work even when the cursor is on `[..]`. With no marks, all four commands keep single-item behavior (including renaming the destination in Copy/Move). `F2` (Rename), `Enter`, `F7`, and `Ctrl+N` always remain cursor-based.
+- **Deduplication and recursive scope:** If both a directory and its descendant are marked, Twyx collapses them into one effective target for the outer directory (using path components, so `src` never matches `src-old`) and lists covered descendants in the review dialog. Marked directories are always processed recursively with all contents, including hidden or filtered descendants.
+- **Hidden marks and confirmation:** Marks that are currently outside the visible rows (for example inside a collapsed branch) are counted as hidden (the Windows `Hidden` file attribute does not affect this count). Before execution, a single scrollable review dialog lists full source paths (and resolved destination paths for Copy/Move; press `F3` to inspect the full path of any selected line). Pressing `Enter` in the destination field or inside the review list never launches a batch operation. When hidden marks are present, the dialog flags them and requires explicitly activating the action button naming the hidden count. Deletion dialogs always focus `Cancel` by default and keep Recycle Bin strictly separate from permanent deletion with no fallback.
+- **Conflict checking, cancellation, and retries:** For batch Copy/Move, each effective target is placed under its own basename inside the chosen existing destination directory. Duplicate destinations within the batch, existing targets, missing or replaced sources, unsupported junctions/reparse points, self-targets, and destinations inside any marked folder are validated before writing and revalidated again before the first write at execution time; any conflict blocks the batch without merging or overwriting. A batch runs as one cancellable background job showing item progress (for example `2/5 · Copy · report.csv`). On cancellation or the first error/partial completion, Twyx stops scheduling remaining items, reports succeeded, failed, partial, cancelled, and not-started paths without claiming rollback, clears marks for succeeded items (and covered descendants), and keeps remaining valid sources marked so you can review or retry.
 
 ### Go to path
 
@@ -83,7 +98,7 @@ Both interactive startup and CLI recovery resolve the settings file using the sa
 2. Otherwise, if `TWYX_CONFIG_DIR` is set and non-empty, it must be an absolute directory path and Twyx uses `<TWYX_CONFIG_DIR>\settings.json`.
 3. Otherwise, Twyx uses `%APPDATA%\Paelyx\Twyx\settings.json`.
 
-If the selected file is missing on startup, Twyx creates it from the shipped defaults. Existing files are never overwritten on interactive startup. Top-level sections (`keybindings`, `ui`, `colors`) are validated independently: an error in one section falls back only that section while preserving valid settings in sibling sections, and unknown top-level properties are ignored with a warning. Malformed JSON, duplicate properties, or an unsupported `schemaVersion` fall back to built-in defaults with a warning.
+If the selected file is missing on startup, Twyx creates it from the shipped defaults (including the marking shortcuts `toggleMark`, `toggleMarkAndAdvance`, `markAll`, and `clearMarks`). Existing files (including portable `settings.json` beside the executable) are never overwritten on interactive startup; omitted marking actions automatically inherit their defaults from the shipped `settings.json`, or can be remapped/disabled per action. Top-level sections (`keybindings`, `ui`, `colors`) are validated independently: an error in one section falls back only that section while preserving valid settings in sibling sections, and unknown top-level properties are ignored with a warning. Malformed JSON, duplicate properties, or an unsupported `schemaVersion` fall back to built-in defaults with a warning.
 
 To restore all default shortcuts from the command line (even if navigation or quit have been disabled or `keybindings` contains invalid values):
 

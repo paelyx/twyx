@@ -26,18 +26,21 @@ internal static class OperationProgressFormatter
             return "Cancelling…";
 
         var spinner = SpinnerFrames[Math.Abs(spinnerTick) % SpinnerFrames.Length];
+        var batchPrefix = progress.BatchTotalTargets > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"{progress.BatchCurrentTarget}/{progress.BatchTotalTargets} · ")
+            : "";
 
         return progress.Phase switch
         {
-            FileOperationPhase.Scanning => FormatScanning(progress, spinner, cancelHint, maxColumns),
+            FileOperationPhase.Scanning => FormatScanning(progress, batchPrefix, spinner, cancelHint, maxColumns),
             FileOperationPhase.Moving or FileOperationPhase.Recycling when progress.IsIndeterminate =>
-                AppendCancel($"{(progress.Phase == FileOperationPhase.Recycling ? "Recycling…" : "Moving…")} {spinner}", cancelHint, maxColumns),
+                AppendCancel(FormatIndeterminateAction(progress, batchPrefix, spinner), cancelHint, maxColumns),
             FileOperationPhase.Verifying when progress.IsIndeterminate =>
-                AppendCancel($"Verifying… {spinner}", cancelHint, maxColumns),
-            FileOperationPhase.Verifying => FormatVerifying(progress, cancelHint, maxColumns),
-            FileOperationPhase.RemovingOriginals => FormatRemovingOriginals(progress, cancelHint, maxColumns),
-            FileOperationPhase.Deleting => FormatDeleting(progress, cancelHint, maxColumns),
-            _ => FormatTransfer(progress, cancelHint, maxColumns)
+                AppendCancel($"{batchPrefix}Verifying… {spinner}", cancelHint, maxColumns),
+            FileOperationPhase.Verifying => FormatVerifying(progress, batchPrefix, cancelHint, maxColumns),
+            FileOperationPhase.RemovingOriginals => FormatRemovingOriginals(progress, batchPrefix, cancelHint, maxColumns),
+            FileOperationPhase.Deleting => FormatDeleting(progress, batchPrefix, cancelHint, maxColumns),
+            _ => FormatTransfer(progress, batchPrefix, cancelHint, maxColumns)
         };
     }
 
@@ -57,25 +60,35 @@ internal static class OperationProgressFormatter
             : $"{value.ToString(value >= 10 ? "0" : "0.0", CultureInfo.InvariantCulture)} {units[unitIndex]}";
     }
 
-    private static string FormatScanning(FileOperationProgress progress, char spinner, string? cancelHint, int maxColumns)
+    private static string FormatIndeterminateAction(FileOperationProgress progress, string batchPrefix, char spinner)
     {
-        var text = progress.TotalItems > 0
+        var verb = progress.Phase == FileOperationPhase.Recycling ? "Recycling…" : "Moving…";
+        return !string.IsNullOrEmpty(progress.CurrentItemName) && batchPrefix.Length > 0
+            ? $"{batchPrefix}{verb} {progress.CurrentItemName} {spinner}"
+            : $"{batchPrefix}{verb} {spinner}";
+    }
+
+    private static string FormatScanning(FileOperationProgress progress, string batchPrefix, char spinner, string? cancelHint, int maxColumns)
+    {
+        var text = progress.TotalItems > 0 && batchPrefix.Length == 0
             ? string.Create(CultureInfo.InvariantCulture, $"Scanning… {spinner}  {progress.TotalItems} items")
-            : $"Scanning… {spinner}";
+            : !string.IsNullOrEmpty(progress.CurrentItemName) && batchPrefix.Length > 0
+                ? $"{batchPrefix}Scanning… {progress.CurrentItemName} {spinner}"
+                : $"{batchPrefix}Scanning… {spinner}";
         return AppendCancel(text, cancelHint, maxColumns);
     }
 
-    private static string FormatVerifying(FileOperationProgress progress, string? cancelHint, int maxColumns)
+    private static string FormatVerifying(FileOperationProgress progress, string batchPrefix, string? cancelHint, int maxColumns)
     {
         var pct = progress.TotalBytes > 0
             ? (int)Math.Clamp(progress.BytesProcessed * 100 / progress.TotalBytes, 0, 100)
             : progress.TotalItems > 0
                 ? (int)Math.Clamp(progress.ItemsProcessed * 100 / progress.TotalItems, 0, 100)
                 : 0;
-        var body = string.Create(CultureInfo.InvariantCulture, $"Verifying…  {pct}%");
+        var body = string.Create(CultureInfo.InvariantCulture, $"{batchPrefix}Verifying…  {pct}%");
         if (!string.IsNullOrEmpty(progress.CurrentItemName))
         {
-            var withName = string.Create(CultureInfo.InvariantCulture, $"Verifying…  {progress.CurrentItemName}  {pct}%");
+            var withName = string.Create(CultureInfo.InvariantCulture, $"{batchPrefix}Verifying…  {progress.CurrentItemName}  {pct}%");
             var full = AppendCancel(withName, cancelHint, maxColumns);
             if (TerminalText.MeasureColumns(full) <= maxColumns)
                 return full;
@@ -84,27 +97,27 @@ internal static class OperationProgressFormatter
         return AppendCancel(body, cancelHint, maxColumns);
     }
 
-    private static string FormatRemovingOriginals(FileOperationProgress progress, string? cancelHint, int maxColumns)
+    private static string FormatRemovingOriginals(FileOperationProgress progress, string batchPrefix, string? cancelHint, int maxColumns)
     {
         var text = progress.TotalItems > 0
-            ? string.Create(CultureInfo.InvariantCulture, $"Removing originals…  {progress.ItemsProcessed} / {progress.TotalItems}")
-            : "Removing originals…";
+            ? string.Create(CultureInfo.InvariantCulture, $"{batchPrefix}Removing originals…  {progress.ItemsProcessed} / {progress.TotalItems}")
+            : $"{batchPrefix}Removing originals…";
         return AppendCancel(text, cancelHint, maxColumns);
     }
 
-    private static string FormatDeleting(FileOperationProgress progress, string? cancelHint, int maxColumns)
+    private static string FormatDeleting(FileOperationProgress progress, string batchPrefix, string? cancelHint, int maxColumns)
     {
         var pct = progress.TotalItems > 0
             ? (int)Math.Clamp(progress.ItemsProcessed * 100 / progress.TotalItems, 0, 100)
             : 0;
         var bar = FormatBar(pct);
-        var text = string.Create(CultureInfo.InvariantCulture, $"Deleting  {bar} {pct}%  {progress.ItemsProcessed} / {progress.TotalItems} items");
+        var text = string.Create(CultureInfo.InvariantCulture, $"{batchPrefix}Deleting  {bar} {pct}%  {progress.ItemsProcessed} / {progress.TotalItems} items");
         return AppendCancel(text, cancelHint, maxColumns);
     }
 
-    private static string FormatTransfer(FileOperationProgress progress, string? cancelHint, int maxColumns)
+    private static string FormatTransfer(FileOperationProgress progress, string batchPrefix, string? cancelHint, int maxColumns)
     {
-        var action = progress.Kind == FileOperationKind.Move ? "Move" : "Copy";
+        var action = batchPrefix + (progress.Kind == FileOperationKind.Move ? "Move" : "Copy");
         int percent;
         string statsPart;
         if (progress.TotalBytes > 0)

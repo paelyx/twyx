@@ -115,7 +115,7 @@ public static class KeyActionCatalog
 
     private static KeyActionDescriptor[] BuildCatalog()
     {
-        var list = new List<KeyActionDescriptor>(84)
+        var list = new List<KeyActionDescriptor>(88)
         {
             // General
             new(KeyAction.ShowKeybindings, "showKeybindings", "Show keyboard shortcuts", InputContext.All, KeyHelpGroup.General, HintLabel: "Help", HintCompactLabel: "Help", HintShortLabel: "Help"),
@@ -140,15 +140,19 @@ public static class KeyActionCatalog
             new(KeyAction.SortByType, "sortByType", "Sort by type", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortByType, HintLabel: "Sort type", HintCompactLabel: "Type", HintShortLabel: "Type"),
             new(KeyAction.SortByDate, "sortByDate", "Sort by date", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortByDate, HintLabel: "Sort date", HintCompactLabel: "Date", HintShortLabel: "Date"),
             new(KeyAction.SortBySize, "sortBySize", "Sort by size", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortBySize, HintLabel: "Sort size", HintCompactLabel: "Size", HintShortLabel: "Size"),
+            new(KeyAction.ToggleMark, "toggleMark", "Toggle mark on focused item", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ToggleMark, HintLabel: "Mark", HintCompactLabel: "Mark", HintShortLabel: "Mk"),
+            new(KeyAction.ToggleMarkAndAdvance, "toggleMarkAndAdvance", "Toggle mark and move to next item", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ToggleMarkAndAdvance),
+            new(KeyAction.MarkAll, "markAll", "Mark all visible items", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.MarkAll),
+            new(KeyAction.ClearMarks, "clearMarks", "Clear all marks", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ClearMarks),
 
             // File operations (preserve all 9 existing action IDs)
             new(KeyAction.GoToPath, "goToPath", "Go to path", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.GoToPath, HintLabel: "Go to path", HintCompactLabel: "Path", HintShortLabel: "Path"),
             new(KeyAction.Rename, "rename", "Rename selected item", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Rename, HintLabel: "Rename", HintCompactLabel: "Rename", HintShortLabel: "Ren"),
-            new(KeyAction.Copy, "copy", "Copy selected item", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Copy, HintLabel: "Copy", HintCompactLabel: "Copy", HintShortLabel: "Cp"),
-            new(KeyAction.Move, "move", "Move selected item", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Move, HintLabel: "Move", HintCompactLabel: "Move", HintShortLabel: "Mv"),
+            new(KeyAction.Copy, "copy", "Copy marked items or selected item", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Copy, HintLabel: "Copy", HintCompactLabel: "Copy", HintShortLabel: "Cp"),
+            new(KeyAction.Move, "move", "Move marked items or selected item", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Move, HintLabel: "Move", HintCompactLabel: "Move", HintShortLabel: "Mv"),
             new(KeyAction.NewFolder, "newFolder", "Create new folder", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.NewFolder, HintLabel: "New folder", HintCompactLabel: "Folder", HintShortLabel: "Folder"),
-            new(KeyAction.Recycle, "recycle", "Move selected item to Recycle Bin", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Recycle, HintLabel: "Recycle", HintCompactLabel: "Recycle", HintShortLabel: "Rec"),
-            new(KeyAction.DeletePermanently, "deletePermanently", "Delete selected item permanently", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.DeletePermanently, HintLabel: "Delete", HintCompactLabel: "Delete", HintShortLabel: "Del"),
+            new(KeyAction.Recycle, "recycle", "Move marked items or selected item to Recycle Bin", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Recycle, HintLabel: "Recycle", HintCompactLabel: "Recycle", HintShortLabel: "Rec"),
+            new(KeyAction.DeletePermanently, "deletePermanently", "Delete marked items or selected item permanently", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.DeletePermanently, HintLabel: "Delete", HintCompactLabel: "Delete", HintShortLabel: "Del"),
             new(KeyAction.NewFile, "newFile", "Create new file", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.NewFile, HintLabel: "New file", HintCompactLabel: "File", HintShortLabel: "File"),
             new(KeyAction.CancelOperation, "cancelOperation", "Cancel active file operation", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.CancelOperation),
 
@@ -183,7 +187,7 @@ public static class KeyActionCatalog
             new(KeyAction.DialogNextButton, "dialogNextButton", "Next dialog button", InputContext.DialogButton, KeyHelpGroup.Dialogs),
             new(KeyAction.DialogActivate, "dialogActivate", "Activate focused button", InputContext.DialogButton, KeyHelpGroup.Dialogs),
             new(KeyAction.DialogSubmit, "dialogSubmit", "Submit dialog text field", InputContext.DialogTextField, KeyHelpGroup.Dialogs),
-            new(KeyAction.ShowFullPath, "showFullPath", "Show full path preview", InputContext.DialogTextField | InputContext.DialogButton, KeyHelpGroup.Dialogs),
+            new(KeyAction.ShowFullPath, "showFullPath", "Show full path preview", InputContext.DialogTextField | InputContext.DialogButton | InputContext.DialogList, KeyHelpGroup.Dialogs),
             new(KeyAction.DialogCancel, "dialogCancel", "Cancel or close dialog", InputContext.AllDialogs, KeyHelpGroup.Dialogs),
 
             // Go to path

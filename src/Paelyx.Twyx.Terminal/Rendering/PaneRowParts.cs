@@ -6,7 +6,8 @@ internal readonly record struct PaneRowParts(
     string Label,
     string Type,
     string Date,
-    string Size)
+    string Size,
+    bool IsMarked = false)
 {
     // Prefix contains only spaces and the single-column tree marker.
     public int NameCellWidth => Prefix.Length + TerminalText.MeasureColumns(Name) +

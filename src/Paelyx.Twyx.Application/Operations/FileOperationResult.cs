@@ -1,4 +1,5 @@
 using Paelyx.Twyx.Application.Navigation.Refresh;
+using Paelyx.Twyx.Application.Operations.Batch;
 
 namespace Paelyx.Twyx.Application.Operations;
 
@@ -18,7 +19,9 @@ public sealed record FileOperationResult(
     int? Win32Error = null,
     FileOperationPhase? FailedPhase = null,
     DeletionTarget? PreparedDeletion = null,
-    MoveStopReason? MoveStopReason = null)
+    MoveStopReason? MoveStopReason = null,
+    BatchDeletionPlan? PreparedBatchDeletion = null,
+    BatchExecutionResult? BatchResult = null)
 {
     public static int GetSystemErrorCode(Exception exception) =>
         (uint)exception.HResult >> 16 == 0x8007 ? exception.HResult & 0xFFFF : exception.HResult;

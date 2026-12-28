@@ -17,6 +17,7 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
         public string? Type;
         public string? Date;
         public string? Size;
+        public bool Marked;
         public bool FullWidth;
     }
 
@@ -86,9 +87,11 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
         if (!layout.HasMetadataColumns)
         {
             ClearRow(bounds, row);
+            if (parts.IsMarked)
+                DrawMarkCell(bounds.X, y);
             if (nameCols > 0)
                 DrawNameCell(bounds.X + layout.NameX, y, parts, nameAttribute);
-            _rows[row] = new RowState { NameCols = nameCols };
+            _rows[row] = new RowState { NameCols = nameCols, Marked = parts.IsMarked };
             return;
         }
 
@@ -96,6 +99,8 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
         {
             // Inline branch label extended past NameWidth into empty Type/Size space.
             ClearRow(bounds, row);
+            if (parts.IsMarked)
+                DrawMarkCell(bounds.X, y);
             if (nameCols > 0)
                 DrawNameCell(bounds.X + layout.NameX, y, parts, nameAttribute);
             if (layout.ShowDate && parts.Date.Length > 0)
@@ -104,7 +109,7 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
                 view.AddStr(bounds.X + layout.DateX, y, parts.Date);
             }
 
-            _rows[row] = new RowState { FullWidth = true };
+            _rows[row] = new RowState { FullWidth = true, Marked = parts.IsMarked };
             return;
         }
 
@@ -115,6 +120,21 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
             view.SetAttribute(theme.Text);
             view.FillRect(new(bounds.X, y, bounds.Width, 1), default(Rune));
             state = default;
+        }
+
+        if (parts.IsMarked)
+        {
+            if (!state.Marked)
+            {
+                DrawMarkCell(bounds.X, y);
+                state.Marked = true;
+            }
+        }
+        else if (state.Marked)
+        {
+            view.SetAttribute(theme.Text);
+            view.FillRect(new(bounds.X, y, 1, 1), default(Rune));
+            state.Marked = false;
         }
 
         if (state.NameCols > 0)
@@ -184,6 +204,12 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
         }
     }
 
+    private void DrawMarkCell(int x, int y)
+    {
+        view.SetAttribute(theme.Accent);
+        view.AddRune(x, y, new Rune('*'));
+    }
+
     private void DrawNameCell(int x, int y, in PaneRowParts parts, Attribute nameAttribute)
     {
         if (parts.Prefix.Length > 0)
@@ -225,7 +251,8 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
             return;
         }
 
-        var hasAny = state.NameCols > 0 ||
+        var hasAny = state.Marked ||
+                     state.NameCols > 0 ||
                      state.TypeCols > 0 ||
                      !string.IsNullOrEmpty(state.Date) ||
                      !string.IsNullOrEmpty(state.Size);
@@ -236,6 +263,8 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
         view.SetAttribute(theme.Text);
         if (state.NameCols > 0)
             view.FillRect(new(bounds.X, y, Math.Min(bounds.Width, 1 + state.NameCols), 1), default(Rune));
+        else if (state.Marked)
+            view.FillRect(new(bounds.X, y, 1, 1), default(Rune));
         if (state.TypeCols > 0 && _layout.ShowType)
             view.FillRect(new(bounds.X + _layout.TypeX, y, state.TypeCols, 1), default(Rune));
         if (!string.IsNullOrEmpty(state.Date) && _layout.ShowDate)

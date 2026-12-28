@@ -26,6 +26,7 @@ internal abstract class TwyxDialog : Dialog
     protected TerminalSettings Settings { get; }
     protected IReadOnlySet<FileCommand> AvailableCommands { get; }
     protected virtual bool AllowHelpDialog => true;
+    protected virtual bool AllowListCloseConfirm => true;
     protected bool IsNestedModalOpen => _nestedModalDepth > 0;
     protected bool IsCloseRequested => _closeRequested;
 
@@ -129,6 +130,14 @@ internal abstract class TwyxDialog : Dialog
         }
 
         protected override bool OnKeyDown(Key key) => _handleKey(key) || base.OnKeyDown(key);
+    }
+
+    protected ListView CreateScrollableList(IReadOnlyList<string> lines)
+    {
+        var list = new DialogListView(HandleListViewKeyDown) { CanFocus = true };
+        list.SetScheme(GetScheme() with { Active = TerminalTheme.Default.Text });
+        list.SetSource(new ObservableCollection<string>(lines));
+        return list;
     }
 
     protected void AddActionButton(Button button)
@@ -411,6 +420,9 @@ internal abstract class TwyxDialog : Dialog
             case KeyAction.ListClose:
                 if (MostFocused is ListView)
                 {
+                    if (!AllowListCloseConfirm)
+                        return true;
+
                     if (DefaultAcceptView is Button defaultButton)
                         defaultButton.InvokeCommand(Command.Accept);
                     else

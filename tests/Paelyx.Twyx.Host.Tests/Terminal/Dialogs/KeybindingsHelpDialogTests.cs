@@ -61,7 +61,7 @@ public class KeybindingsHelpDialogTests
         text.Should().Contain("Ctrl+N");
         text.Should().Contain("Enter, Space");
         text.Should().Contain("Up, Ctrl+P");
-        text.Should().NotContain("Copy selected item");
+        text.Should().NotContain("Copy marked items or selected item");
         text.Should().NotContain("Rename selected item");
         text.Should().NotContain("F1 ");
         text.Should().NotContain("Ctrl+Q");
@@ -385,12 +385,12 @@ public class KeybindingsHelpDialogTests
         joined.Should().Contain("F4");
         joined.Should().Contain("Ctrl+H");
         joined.Should().Contain("Enter, Space, F9");
-        joined.Should().NotContain("Copy selected item");
-        joined.Should().NotContain("Delete selected item permanently");
+        joined.Should().NotContain("Copy marked items or selected item");
+        joined.Should().NotContain("Delete marked items or selected item permanently");
 
         // Every displayed shortcut in every group must actually dispatch to its action in that context
         var sections = KeybindingsHelpFormatter.BuildSections(settings.KeyBindings, AllCommands);
-        sections.SelectMany(s => s.Entries).Should().NotContain(e => e.Description == "Move selected item");
+        sections.SelectMany(s => s.Entries).Should().NotContain(e => e.Description == "Move marked items or selected item");
         sections.Should().NotBeEmpty();
         foreach (var descriptor in KeyActionCatalog.All)
         {

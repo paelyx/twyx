@@ -14,7 +14,9 @@ internal static class MoveEngine
         string sourcePath,
         string destinationPath,
         Action<FileOperationProgress> reportProgress,
-        CancellationToken token)
+        CancellationToken token,
+        bool? expectedDirectory = null,
+        FileObjectId? expectedSource = null)
     {
         token.ThrowIfCancellationRequested();
 
@@ -25,6 +27,16 @@ internal static class MoveEngine
         var precheck = TransferPreconditions.Validate(FileOperationKind.Move, displaySource, displayDest, parents, out var sourceInspection, out var sourceId);
         if (precheck is not null)
             return precheck;
+
+        if ((expectedDirectory is { } directory && sourceInspection.IsDirectory != directory) ||
+            (expectedSource is { } expected && !FileIdentity.SameId(expected, sourceId)))
+        {
+            return FileOperationResult.Failure(
+                FileOperationKind.Move,
+                FileOperationErrorCode.VerificationMismatch,
+                sourcePath: displaySource,
+                targetPath: displayDest);
+        }
 
         token.ThrowIfCancellationRequested();
 
