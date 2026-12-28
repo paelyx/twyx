@@ -178,7 +178,7 @@ public sealed class NavigationSession : IDisposable
         bool ApplyChanges(DirectoryPane pane)
         {
             var limit = plan.OriginAnchor?.MarkLimitFor(pane) ?? long.MaxValue;
-            var changed = pane.ReconcileDeletedPaths(scope.DeletedRoots, limit);
+            var changed = pane.ReconcileInvalidatedPaths(scope.InvalidatedMarkRoots, limit);
             if (scope.Rewrites is { } renames)
                 changed |= pane.ApplyPathRewrites(renames, limit);
             return changed;

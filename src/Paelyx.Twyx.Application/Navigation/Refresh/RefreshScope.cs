@@ -33,6 +33,10 @@ internal sealed class RefreshScope
         }
 
         _deleted = roots;
+        // A replacement invalidates old marks but the directory may still be open in a pane.
+        InvalidatedMarkRoots = plan.InvalidatedMarkPaths is { Count: > 0 } paths
+            ? new HashSet<string>(roots.Concat(paths.Select(PathComparison.Normalize)), StringComparer.Ordinal)
+            : roots;
         foreach (var path in plan.AffectedDirectories)
         {
             var normalized = PathComparison.Normalize(path);
@@ -41,7 +45,7 @@ internal sealed class RefreshScope
         }
     }
 
-    public IReadOnlySet<string> DeletedRoots => _deleted;
+    public IReadOnlySet<string> InvalidatedMarkRoots { get; }
     public PathRewriteIndex? Rewrites { get; }
     public OperationRefreshPlan Plan { get; }
     public bool Affects(string path) => _affected.Contains(PathComparison.Normalize(path));

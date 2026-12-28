@@ -189,7 +189,8 @@ internal static class MoveEngine
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            return StopBeforeRemoval(snapshot, displaySource, displayDest, sourceParent, destParent, displaySource, reason: null);
+            return StopBeforeRemoval(snapshot, displaySource, displayDest, sourceParent, destParent, displaySource,
+                reason: null, sourceInvalidated: MoveSnapshotVerifier.IsSourceRootInvalidated(snapshot));
         }
     }
 
@@ -351,7 +352,7 @@ internal static class MoveEngine
                 cancelled: wasCancelled,
                 win32Error: failureWin32,
                 failedPhase: failurePhase,
-                sourceInvalidated: sourceInvalidated) with
+                sourceInvalidated: sourceInvalidated || (wasCancelled && MoveSnapshotVerifier.IsSourceRootInvalidated(snapshot))) with
             { MoveStopReason = reason };
         }
 

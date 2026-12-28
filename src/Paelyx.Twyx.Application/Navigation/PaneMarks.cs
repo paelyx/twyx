@@ -105,9 +105,9 @@ internal sealed class PaneMarks
         return removed > 0;
     }
 
-    public bool RemoveConfirmedDeletedSubtrees(IReadOnlySet<string> deleted, long lastId)
+    public bool RemoveInvalidatedSubtrees(IReadOnlySet<string> paths, long lastId)
     {
-        if (_byExactPath.Count == 0 || deleted.Count == 0)
+        if (_byExactPath.Count == 0 || paths.Count == 0)
             return false;
 
         var removed = _order.RemoveAll(path =>
@@ -117,7 +117,7 @@ internal sealed class PaneMarks
 
             for (var current = path; current is not null; current = PathComparison.GetParentPath(current))
             {
-                if (deleted.Contains(current))
+                if (paths.Contains(current))
                     return _byExactPath.Remove(path);
             }
 
@@ -306,28 +306,19 @@ internal sealed class PaneMarks
         return true;
     }
 
-    public int CountHiddenInTree(DirectoryTree? tree)
+    public IReadOnlySet<long>? CollectHiddenMarkIdsInTree(DirectoryTree? tree)
     {
-        if (_byExactPath.Count == 0)
-            return 0;
-        if (tree is null)
-            return _byExactPath.Count;
-
-        return Math.Max(0, _byExactPath.Count - CollectVisibleMarkIdsInTree(tree).Count);
-    }
-
-    public HashSet<long> CollectVisibleMarkIdsInTree(DirectoryTree? tree)
-    {
-        var visibleIds = new HashSet<long>();
-        if (_byExactPath.Count == 0 || tree is null)
-            return visibleIds;
-
+        var hiddenIds = new HashSet<long>(Count);
         var parentsWithMarks = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var path in _order)
+        foreach (var mark in _byExactPath.Values)
         {
-            if (PathComparison.GetParentPath(path) is { Length: > 0 } parent)
+            hiddenIds.Add(mark.Id);
+            if (PathComparison.GetParentPath(mark.NormalizedPath) is { Length: > 0 } parent)
                 parentsWithMarks.Add(parent);
         }
+
+        if (tree is null)
+            return hiddenIds;
 
         var pending = new Stack<BranchNode>();
         pending.Push(tree.Root);
@@ -346,7 +337,7 @@ internal sealed class PaneMarks
                     var entry = entries[i];
                     var fullPath = PathComparison.Normalize(Path.Combine(normNodePath, entry.Name));
                     if (_byExactPath.TryGetValue(fullPath, out var mark) && mark.IsDirectory == entry.IsDirectory)
-                        visibleIds.Add(mark.Id);
+                        hiddenIds.Remove(mark.Id);
                 }
             }
 
@@ -357,7 +348,11 @@ internal sealed class PaneMarks
             }
         }
 
-        return visibleIds;
+        if (hiddenIds.Count == 0)
+            return null;
+
+        hiddenIds.TrimExcess();
+        return hiddenIds;
     }
 
     private static bool TrySplitUnderParent(string normalizedPath, string normalizedParent, out string childName, out string remainder)

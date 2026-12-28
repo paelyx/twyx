@@ -119,7 +119,8 @@ internal static class DeleteEngine
                     refreshPlan: new OperationRefreshPlan(
                         [.. modifiedDirs, item.ParentPath],
                         SelectionKind: RefreshSelectionKind.PreserveCurrent,
-                        DeletedPaths: items.Take(deletedCount).Select(static entry => entry.FullPath).ToArray()),
+                        DeletedPaths: items.Take(deletedCount).Select(static entry => entry.FullPath).ToArray(),
+                        InvalidatedMarkPaths: invalidated && item.FullPath != displayTarget ? [item.FullPath] : null),
                     deletedCount: deletedCount,
                     stoppedPath: item.FullPath,
                     win32Error: itemWin32,

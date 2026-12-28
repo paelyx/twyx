@@ -8,7 +8,7 @@ namespace Paelyx.Twyx.Application.Operations.Batch;
 public sealed class BatchSelection
 {
     private readonly IReadOnlyList<PaneMark> _marks;
-    private readonly IReadOnlySet<long>? _visibleIds;
+    private readonly IReadOnlySet<long>? _hiddenIds;
     private readonly string _sourceRoot;
 
     internal BatchSelection(FileOperationKind kind, PaneSelectionAnchor anchor, string? destination)
@@ -18,7 +18,7 @@ public sealed class BatchSelection
         BaseDestinationDirectory = destination is null ? null : PathComparison.Normalize(destination);
         _sourceRoot = PathComparison.Normalize(anchor.Pane.Path);
         _marks = anchor.Pane.GetMarksSnapshot();
-        _visibleIds = anchor.Pane.CaptureVisibleMarkIds();
+        _hiddenIds = anchor.Pane.CaptureHiddenMarkIds();
         HasDirectoryTargets = _marks.Any(static mark => mark.IsDirectory);
     }
 
@@ -26,7 +26,7 @@ public sealed class BatchSelection
     public PaneSelectionAnchor Anchor { get; }
     public string? BaseDestinationDirectory { get; }
     public int TotalMarkCount => _marks.Count;
-    public int HiddenMarkCount => _visibleIds is null ? 0 : _marks.Count - _visibleIds.Count;
+    public int HiddenMarkCount => _hiddenIds?.Count ?? 0;
     public bool HasHiddenMarks => HiddenMarkCount > 0;
     public bool HasDirectoryTargets { get; }
 
@@ -38,7 +38,7 @@ public sealed class BatchSelection
         {
             token.ThrowIfCancellationRequested();
             var mark = _marks[i];
-            items[i] = new BatchMarkedItem(mark, _visibleIds is not null && !_visibleIds.Contains(mark.Id));
+            items[i] = new BatchMarkedItem(mark, _hiddenIds?.Contains(mark.Id) == true);
         }
 
         try

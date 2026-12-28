@@ -77,7 +77,19 @@ public static class FileOperationWorkflow
 
     public static OperationRefreshPlan? BuildRefreshPlan(FileOperationResult result, PaneSelectionAnchor? anchor)
     {
-        if (result.RefreshPlan is not { } plan)
+        var plan = result.RefreshPlan;
+        if (result.SourceInvalidated)
+        {
+            // A scan failure can report the child where it stopped instead of the selected root.
+            var source = anchor?.EntryName is { } name ? Path.Combine(anchor.ParentPath, name) : result.SourcePath;
+            if (source is { Length: > 0 })
+            {
+                plan ??= new OperationRefreshPlan([]);
+                plan = plan with { InvalidatedMarkPaths = [source] };
+            }
+        }
+
+        if (plan is null)
             return null;
 
         return anchor is not null && plan.OriginAnchor is null

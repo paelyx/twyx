@@ -39,7 +39,7 @@ public static class BatchMarkReconciler
         var source = snapshot.SourcePane;
         var other = source == session.Left ? session.Right : session.Left;
         var changed = source.ClearMarksByIds(clearedIds);
-        changed |= other.ReconcileDeletedPaths(invalidated, snapshot.Anchor.MarkLimitFor(other));
+        changed |= other.ReconcileInvalidatedPaths(invalidated, snapshot.Anchor.MarkLimitFor(other));
         return changed;
     }
 }

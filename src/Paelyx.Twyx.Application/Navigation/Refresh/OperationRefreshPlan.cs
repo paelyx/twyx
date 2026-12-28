@@ -11,7 +11,8 @@ public sealed record OperationRefreshPlan(
     PathRename? RenamedPath = null,
     string? DeletedPath = null,
     IReadOnlyCollection<string>? DeletedPaths = null,
-    IReadOnlyList<PathRename>? RenamedPaths = null)
+    IReadOnlyList<PathRename>? RenamedPaths = null,
+    IReadOnlyCollection<string>? InvalidatedMarkPaths = null)
 {
     public IEnumerable<PathRename> GetAllRenames()
     {

@@ -198,6 +198,36 @@ public class BatchOperationPlannerTests
     }
 
     [Fact]
+    public async Task VisibilitySnapshot_PreservesHiddenChildThroughVisibleChangesAndReopening()
+    {
+        using var session = new NavigationSession(@"X:\root", (path, _) => path == @"X:\root"
+            ? new DirectoryListing([new("folder", true), new("z", false)])
+            : new DirectoryListing([new("child", false)]));
+        session.Resize(10);
+        await session.StartAsync(action => action(), () => { });
+        await session.ExecuteAsync(Expand);
+        await session.ExecuteAsync(MarkAll);
+        await session.ExecuteAsync(Collapse);
+        session.Left.HiddenMarkCount.Should().Be(1);
+        var first = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy).Batch!;
+        await session.ExecuteAsync(ToggleMark);
+        var second = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Move).Batch!;
+        await session.ExecuteAsync(MarkAll);
+        var third = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.Recycle, true).Batch!;
+        await session.ExecuteAsync(Expand);
+
+        FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy).Batch!.HasHiddenMarks.Should().BeFalse();
+        foreach (var selection in new[] { first, second, third })
+        {
+            selection.HiddenMarkCount.Should().Be(1);
+            selection.Prepare().AllMarks.Should().ContainSingle(mark => mark.IsHidden)
+                .Which.NormalizedPath.Should().Be(@"X:\root\folder\child");
+        }
+        second.TotalMarkCount.Should().Be(2);
+        third.TotalMarkCount.Should().Be(3);
+    }
+
+    [Fact]
     public async Task Preparation_UsesCapturedMarksAndVisibilityAfterCancellationAndPaneChanges()
     {
         using var session = new NavigationSession(@"X:\root", (path, _) => path == @"X:\root"

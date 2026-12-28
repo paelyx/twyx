@@ -540,6 +540,60 @@ public class BatchCoordinatorTests
     }
 
     [Theory]
+    [InlineData(44, 22)]
+    [InlineData(40, 14)]
+    public void BlockedMove_SourceChangedShowsNextActionOnEveryConflictPage(int width, int height)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(width, height);
+        using var posted = new BlockingCollection<Action>();
+        var nav = new DirectoryNavigation(@"X:\root");
+        nav.InitialRead.Complete(new([new("folder", true)]));
+        nav.Execute(NavigationCommand.Expand, 10)!.Complete(
+            new([.. Enumerable.Range(1, 65).Select(n => new DirectoryEntry($"file{n}", height == 14))]));
+        nav.Execute(NavigationCommand.MarkAll, 10);
+        nav.Execute(NavigationCommand.ToggleMark, 10);
+        nav.Execute(NavigationCommand.Collapse, 10);
+        var selection = new BatchSelection(FileOperationKind.Move, nav.Left.CaptureAnchor(), @"X:\target");
+        var ops = new BatchStubOps
+        {
+            ProbeOverride = _ => PathProbeKind.Directory,
+            PrecheckForSource = path => path.EndsWith(@"\file1", StringComparison.Ordinal)
+                ? TransferPrecheckResult.Invalid(FileOperationErrorCode.VerificationMismatch, sourceInvalidated: true)
+                : TransferPrecheckResult.Invalid(FileOperationErrorCode.NameAlreadyExists)
+        };
+        app.Invoke(() =>
+        {
+            var dialog = (BatchTransferDialog)app.TopRunnableView!;
+            posted.TryTake(out var validated, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            validated!();
+            Field(dialog).ReadOnly.Should().BeTrue();
+            dialog.CanConfirm.Should().BeFalse();
+            for (var page = 1; page <= 2; page++)
+            {
+                dialog.Layout();
+                var labels = dialog.SubViews.OfType<Label>().ToArray();
+                labels.Should().Contain(label => label.Text == $"Blocked {page}/2");
+                var warning = labels.Should().ContainSingle(label => label.Visible && label.Text == "Source changed. Close and retry.").Which;
+                warning.Viewport.Width.Should().BeGreaterThanOrEqualTo(warning.Text.Length);
+                warning.Frame.Bottom.Should().BeLessThanOrEqualTo(Review(dialog).Frame.Top);
+                Review(dialog).Viewport.Height.Should().BePositive();
+                Review(dialog).Source!.Count.Should().Be(page == 1 ? 64 : 1);
+                if (page == 1)
+                {
+                    app.Driver.SetScreenSize(110, 24);
+                    dialog.SubViews.OfType<Button>().Single(button => button.Text == "Next").SetFocus();
+                    app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+                }
+            }
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        BatchTransferDialog.Show(app, (_, _) => { }, selection, ops, posted.Add, TestSettings.Default).Should().BeNull();
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void BatchReview_NextAndFullPathReachTheLastConflictOrCoveredMark(bool conflicts)
@@ -696,6 +750,7 @@ public class BatchCoordinatorTests
     {
         public Func<string, PathProbeKind>? ProbeOverride { get; init; }
         public TransferPrecheckResult? Precheck { get; init; }
+        public Func<string, TransferPrecheckResult>? PrecheckForSource { get; init; }
         public Action<string, string, CancellationToken>? OnCopy { get; init; }
         public List<(string Src, string Dst)> CopyCalls { get; } = [];
         public List<DeletionTarget> DeleteCalls { get; } = [];
@@ -709,7 +764,7 @@ public class BatchCoordinatorTests
         public PathProbeKind ProbePath(string path) => ProbeOverride?.Invoke(path) ?? PathProbeKind.Missing;
 
         public TransferPrecheckResult ValidateTransferTarget(FileOperationKind kind, string sourcePath, bool expectedIsDirectory, string destinationPath, CancellationToken token) =>
-            Precheck ?? TransferPrecheckResult.Valid(new FileIdentityToken(1, 1));
+            PrecheckForSource?.Invoke(sourcePath) ?? Precheck ?? TransferPrecheckResult.Valid(new FileIdentityToken(1, 1));
 
         public FileOperationResult Rename(string s, string n, bool d, CancellationToken t) => FileOperationResult.Success(FileOperationKind.Rename);
         public FileOperationResult CreateEmptyFile(string p, string f, CancellationToken t) => FileOperationResult.Success(FileOperationKind.CreateFile);

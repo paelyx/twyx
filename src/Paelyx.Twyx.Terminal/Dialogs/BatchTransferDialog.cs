@@ -23,6 +23,7 @@ internal sealed class BatchTransferDialog : TwyxDialog
     private readonly Action<Action> _post;
     private readonly TextField _input;
     private readonly Label _statusLabel;
+    private readonly Label _sourceChangedLabel;
     private readonly ListView _reviewList;
     private readonly Button _confirmButton;
     private readonly Button _cancelButton;
@@ -121,9 +122,19 @@ internal sealed class BatchTransferDialog : TwyxDialog
         };
         Add(_statusLabel);
 
+        // Terminal.Gui includes a bottom margin in each page button frame.
+        _sourceChangedLabel = new Label
+        {
+            X = 1,
+            Y = row + 1,
+            Width = Dim.Fill(1),
+            Text = "Source changed. Close and retry.",
+            Visible = false
+        };
+        Add(_sourceChangedLabel);
+
         _reviewList = CreateScrollableList(["Checking…"]);
         _reviewList.X = 1;
-        // Terminal.Gui includes a bottom margin in each page button frame.
         _reviewList.Y = row + 1;
         _reviewList.Width = Dim.Fill(1);
         _reviewList.Height = Dim.Fill();
@@ -308,7 +319,11 @@ internal sealed class BatchTransferDialog : TwyxDialog
         _validatedResult = result;
         _currentPage = 0;
         if (result.InvalidatedMarkIds is { Count: > 0 })
+        {
             _input.ReadOnly = true;
+            _sourceChangedLabel.Visible = true;
+            _reviewList.Y = Pos.Bottom(_sourceChangedLabel);
+        }
 
         RenderCurrentValidationPage();
         SetNeedsDraw();
@@ -332,17 +347,22 @@ internal sealed class BatchTransferDialog : TwyxDialog
 
         _totalPages = _pages.Count(result);
         _prevPageButton.Visible = _nextPageButton.Visible = _totalPages > 1;
-        var page = _totalPages > 1
-            ? string.Create(CultureInfo.InvariantCulture, $"Page {_currentPage + 1}/{_totalPages} · ")
-            : "";
         var status = result.IsValid
             ? $"Ready: {result.DestinationDirectory}"
-            : result.InvalidatedMarkIds is { Count: > 0 }
-                ? "Source changed. Close and review remaining marks."
-                : string.Create(CultureInfo.InvariantCulture, $"Blocked: {result.Issues.Count} conflict(s). Resolve before continuing.");
+            : string.Create(CultureInfo.InvariantCulture, $"Blocked: {result.Issues.Count} conflict(s). Resolve before continuing.");
         var reserved = _totalPages > 1 ? 22 : 1;
+        var available = InnerWidth - reserved + 1;
+        if (_totalPages > 1)
+        {
+            var page = string.Create(CultureInfo.InvariantCulture, $"{_currentPage + 1}/{_totalPages}");
+            var fullStatus = $"Page {page} · {status}";
+            status = !result.IsValid && fullStatus.Length > available
+                ? $"Blocked {page}"
+                : fullStatus;
+        }
+
         _statusLabel.Width = Dim.Fill(reserved);
-        _statusLabel.Text = TerminalText.Clip(page + status, InnerWidth - reserved + 1);
+        _statusLabel.Text = TerminalText.Clip(status, available);
         var (lines, paths) = _pages.Render(_currentPage, Math.Max(10, InnerWidth - 1), result);
         SetReviewLines(lines, paths);
     }

@@ -7,6 +7,15 @@ namespace Paelyx.Twyx.FileSystem.Operations.Move;
 
 internal static class MoveSnapshotVerifier
 {
+    public static bool IsSourceRootInvalidated(CopySnapshot snapshot)
+    {
+        var rootId = snapshot.SourceIsDirectory
+            ? snapshot.DirectoriesBottomUp[^1].SourceId
+            : snapshot.Files[0].SourceId;
+        Matches(snapshot.SourceRootPath, rootId, snapshot.SourceIsDirectory, out var invalidated);
+        return invalidated;
+    }
+
     // Walk only directories whose identities match the snapshot, starting at the root.
     // Removing each observed name detects both unexpected entries and missing children.
     public static string? FindMismatch(CopySnapshot snapshot, bool destination, CancellationToken token, out bool sourceInvalidated)

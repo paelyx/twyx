@@ -18,7 +18,7 @@ public sealed class DirectoryPane
     private long _lastSingleToggledMarkVersion = -1;
     private long _cachedHiddenMarkVersion = -1;
     private long _cachedHiddenContentVersion = -1;
-    private int _cachedHiddenMarkCount;
+    private IReadOnlySet<long>? _cachedHiddenMarkIds;
     private Action<DirectoryReadRequest>? _enqueueFollowUp;
     private Action<TreeSortRequest>? _enqueueTreeSort;
     private Action<ListingSortRequest>? _enqueueListingSort;
@@ -48,7 +48,7 @@ public sealed class DirectoryPane
     public long MarkVersion => _marks.Version;
     public int MarkCount => _marks.Count;
     public bool HasMarks => !_marks.IsEmpty;
-    public int HiddenMarkCount => GetHiddenMarkCount();
+    public int HiddenMarkCount => _pendingRead is not null ? MarkCount : CaptureHiddenMarkIds()?.Count ?? 0;
     public int? LastSingleToggledRow => _lastSingleToggledMarkVersion == _marks.Version ? _lastSingleToggledRow : null;
     public long UserNavigationVersion { get; private set; }
 
@@ -83,17 +83,23 @@ public sealed class DirectoryPane
     public IReadOnlyList<PaneMark> GetMarksSnapshot() =>
         _marks.Snapshot();
 
-    // A cached zero (e.g. immediately after Mark All) needs no per-row visibility index.
-    internal IReadOnlySet<long>? CaptureVisibleMarkIds()
+    // BatchSelection can read this set in the background. Replace it on changes, never mutate it.
+    internal IReadOnlySet<long>? CaptureHiddenMarkIds()
     {
-        if (_pendingRead is not null)
-            return new HashSet<long>();
-
-        if (_cachedHiddenMarkVersion == _marks.Version && _cachedHiddenContentVersion == ContentVersion &&
-            _cachedHiddenMarkCount == 0)
+        if (_marks.IsEmpty)
+        {
+            _cachedHiddenMarkIds = null;
             return null;
+        }
 
-        return _marks.CollectVisibleMarkIdsInTree(_tree);
+        if (_cachedHiddenMarkVersion != _marks.Version || _cachedHiddenContentVersion != ContentVersion)
+        {
+            _cachedHiddenMarkIds = _marks.CollectHiddenMarkIdsInTree(VisibleTree);
+            _cachedHiddenMarkVersion = _marks.Version;
+            _cachedHiddenContentVersion = ContentVersion;
+        }
+
+        return _cachedHiddenMarkIds;
     }
 
     internal bool ClearMarksByIds(IReadOnlySet<long> markIds)
@@ -105,31 +111,13 @@ public sealed class DirectoryPane
         return true;
     }
 
-    internal bool ReconcileDeletedPaths(IReadOnlySet<string> deletedPaths, long lastId)
+    internal bool ReconcileInvalidatedPaths(IReadOnlySet<string> paths, long lastId)
     {
-        if (!_marks.RemoveConfirmedDeletedSubtrees(deletedPaths, lastId))
+        if (!_marks.RemoveInvalidatedSubtrees(paths, lastId))
             return false;
 
         _lastSingleToggledRow = null;
         return true;
-    }
-
-    private int GetHiddenMarkCount()
-    {
-        if (_marks.IsEmpty)
-            return 0;
-
-        if (_pendingRead is not null)
-            return _marks.Count;
-
-        if (_cachedHiddenMarkVersion == _marks.Version && _cachedHiddenContentVersion == ContentVersion)
-            return _cachedHiddenMarkCount;
-
-        var hidden = _marks.CountHiddenInTree(_tree);
-        _cachedHiddenMarkCount = hidden;
-        _cachedHiddenMarkVersion = _marks.Version;
-        _cachedHiddenContentVersion = ContentVersion;
-        return hidden;
     }
 
     public PaneSelectionAnchor CaptureAnchor() =>
@@ -1050,7 +1038,7 @@ public sealed class DirectoryPane
             return _cachedHiddenMarkVersion == _marks.Version && _cachedHiddenContentVersion == ContentVersion;
 
         // Adding visible rows to an empty set cannot create hidden marks.
-        _cachedHiddenMarkCount = 0;
+        _cachedHiddenMarkIds = null;
         _cachedHiddenContentVersion = ContentVersion;
         return true;
     }
@@ -1106,7 +1094,7 @@ public sealed class DirectoryPane
         if (!_marks.Clear())
             return;
 
-        _cachedHiddenMarkCount = 0;
+        _cachedHiddenMarkIds = null;
         _cachedHiddenMarkVersion = _marks.Version;
         _cachedHiddenContentVersion = ContentVersion;
         _lastSingleToggledRow = null;

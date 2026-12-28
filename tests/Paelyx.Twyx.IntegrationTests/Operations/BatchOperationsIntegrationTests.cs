@@ -306,6 +306,33 @@ public class BatchOperationsIntegrationTests : IDisposable
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CrossVolumeMove_CancelDuringVerificationChecksOriginalFileIdentity(bool replace)
+    {
+        var source = Path.Combine(_temp.RootPath, "file");
+        var destination = Path.Combine(_temp.RootPath, "copy");
+        File.WriteAllText(source, "original");
+        using var cancellation = new CancellationTokenSource();
+
+        var result = MoveEngine.ExecuteCrossVolumeMove(source, destination, false, progress =>
+        {
+            if (progress.Phase != FileOperationPhase.Verifying)
+                return;
+            if (replace)
+            {
+                File.Move(source, Path.Combine(_temp.RootPath, "backup"));
+                File.WriteAllText(source, "replacement");
+            }
+            cancellation.Cancel();
+        }, cancellation.Token);
+
+        result.Should().BeEquivalentTo(new { Cancelled = true, SourceInvalidated = replace, DeletedCount = 0 });
+        File.ReadAllText(destination).Should().Be("original");
+        File.ReadAllText(source).Should().Be(replace ? "replacement" : "original");
+    }
+
+    [Theory]
     [InlineData(5)]
     [InlineData(1117)]
     public void BatchCopy_UncertainLastDestinationBlocksAllWrites(int error)
@@ -337,22 +364,34 @@ public class BatchOperationsIntegrationTests : IDisposable
     }
 
     [Theory]
-    [InlineData(FileOperationKind.Move)]
-    [InlineData(FileOperationKind.DeletePermanently)]
-    public async Task CancelAfterFirstFile_ClearsOnlyConfirmedRemovalInBothCollapsedBranches(FileOperationKind kind)
+    [InlineData(FileOperationKind.Move, 1, true)]
+    [InlineData(FileOperationKind.Move, 1, false)]
+    [InlineData(FileOperationKind.Move, 2, true)]
+    [InlineData(FileOperationKind.Move, 2, false)]
+    [InlineData(FileOperationKind.DeletePermanently, 2, false)]
+    public async Task CancelAfterFirstFile_ClearsOnlyInvalidMarksInBothCollapsedBranches(
+        FileOperationKind kind, int fileCount, bool replace)
     {
         var src = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "src")).FullName;
         var dst = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "dst")).FullName;
         var folder = Directory.CreateDirectory(Path.Combine(src, "folder")).FullName;
-        var files = new[] { Path.Combine(folder, "x"), Path.Combine(folder, "y") };
+        var files = Enumerable.Range(0, fileCount).Select(n => Path.Combine(folder, $"file{n}")).ToArray();
         foreach (var file in files)
             File.WriteAllText(file, "data");
         using var cancel = new CancellationTokenSource();
         void Report(FileOperationProgress progress)
         {
-            if (progress.Phase is FileOperationPhase.Deleting or FileOperationPhase.RemovingOriginals &&
-                progress.ItemsProcessed == 1)
-                cancel.Cancel();
+            if (progress.Phase is not (FileOperationPhase.Deleting or FileOperationPhase.RemovingOriginals) ||
+                progress.ItemsProcessed != 1)
+                return;
+
+            if (replace)
+            {
+                Directory.Move(folder, Path.Combine(_temp.RootPath, "original"));
+                Directory.CreateDirectory(folder);
+                File.WriteAllText(Path.Combine(folder, "replacement"), "keep");
+            }
+            cancel.Cancel();
         }
 
         using var session = new NavigationSession(src, DirectoryReader.Read);
@@ -363,7 +402,7 @@ public class BatchOperationsIntegrationTests : IDisposable
             await session.ExecuteAsync(NavigationCommand.Expand);
             await session.ExecuteAsync(NavigationCommand.MarkAll);
             await session.ExecuteAsync(NavigationCommand.Collapse);
-            session.Active.HiddenMarkCount.Should().Be(2);
+            session.Active.HiddenMarkCount.Should().Be(fileCount);
             await session.ExecuteAsync(NavigationCommand.SwitchPane);
         }
 
@@ -379,17 +418,109 @@ public class BatchOperationsIntegrationTests : IDisposable
         result.BatchResult!.PartialCount.Should().Be(1);
         result.DeletedCount.Should().Be(1);
         result.Cancelled.Should().BeTrue();
-        var removed = files.Single(file => !File.Exists(file));
-        result.RefreshPlan!.DeletedPaths.Should().Equal(removed);
+        result.BatchResult.Items.Single().Result!.SourceInvalidated.Should().Be(replace);
+        result.RefreshPlan!.DeletedPaths.Should().ContainSingle().Which.Should().BeOneOf(files);
 
         session.ApplyBatchMarkReconciliation(result.BatchResult);
         await session.RefreshAfterOperationAsync(result.RefreshPlan);
-        var remaining = files.Single(File.Exists);
+        if (replace)
+            File.ReadAllText(Path.Combine(folder, "replacement")).Should().Be("keep");
+        var remaining = replace ? [] : files.Where(File.Exists).Prepend(folder).ToArray();
         foreach (var pane in new[] { session.Left, session.Right })
         {
-            pane.HiddenMarkCount.Should().Be(1);
-            pane.GetMarksSnapshot().Select(mark => mark.NormalizedPath).Should().Equal(folder, remaining);
+            pane.HiddenMarkCount.Should().Be(replace ? 0 : fileCount - 1);
+            pane.GetMarksSnapshot().Select(mark => mark.NormalizedPath).Should().Equal(remaining);
         }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task SingleDelete_ReplacedFolderClearsOnlyOriginalMarksInOtherPane(bool inside, bool markAgain)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "folder")).FullName;
+        var child = Path.Combine(folder, "file");
+        File.WriteAllText(child, "old");
+        using var session = new NavigationSession(_temp.RootPath, DirectoryReader.Read);
+        session.Resize(10);
+        await session.StartAsync(action => action(), () => { });
+        await session.ExecuteAsync(NavigationCommand.SwitchPane);
+        await session.ExecuteAsync(inside ? NavigationCommand.Open : NavigationCommand.Expand);
+        await session.ExecuteAsync(NavigationCommand.MarkAll);
+        if (!inside)
+            await session.ExecuteAsync(NavigationCommand.Collapse);
+        await session.ExecuteAsync(NavigationCommand.SwitchPane);
+        var plan = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.DeletePermanently, true).Single!;
+        var target = FileOperationWorkflow.PrepareDeletion(_ops, plan, default).PreparedDeletion!;
+        Directory.Move(folder, Path.Combine(_temp.RootPath, "original"));
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(child, "keep");
+        await session.ExecuteAsync(NavigationCommand.SwitchPane);
+        if (markAgain)
+        {
+            await session.ExecuteAsync(NavigationCommand.ToggleMark);
+            await session.ExecuteAsync(NavigationCommand.ToggleMark);
+        }
+
+        var result = FileOperationWorkflow.ExecuteDeletion(_ops, null, plan.Kind, target, _ => { }, default);
+        result.ErrorCode.Should().Be(FileOperationErrorCode.VerificationMismatch);
+        await session.RefreshAfterOperationAsync(FileOperationWorkflow.BuildRefreshPlan(result, plan.Anchor)!);
+
+        session.Right.Path.Should().Be(inside ? folder : _temp.RootPath);
+        session.Right.GetMarksSnapshot().Select(mark => mark.NormalizedPath).Should().Equal(markAgain ? [folder] : []);
+        File.ReadAllText(child).Should().Be("keep");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PartialDelete_DropsReplacedChildButKeepsLockedChildAndValidParent(bool replace)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "folder")).FullName;
+        foreach (var name in new[] { "a", "b" })
+            File.WriteAllText(Path.Combine(folder, name), "old");
+        using var session = new NavigationSession(_temp.RootPath, DirectoryReader.Read);
+        session.Resize(10);
+        await session.StartAsync(action => action(), () => { });
+        for (var pane = 0; pane < 2; pane++)
+        {
+            await session.ExecuteAsync(NavigationCommand.Expand);
+            await session.ExecuteAsync(NavigationCommand.MarkAll);
+            if (pane == 1)
+                await session.ExecuteAsync(NavigationCommand.ToggleMark);
+            await session.ExecuteAsync(NavigationCommand.Collapse);
+            await session.ExecuteAsync(NavigationCommand.SwitchPane);
+        }
+
+        var snapshot = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.DeletePermanently, true).Batch!.Prepare();
+        var plan = BatchDeletionPreparer.Prepare(snapshot, _ops, _ => { }, default).PreparedBatchDeletion!;
+        FileStream? held = null;
+        var result = BatchOperationExecutor.ExecuteDeletion(plan, _ops, null, progress =>
+        {
+            if (progress is not { Phase: FileOperationPhase.Deleting, ItemsProcessed: 1 })
+                return;
+
+            var remaining = Directory.GetFiles(folder).Single();
+            if (replace)
+            {
+                File.Move(remaining, Path.Combine(_temp.RootPath, "original"));
+                File.WriteAllText(remaining, "keep");
+            }
+            else
+                held = File.OpenRead(remaining);
+        }, default);
+
+        using var lockStream = held;
+        var child = Directory.GetFiles(folder).Single();
+        var partial = result.BatchResult!.Items.Single().Result!;
+        partial.Should().BeEquivalentTo(new { DeletedCount = 1, StoppedPath = child, SourceInvalidated = false });
+        result.RefreshPlan!.DeletedPaths.Should().ContainSingle().Which.Should().NotBe(child);
+        session.ApplyBatchMarkReconciliation(result.BatchResult);
+        await session.RefreshAfterOperationAsync(result.RefreshPlan);
+        session.Left.GetMarksSnapshot().Select(mark => mark.NormalizedPath).Should().Equal(replace ? [folder] : [folder, child]);
+        session.Right.GetMarksSnapshot().Select(mark => mark.NormalizedPath).Should().Equal(replace ? [] : [child]);
+        File.ReadAllText(child).Should().Be(replace ? "keep" : "old");
     }
 
     [Theory]

@@ -11,6 +11,26 @@ namespace Paelyx.Twyx.Host.Tests.Application.Operations;
 
 public class BatchOperationsTests
 {
+    [Theory]
+    [InlineData(FileOperationErrorCode.AccessDenied, false)]
+    [InlineData(FileOperationErrorCode.NotFound, true)]
+    public async Task SingleFailure_InvalidatesMarksOnlyOnConfirmedSourceLoss(FileOperationErrorCode error, bool invalidated)
+    {
+        using var session = new NavigationSession(@"X:\root", (_, _) => new DirectoryListing([new("folder", true)]));
+        await session.StartAsync(action => action(), () => { });
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(SwitchPane);
+        var request = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy).Single!;
+        var failure = FileOperationResult.Failure(FileOperationKind.Copy, error, sourcePath: Path.Combine(request.SourcePath, "child"),
+            sourceInvalidated: invalidated);
+
+        if (FileOperationWorkflow.BuildRefreshPlan(failure, request.Anchor) is { } plan)
+            await session.RefreshAfterOperationAsync(plan);
+
+        session.Right.MarkCount.Should().Be(invalidated ? 0 : 1);
+    }
+
     [Fact]
     public async Task Validator_DetectsDuplicateDestinationsExistingTargetAndDestinationInsideAnySourceDir()
     {

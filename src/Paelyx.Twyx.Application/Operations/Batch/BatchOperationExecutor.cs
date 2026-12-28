@@ -343,6 +343,7 @@ public static class BatchOperationExecutor
     {
         var affectedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var deletedPaths = new HashSet<string>(StringComparer.Ordinal);
+        List<string>? invalidatedMarkPaths = null;
         var renames = new List<PathRename>();
         var anchor = snapshot.Anchor;
         var selectedPath = anchor.EntryName is null ? null : Path.Combine(anchor.ParentPath, anchor.EntryName);
@@ -374,6 +375,9 @@ public static class BatchOperationExecutor
                 }
             }
 
+            if (plan.InvalidatedMarkPaths is { Count: > 0 } invalidated)
+                (invalidatedMarkPaths ??= []).AddRange(invalidated);
+
             foreach (var rename in plan.GetAllRenames())
                 renames.Add(rename);
 
@@ -385,7 +389,7 @@ public static class BatchOperationExecutor
             }
         }
 
-        if (affectedDirs.Count == 0 && deletedPaths.Count == 0 && renames.Count == 0)
+        if (affectedDirs.Count == 0 && deletedPaths.Count == 0 && renames.Count == 0 && invalidatedMarkPaths is null)
             return null;
 
         return new OperationRefreshPlan(
@@ -394,6 +398,7 @@ public static class BatchOperationExecutor
             SelectionKind: selectionRemoved ? RefreshSelectionKind.KeepPositionAfterRemoval : RefreshSelectionKind.PreserveCurrent,
             RenamedPath: renames.Count == 1 ? renames[0] : null,
             RenamedPaths: renames.Count > 1 ? renames : null,
-            DeletedPaths: deletedPaths.Count > 0 ? [.. deletedPaths] : null);
+            DeletedPaths: deletedPaths.Count > 0 ? [.. deletedPaths] : null,
+            InvalidatedMarkPaths: invalidatedMarkPaths);
     }
 }
