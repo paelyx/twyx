@@ -728,7 +728,7 @@ public class OperationCoordinatorTests
         using var started = new ManualResetEventSlim();
         using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("big.bin", false)]));
         using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default)
-            { App = app, Frame = new System.Drawing.Rectangle(0, 0, 80, 24) };
+        { App = app, Frame = new System.Drawing.Rectangle(0, 0, 80, 24) };
         await session.StartAsync(action => action(), window.NavigationChanged);
         using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default,
             new BlockingCopyOperations(started), null, app.Invoke);
