@@ -270,7 +270,8 @@ internal static class CopyEngine
         {
             var error = Marshal.GetLastPInvokeError();
             return Win32ErrorMapper.MapFailure(state.Kind, error, sourceFile, destFile, FileOperationPhase.Copying)
-                with { SourceInvalidated = sourceFile == state.DisplaySource && Win32ErrorMapper.IsMissing(error) };
+                with
+            { SourceInvalidated = sourceFile == state.DisplaySource && Win32ErrorMapper.IsMissing(error) };
         }
 
         FileOperationResult Mismatch() => FileOperationResult.Failure(

@@ -58,7 +58,8 @@ internal static class MoveEngine
             {
                 var error = Marshal.GetLastPInvokeError();
                 return Win32ErrorMapper.MapFailure(FileOperationKind.Move, error, displaySource, displayDest, FileOperationPhase.Moving)
-                    with { SourceInvalidated = Win32ErrorMapper.IsMissing(error) };
+                    with
+                { SourceInvalidated = Win32ErrorMapper.IsMissing(error) };
             }
 
             var identified = FileIdentity.TryGetFromHandle(source, out var actual);
