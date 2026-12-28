@@ -51,9 +51,17 @@ public class KeyBindingsTests
 
         // Marking defaults
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMark)!.Value.Format().Should().Be("Space");
-        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndAdvance)!.Value.Format().Should().Be("Ins");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndAdvance)!.Value.Format().Should().Be("Shift+Down");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndRetreat)!.Value.Format().Should().Be("Shift+Up");
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.MarkAll)!.Value.Format().Should().Be("Ctrl+A");
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ClearMarks)!.Value.Format().Should().Be("Ctrl+Shift+A");
+
+        // Insert is free in Pane; Shift+Down and Shift+Up dispatch in Pane
+        bindings.TryGetAction(InputContext.Pane, new Key(KeyCode.Insert), out _).Should().BeFalse();
+        bindings.TryGetNavigationCommand(new Key(KeyCode.CursorDown | KeyCode.ShiftMask), out var advanceCmd).Should().BeTrue();
+        advanceCmd.Should().Be(NavigationCommand.ToggleMarkAndAdvance);
+        bindings.TryGetNavigationCommand(new Key(KeyCode.CursorUp | KeyCode.ShiftMask), out var retreatCmd).Should().BeTrue();
+        retreatCmd.Should().Be(NavigationCommand.ToggleMarkAndRetreat);
 
         // Russian physical layout Ctrl+Ф -> MarkAll, Ctrl+Shift+Ф -> ClearMarks
         var ruCtrlA = new Key((KeyCode)'ф' | KeyCode.CtrlMask) { BaseLayoutKeyCode = (KeyCode)'a' };
@@ -63,10 +71,21 @@ public class KeyBindingsTests
         bindings.TryGetNavigationCommand(ruCtrlShiftA, out var clearMarksCmd).Should().BeTrue();
         clearMarksCmd.Should().Be(NavigationCommand.ClearMarks);
 
-        // Mark actions must NOT be bound in DriveSelector or DialogTextField
+        // Mark actions must NOT be bound in DriveSelector, DialogTextField, or GoToPath;
+        // DialogList keeps Shift+Up / Shift+Down for listUp / listDown
         bindings.TryGetAction(InputContext.DriveSelector, new Key(KeyCode.Space), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.DriveSelector, new Key(KeyCode.CursorDown | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.DriveSelector, new Key(KeyCode.CursorUp | KeyCode.ShiftMask), out _).Should().BeFalse();
         bindings.TryGetAction(InputContext.DialogTextField, new Key(KeyCode.Space), out _).Should().BeFalse();
         bindings.TryGetAction(InputContext.DialogTextField, new Key(KeyCode.A | KeyCode.CtrlMask), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.DialogTextField, new Key(KeyCode.CursorDown | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.DialogTextField, new Key(KeyCode.CursorUp | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.GoToPath, new Key(KeyCode.CursorDown | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.GoToPath, new Key(KeyCode.CursorUp | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.DialogList, new Key(KeyCode.CursorUp | KeyCode.ShiftMask), out var listUpAction).Should().BeTrue();
+        listUpAction.Should().Be(KeyAction.ListUp);
+        bindings.TryGetAction(InputContext.DialogList, new Key(KeyCode.CursorDown | KeyCode.ShiftMask), out var listDownAction).Should().BeTrue();
+        listDownAction.Should().Be(KeyAction.ListDown);
     }
 
     [Theory]
@@ -336,5 +355,65 @@ public class KeyBindingsTests
             bindings.GetGesture(FileCommand.Copy).Should().BeNull();
         // Unrelated commands keep their defaults
         bindings.GetGesture(FileCommand.Rename)!.Value.Format().Should().Be("F2");
+    }
+
+    [Fact]
+    public void Build_LegacyInsertBindingIsPreservedWhileOmittedRetreatInheritsShiftUp()
+    {
+        var bindings = TestSettings.WithKeybindings("""
+            {
+              "toggleMarkAndAdvance": "Insert"
+            }
+            """, out var warning);
+
+        warning.Should().BeNull();
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndAdvance)!.Value.Format().Should().Be("Ins");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndRetreat)!.Value.Format().Should().Be("Shift+Up");
+        bindings.TryGetNavigationCommand(new Key(KeyCode.Insert), out var advanceCmd).Should().BeTrue();
+        advanceCmd.Should().Be(NavigationCommand.ToggleMarkAndAdvance);
+        bindings.TryGetNavigationCommand(new Key(KeyCode.CursorDown | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetNavigationCommand(new Key(KeyCode.CursorUp | KeyCode.ShiftMask), out var retreatCmd).Should().BeTrue();
+        retreatCmd.Should().Be(NavigationCommand.ToggleMarkAndRetreat);
+    }
+
+    [Fact]
+    public void Build_ToggleMarkAndMoveActionsSupportRemappingDisableAndConflicts()
+    {
+        // Remapping and null disable remove old Shift+Down / Shift+Up triggers
+        var custom = TestSettings.WithKeybindings("""
+            {
+              "toggleMarkAndAdvance": ["Insert", "Alt+Down"],
+              "toggleMarkAndRetreat": null
+            }
+            """, out var customWarning);
+        customWarning.Should().BeNull();
+        custom.GetGestures(InputContext.Pane, KeyAction.ToggleMarkAndAdvance)
+            .Select(g => g.Format()).Should().Equal("Ins", "Alt+Down");
+        custom.GetGestures(InputContext.Pane, KeyAction.ToggleMarkAndRetreat).Should().BeEmpty();
+        custom.TryGetAction(InputContext.Pane, new Key(KeyCode.CursorDown | KeyCode.ShiftMask), out _).Should().BeFalse();
+        custom.TryGetAction(InputContext.Pane, new Key(KeyCode.CursorUp | KeyCode.ShiftMask), out _).Should().BeFalse();
+
+        // Explicit user binding on Shift+Up wins over inherited toggleMarkAndRetreat with a warning
+        var inheritedConflict = TestSettings.WithKeybindings("""
+            {
+              "moveUp": "Shift+Up"
+            }
+            """, out var inheritedWarning);
+        inheritedWarning.Should().NotBeNull();
+        inheritedWarning!.Reason.Should().ContainAll("Pane", "Shift+Up", "moveUp", "toggleMarkAndRetreat", "--reset-keybindings");
+        inheritedConflict.GetPrimaryGesture(InputContext.Pane, KeyAction.MoveUp)!.Value.Format().Should().Be("Shift+Up");
+        inheritedConflict.GetGestures(InputContext.Pane, KeyAction.ToggleMarkAndRetreat).Should().BeEmpty();
+
+        // Explicit conflict between toggleMarkAndAdvance and toggleMarkAndRetreat disables disputed key for both
+        var explicitConflict = TestSettings.WithKeybindings("""
+            {
+              "toggleMarkAndAdvance": "F9",
+              "toggleMarkAndRetreat": "F9"
+            }
+            """, out var explicitWarning);
+        explicitWarning.Should().NotBeNull();
+        explicitWarning!.Reason.Should().ContainAll("Pane", "F9", "toggleMarkAndAdvance", "toggleMarkAndRetreat");
+        explicitConflict.GetGestures(InputContext.Pane, KeyAction.ToggleMarkAndAdvance).Should().BeEmpty();
+        explicitConflict.GetGestures(InputContext.Pane, KeyAction.ToggleMarkAndRetreat).Should().BeEmpty();
     }
 }

@@ -589,6 +589,84 @@ public class KeybindingsHelpDialogTests
         textAfterCtrlD.Should().Be("Flder");
     }
 
+    [Fact]
+    public void HelpAndDialogs_ShowShiftArrowMarkBindingsWhenHintsHiddenAndPreserveListAndTextFieldInput()
+    {
+        var hiddenHintsSettings = SettingsLoader.Parse("""
+            {
+              "schemaVersion": 1,
+              "ui": { "showKeyHints": false }
+            }
+            """, @"C:\cfg\settings.json");
+        hiddenHintsSettings.Warning.Should().BeNull();
+
+        var helpText = string.Join('\n', KeybindingsHelpFormatter.BuildLines(hiddenHintsSettings.KeyBindings, AllCommands, innerWidth: 90));
+        helpText.Should().Contain("Shift+Down").And.Contain("Toggle mark and move to next item");
+        helpText.Should().Contain("Shift+Up").And.Contain("Toggle mark and move to previous item");
+        helpText.Should().NotContain("Ins ");
+
+        // Legacy explicit Insert binding appears in F1 alongside inherited Shift+Up
+        var legacySettings = SettingsLoader.Parse("""
+            {
+              "schemaVersion": 1,
+              "keybindings": { "toggleMarkAndAdvance": "Insert" },
+              "ui": { "showKeyHints": false }
+            }
+            """, @"C:\cfg\settings.json");
+        legacySettings.Warning.Should().BeNull();
+        var legacyHelp = string.Join('\n', KeybindingsHelpFormatter.BuildLines(legacySettings.KeyBindings, AllCommands, innerWidth: 90));
+        legacyHelp.Should().Contain("Ins").And.Contain("Toggle mark and move to next item");
+        legacyHelp.Should().Contain("Shift+Up").And.Contain("Toggle mark and move to previous item");
+
+        // F1 Help list still scrolls with Shift+Down (listDown) and Shift+Up (listUp) when hints are hidden
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(72, 16);
+        var selectedAfterShiftDown = -1;
+        var selectedAfterShiftUp = -1;
+        app.Invoke(() =>
+        {
+            var dialog = (KeybindingsHelpDialog)app.TopRunnableView!;
+            dialog.ListView.SelectedItem.Should().Be(0);
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorDown | KeyCode.ShiftMask));
+            selectedAfterShiftDown = dialog.ListView.SelectedItem!.Value;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorUp | KeyCode.ShiftMask));
+            selectedAfterShiftUp = dialog.ListView.SelectedItem!.Value;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+        KeybindingsHelpDialog.Show(app, hiddenHintsSettings, AllCommands);
+        selectedAfterShiftDown.Should().Be(1);
+        selectedAfterShiftUp.Should().Be(0);
+
+        // TextField in dialogs preserves native text editing and does not intercept Shift+Up / Shift+Down
+        string? typedText = null;
+        string? selectedBeforeReplace = null;
+        var stayedInField = false;
+        app.Invoke(() =>
+        {
+            var dialog = (NewFolderDialog)app.TopRunnableView!;
+            dialog.InputField.Text = "abc";
+            dialog.InputField.SelectedStart = -1;
+            dialog.InputField.InsertionPoint = 3;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorDown | KeyCode.ShiftMask));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorUp | KeyCode.ShiftMask));
+            stayedInField = ReferenceEquals(app.TopRunnableView, dialog) && dialog.InputField.HasFocus;
+
+            dialog.InputField.SelectedStart = -1;
+            dialog.InputField.InsertionPoint = 3;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorLeft | KeyCode.ShiftMask));
+            selectedBeforeReplace = dialog.InputField.SelectedText;
+            app.Keyboard.RaiseKeyDownEvent(new Key((KeyCode)'x'));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Backspace));
+            app.Keyboard.RaiseKeyDownEvent(new Key((KeyCode)'e'));
+            typedText = dialog.InputField.Text;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+        NewFolderDialog.Show(app, @"D:\Work", hiddenHintsSettings).Should().BeNull();
+        stayedInField.Should().BeTrue();
+        selectedBeforeReplace.Should().Be("c");
+        typedText.Should().Be("abe");
+    }
+
     private static IApplication CreateApp() =>
         CreateAppImpl();
 

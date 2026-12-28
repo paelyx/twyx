@@ -686,18 +686,41 @@ public class MainWindowTests : IDisposable
             new Rectangle(layout.Left.X, 3, layout.Left.Width, 1));
         Buffer.Contents![3, layout.Left.X].Grapheme.Should().Be("*");
 
-        // Insert on row 0 unmarks row 0 and moves cursor to row 1 -> touches ONLY header (y=1) and rows 0..1 (y=3..4)
+        // Shift+Down on row 0 unmarks row 0 and moves cursor to row 1 -> touches ONLY header (y=1) and rows 0..1 (y=3..4)
         await Step(ToggleMarkAndAdvance,
             new Rectangle(layout.Left.X, 1, layout.Left.Width, 1),
             new Rectangle(layout.Left.X, 3, layout.Left.Width, 2));
         Buffer.Contents![3, layout.Left.X].Grapheme.Should().NotBe("*");
 
-        // Insert marks alpha.txt and moves to beta.txt; check * remains visible when highlight leaves alpha.txt
+        // Shift+Down marks alpha.txt and moves to beta.txt; check * remains visible when highlight leaves alpha.txt
         await Step(ToggleMarkAndAdvance,
             new Rectangle(layout.Left.X, 1, layout.Left.Width, 1),
             new Rectangle(layout.Left.X, 4, layout.Left.Width, 2));
         Buffer.Contents![4, layout.Left.X].Grapheme.Should().Be("*");
         Buffer.Contents![4, layout.Left.X].Attribute.Should().Be(TerminalTheme.Default.Accent);
+
+        // Shift+Up marks beta.txt (row 2, y=5) and moves cursor back up to alpha.txt (row 1, y=4) -> touches ONLY header and rows 1..2
+        await Step(ToggleMarkAndRetreat,
+            new Rectangle(layout.Left.X, 1, layout.Left.Width, 1),
+            new Rectangle(layout.Left.X, 4, layout.Left.Width, 2));
+        Buffer.Contents![5, layout.Left.X].Grapheme.Should().Be("*");
+        Buffer.Contents![5, layout.Left.X].Attribute.Should().Be(TerminalTheme.Default.Accent);
+
+        // Shift+Up unmarks alpha.txt (row 1, y=4) and moves to Sub (row 0, y=3) -> touches ONLY header and rows 0..1
+        await Step(ToggleMarkAndRetreat,
+            new Rectangle(layout.Left.X, 1, layout.Left.Width, 1),
+            new Rectangle(layout.Left.X, 3, layout.Left.Width, 2));
+        Buffer.Contents![4, layout.Left.X].Grapheme.Should().NotBe("*");
+
+        // Scroll down and back up with Shift+Down / Shift+Up and verify partial redraw matches full redraw
+        await Step(End);
+        await Step(ToggleMarkAndAdvance); // bottom edge
+        await Step(ToggleMarkAndRetreat);
+        await Step(ToggleMarkAndRetreat);
+        await Step(ToggleMarkAndRetreat);
+        await Step(ToggleMarkAndRetreat);
+        await Step(ToggleMarkAndRetreat); // scrolls back up to top
+        await Step(ToggleMarkAndRetreat); // top edge
 
         // MarkAll and ClearMarks match full redraw cleanly
         await Step(MarkAll);

@@ -101,6 +101,66 @@ public class BatchCoordinatorTests
         dialog.ConfirmedPlan.Targets[0].DestinationPath.Should().Be(@"D:\out\hidden-mark.txt");
     }
 
+    [Fact]
+    public async Task BatchTransferDialog_AfterFirstShiftDownStepPreviewsOnlyTheMarkedRow()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(92, 24);
+
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"C:\work"] = new([new("A", false), new("B", false), new("C", false), new("D", false)])
+        };
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"C:\work", (p, _) => fs[p]);
+        session.Resize(10);
+        await session.StartAsync(posted.Add, () => { });
+        while (posted.TryTake(out var a)) a();
+
+        await session.ExecuteAsync(NavigationCommand.Down); // B
+        TestSettings.DefaultBindings.TryGetNavigationCommand(new Key(KeyCode.CursorDown | KeyCode.ShiftMask), out var cmd)
+            .Should().BeTrue();
+        cmd.Should().Be(NavigationCommand.ToggleMarkAndAdvance);
+        await session.ExecuteAsync(cmd);
+
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("C");
+        var plan = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy);
+        plan.Batch.Should().NotBeNull();
+
+        var ops = new BatchStubOps
+        {
+            ProbeOverride = p => p.Equals(@"D:\out", StringComparison.OrdinalIgnoreCase) ? PathProbeKind.Directory : PathProbeKind.Missing
+        };
+
+        using var dialog = new BatchTransferDialog(plan.Batch!, ops, posted.Add, TestSettings.Default, 88, 20);
+        string[]? previewLines = null;
+
+        app.Invoke(() =>
+        {
+            posted.TryTake(out var firstVal, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            firstVal!();
+
+            Field(dialog).SetFocus();
+            Field(dialog).Text = @"D:\out";
+            posted.TryTake(out var secondVal, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            secondVal!();
+
+            dialog.CanConfirm.Should().BeTrue();
+            previewLines = Review(dialog).Source!.ToList().Cast<object>().Select(x => x.ToString() ?? "").ToArray();
+
+            Confirm(dialog).SetFocus();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+
+        app.Run(dialog);
+
+        previewLines.Should().NotBeNull();
+        string.Join('\n', previewLines!).Should().Contain(@"C:\work\B").And.NotContain(@"C:\work\C");
+        dialog.ConfirmedPlan.Should().NotBeNull();
+        dialog.ConfirmedPlan!.Targets.Should().ContainSingle().Which.SourcePath.Should().Be(@"C:\work\B");
+    }
+
     [Theory]
     [InlineData(FileCommand.Recycle, "Move to Recycle Bin")]
     [InlineData(FileCommand.DeletePermanently, "Delete permanently")]

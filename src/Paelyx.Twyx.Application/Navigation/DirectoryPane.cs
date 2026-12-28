@@ -415,10 +415,13 @@ public sealed class DirectoryPane
                 JumpBranch(up: false, rows);
                 break;
             case NavigationCommand.ToggleMark:
-                ToggleMarkAtCursor(advance: false, rows);
+                ToggleMarkAtCursor(step: 0, rows);
                 break;
             case NavigationCommand.ToggleMarkAndAdvance:
-                ToggleMarkAtCursor(advance: true, rows);
+                ToggleMarkAtCursor(step: 1, rows);
+                break;
+            case NavigationCommand.ToggleMarkAndRetreat:
+                ToggleMarkAtCursor(step: -1, rows);
                 break;
             case NavigationCommand.MarkAll:
                 MarkAllVisibleEligible();
@@ -1043,7 +1046,7 @@ public sealed class DirectoryPane
         return true;
     }
 
-    private void ToggleMarkAtCursor(bool advance, int rows)
+    private void ToggleMarkAtCursor(int step, int rows)
     {
         if (_tree is null || VisibleListing is not { Error: null } || IsParentSelected || Cursor is not int index)
             return;
@@ -1061,18 +1064,11 @@ public sealed class DirectoryPane
         _lastSingleToggledRow = index;
         _lastSingleToggledMarkVersion = _marks.Version;
 
-        if (!advance)
+        if (step == 0)
             return;
 
-        var count = EntryCount;
-        for (var next = index + 1; next < count; next++)
-        {
-            if (IsEntryEligible(next))
-            {
-                _viewport.MoveTo(next, EffectiveEntryRows(rows > 0 ? rows : _viewport.ContentRows, HasParent));
-                break;
-            }
-        }
+        if (_projection.FindNextEligible(index, step) is int next)
+            _viewport.MoveTo(next, EffectiveEntryRows(rows > 0 ? rows : _viewport.ContentRows, HasParent));
     }
 
     private void MarkAllVisibleEligible()

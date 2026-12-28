@@ -85,12 +85,15 @@ public class PaneMarksTests
         await session.StartAsync(posted.Enqueue, () => { });
         Drain(posted);
 
-        // Cursor on [..] -> Space and Insert do nothing
+        // Cursor on [..] -> Space, Shift+Down, and Shift+Up do nothing
         await session.ExecuteAsync(Home);
         session.Left.IsParentSelected.Should().BeTrue();
+        var versionBefore = session.Left.MarkVersion;
         await session.ExecuteAsync(ToggleMark);
         await session.ExecuteAsync(ToggleMarkAndAdvance);
+        await session.ExecuteAsync(ToggleMarkAndRetreat);
         session.Left.MarkCount.Should().Be(0);
+        session.Left.MarkVersion.Should().Be(versionBefore);
         session.Left.IsParentSelected.Should().BeTrue();
 
         // MarkAll from [..] marks all rows including off-screen c.txt without disk I/O
@@ -111,6 +114,7 @@ public class PaneMarksTests
         Drain(posted);
         await emptySession.ExecuteAsync(ToggleMark);
         await emptySession.ExecuteAsync(ToggleMarkAndAdvance);
+        await emptySession.ExecuteAsync(ToggleMarkAndRetreat);
         await emptySession.ExecuteAsync(MarkAll);
         await emptySession.ExecuteAsync(ClearMarks);
         emptySession.Left.MarkCount.Should().Be(0);
@@ -368,6 +372,227 @@ public class PaneMarksTests
 
         marks.Snapshot().Select(mark => mark.NormalizedPath).Should().Equal(
             @"D:\Work\other.txt", @"D:\Work\src\match1.cs", @"D:\Work\src\match2.cs");
+
+        // Context ancestor at index 0 is skipped in both directions
+        PaneProjection.FindNextEligible(rows.Length, 1, step: 1, index => index != 0).Should().Be(2);
+        PaneProjection.FindNextEligible(rows.Length, 2, step: -1, index => index != 0).Should().Be(1);
+        PaneProjection.FindNextEligible(rows.Length, 1, step: -1, index => index != 0).Should().BeNull();
+        PaneProjection.FindNextEligible(rows.Length, 2, step: 1, index => index != 0).Should().BeNull();
+
+        // Ineligible gap in the middle is skipped in both directions
+        PaneProjection.FindNextEligible(4, 0, step: 1, index => index is 0 or 3).Should().Be(3);
+        PaneProjection.FindNextEligible(4, 3, step: -1, index => index is 0 or 3).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task ToggleMark_ShiftArrowsSequenceMatchesAcceptanceExampleAndPreservesOtherPane()
+    {
+        var listing = new DirectoryListing(
+        [
+            new("A", false),
+            new("B", false),
+            new("C", false),
+            new("D", false)
+        ]);
+        var reads = 0;
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\Work", (_, _) =>
+        {
+            reads++;
+            return listing;
+        });
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        await session.ExecuteAsync(Down); // Cursor on B
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("B");
+        var contentVersion = session.Left.ContentVersion;
+
+        // Step 1: Shift+Down -> B marked, cursor on C; F5 plan contains only B
+        await session.ExecuteAsync(ToggleMarkAndAdvance);
+        session.Left.GetMarksSnapshot().Select(m => Path.GetFileName(m.NormalizedPath)).Should().Equal("B");
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("C");
+        var f5Plan = Paelyx.Twyx.Application.Operations.FileOperationWorkflow.PlanTransfer(
+            session, Paelyx.Twyx.Application.Operations.FileOperationKind.Copy);
+        f5Plan.Batch.Should().NotBeNull();
+        f5Plan.Batch!.Prepare(CancellationToken.None).EffectiveTargets.Select(t => t.SourcePath).Should().Equal(@"D:\Work\B");
+
+        // Step 2: Shift+Down -> B, C marked, cursor on D
+        await session.ExecuteAsync(ToggleMarkAndAdvance);
+        session.Left.GetMarksSnapshot().Select(m => Path.GetFileName(m.NormalizedPath)).Should().Equal("B", "C");
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("D");
+
+        // Step 3: Shift+Up -> B, C, D marked, cursor on C
+        await session.ExecuteAsync(ToggleMarkAndRetreat);
+        session.Left.GetMarksSnapshot().Select(m => Path.GetFileName(m.NormalizedPath)).Should().Equal("B", "C", "D");
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("C");
+
+        // Step 4: Shift+Up -> B, D marked, cursor on B
+        await session.ExecuteAsync(ToggleMarkAndRetreat);
+        session.Left.GetMarksSnapshot().Select(m => Path.GetFileName(m.NormalizedPath)).Should().Equal("B", "D");
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("B");
+
+        // Step 5: Up -> B, D marked, cursor on A
+        await session.ExecuteAsync(Up);
+        session.Left.GetMarksSnapshot().Select(m => Path.GetFileName(m.NormalizedPath)).Should().Equal("B", "D");
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("A");
+
+        reads.Should().Be(1);
+        session.Left.ContentVersion.Should().Be(contentVersion);
+        session.Right.MarkCount.Should().Be(0);
+        session.Right.SelectedEntry!.Value.Entry.Name.Should().Be("A");
+    }
+
+    [Theory]
+    [InlineData(@"D:\Work", true)]
+    [InlineData(@"D:\", false)]
+    public async Task ToggleMark_EdgesAndSingleItemListToggleMarkWithoutMovingCursor(string rootPath, bool hasParent)
+    {
+        var posted = new Queue<Action>();
+        using var multiSession = new NavigationSession(rootPath, (_, _) => new DirectoryListing([new("A", false), new("B", false)]));
+        multiSession.Resize(10);
+        await multiSession.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        multiSession.Left.HasParent.Should().Be(hasParent);
+
+        // Top edge: Shift+Up toggles A and stays on A (never moves onto [..])
+        await multiSession.ExecuteAsync(ToggleMarkAndRetreat);
+        multiSession.Left.IsParentSelected.Should().BeFalse();
+        multiSession.Left.Cursor.Should().Be(0);
+        multiSession.Left.GetMarksSnapshot().Select(m => Path.GetFileName(m.NormalizedPath)).Should().Equal("A");
+
+        await multiSession.ExecuteAsync(ToggleMarkAndRetreat);
+        multiSession.Left.IsParentSelected.Should().BeFalse();
+        multiSession.Left.Cursor.Should().Be(0);
+        multiSession.Left.MarkCount.Should().Be(0);
+
+        // Bottom edge: Shift+Down toggles B and stays on B
+        await multiSession.ExecuteAsync(Down);
+        await multiSession.ExecuteAsync(ToggleMarkAndAdvance);
+        multiSession.Left.Cursor.Should().Be(1);
+        multiSession.Left.GetMarksSnapshot().Select(m => Path.GetFileName(m.NormalizedPath)).Should().Equal("B");
+
+        await multiSession.ExecuteAsync(ToggleMarkAndAdvance);
+        multiSession.Left.Cursor.Should().Be(1);
+        multiSession.Left.MarkCount.Should().Be(0);
+
+        // Single-element list: both directions toggle and keep cursor at 0
+        using var singleSession = new NavigationSession(rootPath, (_, _) => new DirectoryListing([new("Only", false)]));
+        singleSession.Resize(10);
+        await singleSession.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        await singleSession.ExecuteAsync(ToggleMarkAndAdvance);
+        singleSession.Left.Cursor.Should().Be(0);
+        singleSession.Left.IsParentSelected.Should().BeFalse();
+        singleSession.Left.MarkCount.Should().Be(1);
+
+        await singleSession.ExecuteAsync(ToggleMarkAndRetreat);
+        singleSession.Left.Cursor.Should().Be(0);
+        singleSession.Left.IsParentSelected.Should().BeFalse();
+        singleSession.Left.MarkCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task ToggleMark_ScrollsViewportInBothDirectionsWithoutDiskReads()
+    {
+        var listing = new DirectoryListing(
+        [
+            new("a.txt", false),
+            new("b.txt", false),
+            new("c.txt", false),
+            new("d.txt", false),
+            new("e.txt", false),
+            new("f.txt", false)
+        ]);
+        var reads = 0;
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\Work", (_, _) =>
+        {
+            reads++;
+            return listing;
+        });
+        session.Resize(4); // 1 row [..] + 3 visible entry rows
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        // Advance from 0 through 5 -> scrolls Top from 0 to 3 and marks all 6
+        for (var i = 0; i < 6; i++)
+            await session.ExecuteAsync(ToggleMarkAndAdvance);
+
+        session.Left.Cursor.Should().Be(5);
+        session.Left.Top.Should().Be(3);
+        session.Left.MarkCount.Should().Be(6);
+
+        // Retreat from 5 back through 0 -> scrolls Top from 3 back to 0 and unmarks all 6
+        for (var i = 0; i < 6; i++)
+            await session.ExecuteAsync(ToggleMarkAndRetreat);
+
+        session.Left.Cursor.Should().Be(0);
+        session.Left.Top.Should().Be(0);
+        session.Left.MarkCount.Should().Be(0);
+        reads.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task ToggleMark_TraversesExpandedBranchesInBothDirectionsAndPreservesHiddenMarks()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"D:\Work"] = new([new("BranchA", true), new("BranchB", true), new("root.txt", false)]),
+            [@"D:\Work\BranchA"] = new([new("a1.txt", false), new("a2.txt", false)]),
+            [@"D:\Work\BranchB"] = new([new("b1.txt", false)])
+        };
+        var reads = 0;
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\Work", (p, _) =>
+        {
+            reads++;
+            return fs[p];
+        });
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        // Mark hidden item inside BranchB then collapse BranchB
+        await session.ExecuteAsync(Down); // BranchB
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        await session.ExecuteAsync(Down); // b1.txt
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(Up); // BranchB
+        await session.ExecuteAsync(Collapse);
+
+        // Expand BranchA: rows are [BranchA, a1.txt, a2.txt, BranchB, root.txt]
+        await session.ExecuteAsync(Up); // BranchA
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        var readsAfterSetup = reads;
+
+        // Walk down across branch boundary with Shift+Down
+        await session.ExecuteAsync(ToggleMarkAndAdvance); // marks BranchA -> a1.txt
+        await session.ExecuteAsync(ToggleMarkAndAdvance); // marks a1.txt -> a2.txt
+        await session.ExecuteAsync(ToggleMarkAndAdvance); // marks a2.txt -> BranchB
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("BranchB");
+        session.Left.MarkCount.Should().Be(4);
+        session.Left.HiddenMarkCount.Should().Be(1);
+
+        // Walk back up across branch boundary with Shift+Up
+        await session.ExecuteAsync(ToggleMarkAndRetreat); // marks BranchB -> a2.txt
+        await session.ExecuteAsync(ToggleMarkAndRetreat); // unmarks a2.txt -> a1.txt
+        await session.ExecuteAsync(ToggleMarkAndRetreat); // unmarks a1.txt -> BranchA
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("BranchA");
+        session.Left.MarkCount.Should().Be(3); // BranchA, BranchB, hidden b1.txt
+        session.Left.HiddenMarkCount.Should().Be(1);
+        session.Left.GetMarksSnapshot().Select(m => m.NormalizedPath).Should().BeEquivalentTo(
+            @"D:\Work\BranchA",
+            @"D:\Work\BranchB",
+            @"D:\Work\BranchB\b1.txt");
+
+        reads.Should().Be(readsAfterSetup);
+        session.Right.MarkCount.Should().Be(0);
     }
 
     [Theory]

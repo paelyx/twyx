@@ -35,24 +35,30 @@ public class KeyboardInputTests
     }
 
     [Theory]
-    [InlineData(KeyCode.CursorUp, NavigationCommand.Up)]
-    [InlineData(KeyCode.CursorDown, NavigationCommand.Down)]
-    [InlineData(KeyCode.Home, NavigationCommand.Home)]
-    [InlineData(KeyCode.End, NavigationCommand.End)]
-    [InlineData(KeyCode.PageUp, NavigationCommand.PageUp)]
-    [InlineData(KeyCode.PageDown, NavigationCommand.PageDown)]
-    [InlineData(KeyCode.Tab, NavigationCommand.SwitchPane)]
-    [InlineData(KeyCode.Enter, NavigationCommand.Open)]
-    [InlineData(KeyCode.CursorRight, NavigationCommand.Expand)]
-    [InlineData(KeyCode.CursorLeft, NavigationCommand.Collapse)]
-    [InlineData(KeyCode.Backspace, NavigationCommand.Parent)]
-    public void DefaultBindings_MapUnmodifiedNavigationKeysAndRejectExtraModifiers(KeyCode code, NavigationCommand expected)
+    [InlineData(KeyCode.CursorUp, NavigationCommand.Up, NavigationCommand.ToggleMarkAndRetreat)]
+    [InlineData(KeyCode.CursorDown, NavigationCommand.Down, NavigationCommand.ToggleMarkAndAdvance)]
+    [InlineData(KeyCode.Home, NavigationCommand.Home, null)]
+    [InlineData(KeyCode.End, NavigationCommand.End, null)]
+    [InlineData(KeyCode.PageUp, NavigationCommand.PageUp, null)]
+    [InlineData(KeyCode.PageDown, NavigationCommand.PageDown, null)]
+    [InlineData(KeyCode.Tab, NavigationCommand.SwitchPane, null)]
+    [InlineData(KeyCode.Enter, NavigationCommand.Open, null)]
+    [InlineData(KeyCode.CursorRight, NavigationCommand.Expand, null)]
+    [InlineData(KeyCode.CursorLeft, NavigationCommand.Collapse, null)]
+    [InlineData(KeyCode.Backspace, NavigationCommand.Parent, null)]
+    public void DefaultBindings_MapUnmodifiedNavigationKeysAndRejectExtraModifiers(
+        KeyCode code,
+        NavigationCommand expected,
+        NavigationCommand? expectedWithShift)
     {
         var bindings = TestSettings.DefaultBindings;
 
         bindings.TryGetNavigationCommand(new Key(code), out var nav).Should().BeTrue();
         nav.Should().Be(expected);
-        bindings.TryGetNavigationCommand(new Key(code | KeyCode.ShiftMask), out _).Should().BeFalse();
+        var shiftMatched = bindings.TryGetNavigationCommand(new Key(code | KeyCode.ShiftMask), out var shiftNav);
+        shiftMatched.Should().Be(expectedWithShift.HasValue);
+        if (expectedWithShift.HasValue)
+            shiftNav.Should().Be(expectedWithShift.Value);
         bindings.TryGetNavigationCommand(new Key(code | KeyCode.AltMask), out _).Should().BeFalse();
         bindings.TryGetNavigationCommand(new Key(code | KeyCode.CtrlMask | KeyCode.ShiftMask), out _).Should().BeFalse();
         bindings.TryGetNavigationCommand(new Key(code | KeyCode.CtrlMask | KeyCode.AltMask), out _).Should().BeFalse();

@@ -22,6 +22,7 @@ public enum NavigationCommand
     SortBySize,
     ToggleMark,
     ToggleMarkAndAdvance,
+    ToggleMarkAndRetreat,
     MarkAll,
     ClearMarks
 }

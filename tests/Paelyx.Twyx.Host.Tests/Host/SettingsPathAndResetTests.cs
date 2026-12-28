@@ -66,6 +66,30 @@ public class SettingsPathAndResetTests : IDisposable
         File.ReadAllBytes(ProfileSettingsPath).Should().Equal(profileOriginal);
     }
 
+    [Fact]
+    public void Portable_ExistingLegacyInsertSettingIsPreservedWhileRetreatInheritsShiftUp()
+    {
+        File.WriteAllText(Path.Combine(_appDir, "portable"), "");
+        const string legacyJson = """
+            {
+              "schemaVersion": 1,
+              "keybindings": {
+                "toggleMarkAndAdvance": "Insert"
+              },
+              "ui": { "showKeyHints": false }
+            }
+            """;
+        File.WriteAllText(PortableSettingsPath, legacyJson);
+        var env = SettingsPathEnvironment.ForTest(_appDir, _overrideDir, _appDataDir);
+
+        var loaded = SettingsLoader.Load(env);
+        loaded.Warning.Should().BeNull();
+        loaded.ShowKeyHints.Should().BeFalse();
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndAdvance)!.Value.Format().Should().Be("Ins");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndRetreat)!.Value.Format().Should().Be("Shift+Up");
+        File.ReadAllText(PortableSettingsPath).Should().Be(legacyJson);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
@@ -184,7 +208,8 @@ public class SettingsPathAndResetTests : IDisposable
                 "showKeybindings": null,
                 "copy": "NOT_A_KEY",
                 "quit": null,
-                "newFile": "Alt+N"
+                "newFile": "Alt+N",
+                "toggleMarkAndAdvance": "Insert"
               },
               "ui": {
                 "showKeyHints": false,
@@ -232,6 +257,9 @@ public class SettingsPathAndResetTests : IDisposable
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByType)!.Value.Format().Should().Be("Alt+T");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByDate)!.Value.Format().Should().Be("Alt+D");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortBySize)!.Value.Format().Should().Be("Alt+S");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndAdvance)!.Value.Format().Should().Be("Shift+Down");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndRetreat)!.Value.Format().Should().Be("Shift+Up");
+        loaded.KeyBindings.TryGetAction(InputContext.Pane, new KeyGesture(global::Terminal.Gui.Drivers.KeyCode.Insert), out _).Should().BeFalse();
         loaded.KeyBindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Ctrl+N");
         loaded.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F5");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Quit)!.Value.Format().Should().Be("Ctrl+Q");

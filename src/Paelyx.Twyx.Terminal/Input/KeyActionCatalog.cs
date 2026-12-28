@@ -115,7 +115,7 @@ public static class KeyActionCatalog
 
     private static KeyActionDescriptor[] BuildCatalog()
     {
-        var list = new List<KeyActionDescriptor>(88)
+        var list = new List<KeyActionDescriptor>(89)
         {
             // General
             new(KeyAction.ShowKeybindings, "showKeybindings", "Show keyboard shortcuts", InputContext.All, KeyHelpGroup.General, HintLabel: "Help", HintCompactLabel: "Help", HintShortLabel: "Help"),
@@ -142,6 +142,7 @@ public static class KeyActionCatalog
             new(KeyAction.SortBySize, "sortBySize", "Sort by size", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortBySize, HintLabel: "Sort size", HintCompactLabel: "Size", HintShortLabel: "Size"),
             new(KeyAction.ToggleMark, "toggleMark", "Toggle mark on focused item", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ToggleMark, HintLabel: "Mark", HintCompactLabel: "Mark", HintShortLabel: "Mk"),
             new(KeyAction.ToggleMarkAndAdvance, "toggleMarkAndAdvance", "Toggle mark and move to next item", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ToggleMarkAndAdvance),
+            new(KeyAction.ToggleMarkAndRetreat, "toggleMarkAndRetreat", "Toggle mark and move to previous item", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ToggleMarkAndRetreat),
             new(KeyAction.MarkAll, "markAll", "Mark all visible items", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.MarkAll),
             new(KeyAction.ClearMarks, "clearMarks", "Clear all marks", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ClearMarks),
 

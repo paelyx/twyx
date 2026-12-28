@@ -27,6 +27,7 @@ public enum KeyAction
     SortBySize,
     ToggleMark,
     ToggleMarkAndAdvance,
+    ToggleMarkAndRetreat,
     MarkAll,
     ClearMarks,
 
