@@ -55,7 +55,11 @@ public class NameDialogsTests
             dialog.GetScheme().Normal.Should().Be(theme.Text);
             dialog.SubViews.OfType<Label>().Where(label => label.GetScheme().Normal == theme.Accent)
                 .Select(label => label.Text).Should().Equal("Folder:", "Name:");
-            dialog.Border.GetOrCreateView().GetScheme().Normal.Should().Be(theme.Frame);
+            dialog.Draw();
+            var frame = dialog.FrameToScreen();
+            var cells = app.Driver!.GetOutputBuffer().Contents!;
+            cells[frame.Top, frame.Left + 2].Attribute.Should().Be(theme.Title);
+            cells[frame.Top, frame.Right - 3].Attribute.Should().Be(theme.Frame);
             dialog.InputField.GetScheme().Editable.Should().Be(theme.Text);
             dialog.InputField.GetScheme().Active.Should().Be(theme.Cursor);
             foreach (var button in dialog.Buttons)

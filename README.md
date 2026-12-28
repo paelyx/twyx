@@ -125,11 +125,11 @@ Both panes colorize entry names by category and use muted colors for metadata co
 | `configuration` | `#A3BBD8` | `.json`, `.yaml`, `.yml`, and exact file names `.editorconfig` and `.gitignore` |
 | `executable` | `#E9BF83` | `.exe`, `.ps1`, `.cmd`, `.bat` |
 | `archive` | `#D59B98` | `.zip`, `.7z`, `.rar` |
-| `media` | `#BDA6D6` | `.png`, `.jpg`, `.mp3`, `.mp4` |
-| `default` | `#E0E0E8` | All other files (including documents, text, and extensionless files) |
-| `type` | `#9296A6` | `Type` column values |
-| `date` | `#A8ACBC` | `Date` column values |
-| `size` | `#BEC2D0` | `Size` column values |
+| `media` | `#DDAFA6` | `.png`, `.jpg`, `.mp3`, `.mp4` |
+| `default` | `#E0DDD5` | All other files (including documents, text, and extensionless files) |
+| `type` | `#9A948C` | `Type` column values |
+| `date` | `#B0ABA2` | `Date` column values |
+| `size` | `#C6C1B8` | `Size` column values |
 
 Name and extension matching is case-insensitive and uses the original entry name even when clipped or when `Type` is hidden. Tree markers and inline branch labels (such as `Loading…`) keep the standard UI text color. Entries whose name starts with `.` or that have the Windows `Hidden` attribute have their effective name color dimmed once to 85% per RGB channel (rounded to the nearest integer); `type`, `date`, and `size` are not dimmed. The selected row in the active pane always keeps the uniform cursor highlight (`#10131A` text on `#F4E3A1`) across its full width.
 

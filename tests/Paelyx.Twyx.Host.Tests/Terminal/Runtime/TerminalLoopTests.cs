@@ -288,8 +288,8 @@ public class TerminalLoopTests
         output.Write(buffer);
 
         output.GetLastOutput().Should().Be(
-            "\e[38;2;166;191;161m\e[48;2;16;19;26ma\e[38;2;146;150;166mb" +
-            "\e[38;2;16;19;26m\e[48;2;244;227;161mc\e[38;2;166;191;161m\e[48;2;16;19;26md");
+            "\e[38;2;166;191;161m\e[48;2;24;22;22ma\e[38;2;154;148;140mb" +
+            "\e[38;2;16;19;26m\e[48;2;244;227;161mc\e[38;2;166;191;161m\e[48;2;24;22;22md");
     }
 
     [Theory]
@@ -421,10 +421,10 @@ public class TerminalLoopTests
 
         output.Write(buffer);
 
-        const string start = "\e[4;53m\e[58:2::16:19:26m";
+        const string start = "\e[4;53m\e[58:2::24:22:22m";
         output.GetLastOutput().Should().Contain(start + "C").And.Contain(start + "E")
             .And.Contain("\e[24;55;59m▎").And.Contain("\e[1;4ma")
-            .And.Contain("\e[22;24mb\e[38;2;166;191;161m\e[48;2;16;19;26mc\e[38;2;146;150;166md");
+            .And.Contain("\e[22;24mb\e[38;2;166;191;161m\e[48;2;24;22;22mc\e[38;2;154;148;140md");
     }
 
     [Fact]
@@ -443,7 +443,7 @@ public class TerminalLoopTests
         FluentActions.Invoking(() => output.Write(buffer)).Should().Throw<IOException>();
 
         output.Write(buffer);
-        output.GetLastOutput().Should().Contain("\e[38;2;166;191;161m\e[48;2;16;19;26mabXde");
+        output.GetLastOutput().Should().Contain("\e[38;2;166;191;161m\e[48;2;24;22;22mabXde");
     }
 
     private sealed class FailingBuffer : OutputBufferImpl, IOutputBuffer

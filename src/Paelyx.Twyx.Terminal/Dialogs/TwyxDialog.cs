@@ -18,6 +18,7 @@ internal abstract class TwyxDialog : Dialog
     private static readonly Rectangle DefaultScreen = new(0, 0, 80, 24);
     private static readonly HashSet<FileCommand> EmptyCommands = [];
 
+    private readonly FillPair _frameFill;
     private List<(int Row, string Text)> _messageCaptions = [];
     private int _nestedModalDepth;
     private bool _closeRequested;
@@ -59,7 +60,15 @@ internal abstract class TwyxDialog : Dialog
             Editable = theme.Text,
             Highlight = theme.Cursor
         });
-        Border.GetOrCreateView().SetScheme(new Scheme { Normal = theme.Frame, Focus = theme.Title });
+        Border.GetOrCreateView().SetScheme(new Scheme { Normal = theme.Title, Focus = theme.Title });
+        _frameFill = new FillPair(new SolidFill(theme.Frame.Foreground), new SolidFill(theme.Frame.Background));
+    }
+
+    protected override bool OnRenderingLineCanvas()
+    {
+        // Terminal.Gui uses the border's normal color for top-level titles and resets the fill while drawing the border.
+        LineCanvas.Fill = _frameFill;
+        return base.OnRenderingLineCanvas();
     }
 
     protected static int ComputeWidth(IApplication app, int preferredMax, int minWidth)

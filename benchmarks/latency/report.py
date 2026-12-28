@@ -219,7 +219,7 @@ def examine_mixed(path, expected_rows, names, reference):
         group = "tab" if tab else "scroll" if index >= rows else "move"
         metrics[group].append(latency)
         metrics[group + "_bytes"].append(size)
-        metrics[group + "_backgrounds"].append(body.count("\033[48;2;16;19;26m"))
+        metrics[group + "_backgrounds"].append(body.count("\033[48;2;24;22;22m") + body.count("\033[48;2;16;19;26m"))
     summary = {k: stats(v) for k, v in metrics.items()}
     result = dict(list_rows=rows, frames=len(recorded), metrics=summary, samples=metrics)
     path.with_suffix(".results.json").write_text(json.dumps(result))

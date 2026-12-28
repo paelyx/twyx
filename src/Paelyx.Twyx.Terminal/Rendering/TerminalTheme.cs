@@ -29,11 +29,11 @@ internal sealed record TerminalTheme(
     Attribute Size)
 {
     private const int HiddenDimPercent = 85;
-    private static readonly Color BackgroundColor = new(0x10, 0x13, 0x1A);
-    private static readonly Attribute DefaultText = new(new Color(0xE5, 0xE1, 0xFF), BackgroundColor);
-    private static readonly Attribute DefaultFrame = new(new Color(0xA9, 0xA0, 0xFF), BackgroundColor);
-    private static readonly Attribute DefaultTitle = new(new Color(0xA9, 0xA0, 0xFF), BackgroundColor);
-    private static readonly Attribute DefaultCursor = new(BackgroundColor, new Color(0xF4, 0xE3, 0xA1));
+    private static readonly Color BackgroundColor = new(0x18, 0x16, 0x16);
+    private static readonly Attribute DefaultText = new(new Color(0xDC, 0xD6, 0xC9), BackgroundColor);
+    private static readonly Attribute DefaultFrame = new(new Color(0x46, 0x44, 0x51), BackgroundColor);
+    private static readonly Attribute DefaultTitle = new(new Color(0xC8, 0xBD, 0xA9), BackgroundColor);
+    private static readonly Attribute DefaultCursor = new(new Color(0x10, 0x13, 0x1A), new Color(0xF4, 0xE3, 0xA1));
 
     public Attribute Accent => new(Cursor.Background, Text.Background);
 
