@@ -95,6 +95,44 @@ public class SilentRefreshTests
             pane.GetMarksSnapshot().Should().Equal(mark with { NormalizedPath = rename.NewPath });
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void Refresh_MoveIntoReopeningRootKeepsMarkUntilFreshListing(bool alreadyVisible, bool refreshFails)
+    {
+        var nav = new DirectoryNavigation(@"X:\");
+        var before = new DirectoryListing([new("src", true)]);
+        var after = new DirectoryListing([new("src", true), new("item", false)]);
+        nav.InitialRead.Complete(before);
+        nav.Execute(Expand, 10)!.Complete(new([new("item", false)]));
+        nav.Execute(Down, 10);
+        nav.Execute(ToggleMark, 10);
+        nav.Execute(Up, 10);
+        nav.Execute(Collapse, 10);
+        var pane = nav.Active;
+        var mark = pane.GetMarksSnapshot().Single();
+        var rename = new PathRename(mark.NormalizedPath, @"X:\item");
+        var scope = new RefreshScope(new([@"X:\src", pane.Path], pane.CaptureAnchor(), RenamedPath: rename));
+        var followUps = new List<DirectoryReadRequest>();
+        var pending = pane.OpenPath(pane.Path);
+        pane.PrepareSilentRefresh(scope, followUps.Add).Should().BeEmpty();
+
+        pending.Complete(alreadyVisible ? after : before);
+
+        var moved = mark with { NormalizedPath = rename.NewPath };
+        pane.GetMarksSnapshot().Should().Equal(moved);
+        var refresh = followUps.Single();
+        refresh.Path.Should().Be(pane.Path);
+        refresh.Complete(refreshFails ? DirectoryListing.Failure(DirectoryReadError.AccessDenied) : after);
+
+        pane.GetMarksSnapshot().Should().Equal(moved);
+        if (refreshFails)
+            pane.RefreshError.Should().Be(DirectoryReadError.AccessDenied);
+        else
+            pane.IsMarked(pane.EntryAt(1)).Should().BeTrue();
+    }
+
     [Fact]
     public void Refresh_ReopeningRootDoesNotRedirectMarkAddedAfterMoveStarted()
     {

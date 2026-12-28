@@ -83,9 +83,9 @@ internal sealed class BatchDeleteDialog : TwyxDialog
                 X = 1,
                 Y = row++,
                 Width = Dim.Fill(1),
-                Text = TerminalText.Clip(
-                    string.Create(CultureInfo.InvariantCulture, $"Warning: {snapshot.HiddenMarkCount} hidden mark(s) included. Confirm explicitly below."),
-                    InnerWidth)
+                Text = snapshot.HiddenMarkCount == 1
+                    ? "Warning: 1 hidden mark."
+                    : string.Create(CultureInfo.InvariantCulture, $"Warning: {snapshot.HiddenMarkCount} hidden marks.")
             });
         }
 
@@ -115,14 +115,19 @@ internal sealed class BatchDeleteDialog : TwyxDialog
                 ? string.Create(CultureInfo.InvariantCulture, $"Delete permanently (incl. {snapshot.HiddenMarkCount} hidden)")
                 : "Delete permanently";
 
-        if (snapshot.HasHiddenMarks && confirmLabel.Length + 18 > width - 3)
+        // Reserve the dialog frame, both button decorations, spacing and the Cancel caption.
+        const string cancelLabel = "Cancel";
+        var maxConfirmLength = width - 3 - 12 - cancelLabel.Length;
+        if (snapshot.HasHiddenMarks && confirmLabel.Length > maxConfirmLength)
         {
             var verb = isRecycle ? "Recycle" : "Erase";
             confirmLabel = string.Create(CultureInfo.InvariantCulture, $"{verb} ({snapshot.HiddenMarkCount} hidden)");
+            if (confirmLabel.Length > maxConfirmLength)
+                confirmLabel = isRecycle ? "Recycle" : "Delete permanently";
         }
 
         _confirmButton = new Button { Text = confirmLabel };
-        _cancelButton = new Button { Text = "Cancel" };
+        _cancelButton = new Button { Text = cancelLabel };
 
         _confirmButton.Accepting += (_, args) =>
         {

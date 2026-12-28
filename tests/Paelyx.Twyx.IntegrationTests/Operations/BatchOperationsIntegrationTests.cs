@@ -590,14 +590,9 @@ public class BatchOperationsIntegrationTests : IDisposable
         while (posted.Count > 0) posted.Dequeue()();
         session.ExecuteAsync(NavigationCommand.MarkAll).GetAwaiter().GetResult();
 
-        if (kind is FileOperationKind.Copy or FileOperationKind.Move)
-        {
-            BatchOperationPlanner.TryCreateTransferSnapshot(session, kind, out var transfer).Should().BeTrue();
-            return transfer! with { BaseDestinationDirectory = dstDir };
-        }
-
-        BatchOperationPlanner.TryCreateDeletionSnapshot(session, kind, recycleAvailable: true, out var deletion).Should().BeTrue();
-        return deletion!;
+        return kind is FileOperationKind.Copy or FileOperationKind.Move
+            ? FileOperationWorkflow.PlanTransfer(session, kind).Batch!.Prepare() with { BaseDestinationDirectory = dstDir }
+            : FileOperationWorkflow.PlanDeletion(session, kind, recycleAvailable: true).Batch!.Prepare();
     }
 
     public void Dispose() => _temp.Dispose();

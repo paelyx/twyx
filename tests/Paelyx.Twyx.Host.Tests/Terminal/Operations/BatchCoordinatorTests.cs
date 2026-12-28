@@ -495,6 +495,51 @@ public class BatchCoordinatorTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CompactRecycle_AllowsExplicitConfirmationOfTenThousandHiddenFiles(bool enlarge)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(44, 22);
+        var nav = new DirectoryNavigation(@"X:\root");
+        nav.InitialRead.Complete(new([new("folder", true)]));
+        nav.Execute(NavigationCommand.Expand, 10)!.Complete(
+            new([.. Enumerable.Range(1, 10_000).Select(n => new DirectoryEntry($"file{n}", false))]));
+        nav.Execute(NavigationCommand.MarkAll, 10);
+        nav.Execute(NavigationCommand.ToggleMark, 10);
+        nav.Execute(NavigationCommand.Collapse, 10);
+        var selection = new BatchSelection(FileOperationKind.Recycle, nav.Left.CaptureAnchor(), null);
+        var plan = BatchDeletionPreparer.Prepare(selection.Prepare(), new BatchStubOps(), _ => { }, default)
+            .PreparedBatchDeletion!;
+
+        app.Invoke(() =>
+        {
+            var dialog = (BatchDeleteDialog)app.TopRunnableView!;
+            if (enlarge)
+            {
+                app.Driver.SetScreenSize(110, 24);
+                dialog.Layout();
+            }
+
+            Cancel(dialog).HasFocus.Should().BeTrue();
+            Review(dialog).Viewport.Height.Should().BePositive();
+            dialog.SubViews.OfType<Label>().Should().Contain(label =>
+                label.Visible && label.Text.Contains("10000 hidden") && label.Frame.Bottom <= Review(dialog).Frame.Top);
+            Confirm(dialog).Text.Should().StartWith("Recycle");
+            Confirm(dialog).Frame.Left.Should().BeGreaterThanOrEqualTo(0);
+            Confirm(dialog).Frame.Right.Should().BeLessThanOrEqualTo(Cancel(dialog).Frame.Left);
+            Cancel(dialog).Frame.Right.Should().BeLessThanOrEqualTo(Cancel(dialog).SuperView!.Viewport.Width);
+            Confirm(dialog).SetFocus();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            if (!dialog.Confirmed)
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        BatchDeleteDialog.Show(app, plan, TestSettings.Default).Should().BeTrue();
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void BatchReview_NextAndFullPathReachTheLastConflictOrCoveredMark(bool conflicts)

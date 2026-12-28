@@ -1,30 +1,9 @@
-using System.Diagnostics.CodeAnalysis;
-using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Paths;
 
 namespace Paelyx.Twyx.Application.Operations.Batch;
 
 public static class BatchOperationPlanner
 {
-    public static bool TryCreateTransferSnapshot(
-        NavigationSession session,
-        FileOperationKind kind,
-        [NotNullWhen(true)] out BatchOperationSnapshot? snapshot)
-    {
-        snapshot = FileOperationWorkflow.PlanTransfer(session, kind).Batch?.Prepare();
-        return snapshot is not null;
-    }
-
-    public static bool TryCreateDeletionSnapshot(
-        NavigationSession session,
-        FileOperationKind kind,
-        bool recycleAvailable,
-        [NotNullWhen(true)] out BatchOperationSnapshot? snapshot)
-    {
-        snapshot = FileOperationWorkflow.PlanDeletion(session, kind, recycleAvailable).Batch?.Prepare();
-        return snapshot is not null;
-    }
-
     public static IReadOnlyList<BatchEffectiveTarget> DeduplicateTargets(
         IReadOnlyList<BatchMarkedItem> orderedItems, CancellationToken token = default)
     {

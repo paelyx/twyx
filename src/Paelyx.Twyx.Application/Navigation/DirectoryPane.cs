@@ -510,7 +510,9 @@ public sealed class DirectoryPane
                     _marks.ApplyPathRewrites(rewrites, path, scope.Plan.OriginAnchor?.MarkLimitFor(this) ?? long.MaxValue);
             }
 
-            _marks.ReconcileDirectory(path, previousListing, listing);
+            // The transition may have read the root before the operation changed its contents.
+            if (!_deferredRefreshes.Any(scope => scope.Affects(path)))
+                _marks.ReconcileDirectory(path, previousListing, listing);
         }
 
         if (_marks.Version != version)

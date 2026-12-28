@@ -36,10 +36,9 @@ public class BatchOperationPlannerTests
         await session.ExecuteAsync(Down); // notes.txt (cursor here, unmarked)
 
         session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("notes.txt");
-        BatchOperationPlanner.TryCreateTransferSnapshot(session, FileOperationKind.Copy, out var snapshot)
-            .Should().BeTrue();
+        var snapshot = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy).Batch!.Prepare();
 
-        snapshot!.TotalMarkCount.Should().Be(3);
+        snapshot.TotalMarkCount.Should().Be(3);
         snapshot.HiddenMarkCount.Should().Be(1);
         snapshot.EffectiveTargetCount.Should().Be(2);
         snapshot.CoveredDescendantCount.Should().Be(1);
@@ -84,17 +83,15 @@ public class BatchOperationPlannerTests
         session.Left.IsReadyForEntryOperation.Should().BeFalse();
         session.Left.IsReadyForDirectoryOperation.Should().BeTrue();
 
-        BatchOperationPlanner.TryCreateTransferSnapshot(session, FileOperationKind.Move, out var moveSnap)
-            .Should().BeTrue();
-        moveSnap!.EffectiveTargets.Select(t => t.SourcePath).Should().Equal(@"C:\work\a.txt");
+        var moveSnap = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Move).Batch!.Prepare();
+        moveSnap.EffectiveTargets.Select(t => t.SourcePath).Should().Equal(@"C:\work\a.txt");
 
-        BatchOperationPlanner.TryCreateDeletionSnapshot(session, FileOperationKind.DeletePermanently, recycleAvailable: true, out var delSnap)
-            .Should().BeTrue();
-        delSnap!.EffectiveTargets.Select(t => t.SourcePath).Should().Equal(@"C:\work\a.txt");
+        var delSnap = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.DeletePermanently, recycleAvailable: true).Batch!.Prepare();
+        delSnap.EffectiveTargets.Select(t => t.SourcePath).Should().Equal(@"C:\work\a.txt");
 
-        // Recycle without recycleBin port returns false
-        BatchOperationPlanner.TryCreateDeletionSnapshot(session, FileOperationKind.Recycle, recycleAvailable: false, out _)
-            .Should().BeFalse();
+        var unavailable = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.Recycle, recycleAvailable: false);
+        unavailable.Single.Should().BeNull();
+        unavailable.Batch.Should().BeNull();
     }
 
     [Fact]
@@ -171,8 +168,8 @@ public class BatchOperationPlannerTests
         await session.ExecuteAsync(Expand);
         Drain(posted);
 
-        BatchOperationPlanner.TryCreateDeletionSnapshot(session, FileOperationKind.DeletePermanently, true, out var snapshot);
-        snapshot!.EffectiveTargets.Should().ContainSingle().Which.SourcePath.Should().Be(@"X:\root\keep");
+        var snapshot = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.DeletePermanently, true).Batch!.Prepare();
+        snapshot.EffectiveTargets.Should().ContainSingle().Which.SourcePath.Should().Be(@"X:\root\keep");
     }
 
     [Fact]
@@ -190,9 +187,9 @@ public class BatchOperationPlannerTests
         Drain(posted);
         await session.ExecuteAsync(Down);
         await session.ExecuteAsync(ToggleMark);
-        BatchOperationPlanner.TryCreateTransferSnapshot(session, FileOperationKind.Copy, out var snapshot);
+        var snapshot = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy).Batch!.Prepare();
 
-        var targets = snapshot!.EffectiveTargets;
+        var targets = snapshot.EffectiveTargets;
         targets.Select(target => target.SourcePath).Should().Equal(@"X:\root\A", @"X:\root\a\data");
         session.ApplyBatchMarkReconciliation(new BatchExecutionResult(snapshot.Kind, snapshot,
             [new(targets[0], null, BatchItemStatus.Succeeded), new(targets[1], null, BatchItemStatus.Failed)],
@@ -239,7 +236,7 @@ public class BatchOperationPlannerTests
         await session.ExecuteAsync(Expand);
         await session.ExecuteAsync(MarkAll);
         await session.ExecuteAsync(SwitchPane);
-        BatchOperationPlanner.TryCreateTransferSnapshot(session, FileOperationKind.Copy, out var snapshot);
+        var snapshot = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy).Batch!.Prepare();
 
         for (var pane = 0; pane < 2; pane++)
         {
@@ -248,7 +245,7 @@ public class BatchOperationPlannerTests
             await session.ExecuteAsync(SwitchPane);
         }
 
-        session.ReconcileInvalidatedMarks(snapshot!, new HashSet<long> { snapshot!.EffectiveTargets[0].RootMark.Id });
+        session.ReconcileInvalidatedMarks(snapshot, new HashSet<long> { snapshot.EffectiveTargets[0].RootMark.Id });
 
         foreach (var pane in new[] { session.Left, session.Right })
             pane.GetMarksSnapshot().Should().ContainSingle().Which.NormalizedPath.Should().Be(@"X:\root\folder");

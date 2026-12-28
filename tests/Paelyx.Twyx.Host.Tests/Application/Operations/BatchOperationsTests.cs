@@ -37,7 +37,7 @@ public class BatchOperationsTests
         await session.ExecuteAsync(Down); // b\readme.txt
         await session.ExecuteAsync(ToggleMark);
 
-        BatchOperationPlanner.TryCreateTransferSnapshot(session, FileOperationKind.Copy, out var snapshot).Should().BeTrue();
+        var snapshot = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy).Batch!.Prepare();
         var ops = new FakeBatchFileOperations
         {
             ProbeOverride = p => p.Equals(@"D:\out", StringComparison.OrdinalIgnoreCase)
@@ -46,7 +46,7 @@ public class BatchOperationsTests
             ValidateOverride = (_, src, isDir, dst) => TransferPrecheckResult.Valid(new FileIdentityToken(1, 1))
         };
 
-        var dupResult = BatchTransferValidator.Validate(snapshot!, @"D:\out", ops);
+        var dupResult = BatchTransferValidator.Validate(snapshot, @"D:\out", ops);
         dupResult.IsValid.Should().BeFalse();
         dupResult.Issues.Should().ContainSingle(i =>
             i.Kind == BatchConflictKind.DuplicateDestination &&
@@ -59,11 +59,11 @@ public class BatchOperationsTests
         await session.ExecuteAsync(Home);
         await session.ExecuteAsync(Down); // a
         await session.ExecuteAsync(ToggleMark);
-        BatchOperationPlanner.TryCreateTransferSnapshot(session, FileOperationKind.Move, out var dirSnap).Should().BeTrue();
+        var dirSnap = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Move).Batch!.Prepare();
         ops.ProbeOverride = p => p.StartsWith(@"C:\work\a", StringComparison.OrdinalIgnoreCase)
             ? PathProbeKind.Directory
             : PathProbeKind.Missing;
-        var insideResult = BatchTransferValidator.Validate(dirSnap!, @"C:\work\a\sub", ops);
+        var insideResult = BatchTransferValidator.Validate(dirSnap, @"C:\work\a\sub", ops);
         insideResult.IsValid.Should().BeFalse();
         insideResult.Issues.Should().Contain(i => i.ErrorCode == FileOperationErrorCode.DestinationInsideSource);
     }
@@ -196,12 +196,12 @@ public class BatchOperationsTests
         await session.ExecuteAsync(ToggleMark);
         await session.ExecuteAsync(Down); // notes.txt (cursor)
 
-        BatchOperationPlanner.TryCreateTransferSnapshot(session, FileOperationKind.Copy, out var snapshot).Should().BeTrue();
+        var snapshot = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy).Batch!.Prepare();
 
         // Simulate src succeeding and src-old failing
         var outcomes = new[]
         {
-            new BatchItemOutcome(snapshot!.EffectiveTargets[0], @"D:\out\src", BatchItemStatus.Succeeded,
+            new BatchItemOutcome(snapshot.EffectiveTargets[0], @"D:\out\src", BatchItemStatus.Succeeded,
                 FileOperationResult.Success(FileOperationKind.Copy, @"C:\work\src", @"D:\out\src")),
             new BatchItemOutcome(snapshot.EffectiveTargets[1], @"D:\out\src-old", BatchItemStatus.Failed,
                 FileOperationResult.Failure(FileOperationKind.Copy, FileOperationErrorCode.AccessDenied, sourcePath: @"C:\work\src-old"))
@@ -215,15 +215,15 @@ public class BatchOperationsTests
         session.Left.HiddenMarkCount.Should().Be(0);
 
         // Test MarkId protection: if user unmarks and re-marks src-old during a running batch, old snapshot clearing does not erase new mark!
-        BatchOperationPlanner.TryCreateTransferSnapshot(session, FileOperationKind.Copy, out var secondSnap).Should().BeTrue();
+        var secondSnap = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy).Batch!.Prepare();
         await session.ExecuteAsync(Up); // src-old
         await session.ExecuteAsync(ToggleMark); // unmark
         await session.ExecuteAsync(ToggleMark); // re-mark -> NEW MarkId!
 
         var secondBatch = new BatchExecutionResult(
             FileOperationKind.Copy,
-            secondSnap!,
-            [new BatchItemOutcome(secondSnap!.EffectiveTargets[0], @"D:\out\src-old", BatchItemStatus.Succeeded,
+            secondSnap,
+            [new BatchItemOutcome(secondSnap.EffectiveTargets[0], @"D:\out\src-old", BatchItemStatus.Succeeded,
                 FileOperationResult.Success(FileOperationKind.Copy, @"C:\work\src-old", @"D:\out\src-old"))],
             Cancelled: false);
         session.ApplyBatchMarkReconciliation(secondBatch);
@@ -343,8 +343,8 @@ public class BatchOperationsTests
         if (directory)
             await session.ExecuteAsync(Collapse);
         var ops = new FakeBatchFileOperations();
-        BatchOperationPlanner.TryCreateDeletionSnapshot(session, FileOperationKind.DeletePermanently, true, out var snapshot);
-        var plan = BatchDeletionPreparer.Prepare(snapshot!, ops, _ => { }, default).PreparedBatchDeletion!;
+        var snapshot = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.DeletePermanently, true).Batch!.Prepare();
+        var plan = BatchDeletionPreparer.Prepare(snapshot, ops, _ => { }, default).PreparedBatchDeletion!;
         ops.PrepareDeletionOverride = (path, isDir, kind) =>
             new(kind, true, PreparedDeletion: new DeletionTarget(path, isDir, 1, 2));
         if (remark)
@@ -359,11 +359,11 @@ public class BatchOperationsTests
         Drain(posted);
 
         ops.DeleteCalls.Should().BeEmpty();
-        BatchOperationPlanner.TryCreateDeletionSnapshot(session, FileOperationKind.DeletePermanently, true, out var retry);
-        retry!.AllMarks.Select(mark => mark.NormalizedPath).Should().Equal(remark
+        var retry = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.DeletePermanently, true).Batch!.Prepare();
+        retry.AllMarks.Select(mark => mark.NormalizedPath).Should().Equal(remark
             ? new[] { @"X:\root\a", @"X:\root\b" }
             : new[] { @"X:\root\b" });
-        retry.AllMarks.Should().NotContain(mark => mark.MarkId == snapshot!.EffectiveTargets[0].RootMark.Id);
+        retry.AllMarks.Should().NotContain(mark => mark.MarkId == snapshot.EffectiveTargets[0].RootMark.Id);
     }
 
     [Theory]
@@ -391,12 +391,12 @@ public class BatchOperationsTests
         await session.ExecuteAsync(Down);
         await session.ExecuteAsync(Collapse);
         var ops = new FakeBatchFileOperations();
-        BatchOperationPlanner.TryCreateDeletionSnapshot(session, FileOperationKind.Recycle, true, out var snapshot);
-        var plan = prepared ? BatchDeletionPreparer.Prepare(snapshot!, ops, _ => { }, default).PreparedBatchDeletion : null;
+        var snapshot = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.Recycle, true).Batch!.Prepare();
+        var plan = prepared ? BatchDeletionPreparer.Prepare(snapshot, ops, _ => { }, default).PreparedBatchDeletion : null;
         ops.PrepareDeletionOverride = (path, _, kind) => FileOperationResult.Failure(kind, error, sourcePath: path);
 
         var result = plan is null
-            ? BatchDeletionPreparer.Prepare(snapshot!, ops, _ => { }, default)
+            ? BatchDeletionPreparer.Prepare(snapshot, ops, _ => { }, default)
             : BatchOperationExecutor.ExecuteDeletion(plan, ops, null, _ => { }, default);
         session.ApplyBatchMarkReconciliation(result.BatchResult!);
 
@@ -429,18 +429,18 @@ public class BatchOperationsTests
         await session.StartAsync(posted.Enqueue, () => { });
         Drain(posted);
         await session.ExecuteAsync(MarkAll);
-        BatchOperationPlanner.TryCreateTransferSnapshot(session, FileOperationKind.Copy, out var snapshot);
+        var snapshot = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy).Batch!.Prepare();
         var ops = new FakeBatchFileOperations
         {
             ProbeOverride = _ => PathProbeKind.Directory,
             CopyOverride = (_, _, _, _) => FileOperationResult.Failure(FileOperationKind.Copy,
                 FileOperationErrorCode.VerificationMismatch, sourcePath: @"X:\root\folder\file")
         };
-        var validation = BatchTransferValidator.Validate(snapshot!, @"D:\out", ops);
-        var result = BatchOperationExecutor.ExecuteTransfer(new(snapshot!, validation.Targets), ops, _ => { }, default);
+        var validation = BatchTransferValidator.Validate(snapshot, @"D:\out", ops);
+        var result = BatchOperationExecutor.ExecuteTransfer(new(snapshot, validation.Targets), ops, _ => { }, default);
         session.ApplyBatchMarkReconciliation(result.BatchResult!);
 
-        session.Active.GetMarksSnapshot().Should().ContainSingle().Which.Should().Be(snapshot!.EffectiveTargets[0].RootMark);
+        session.Active.GetMarksSnapshot().Should().ContainSingle().Which.Should().Be(snapshot.EffectiveTargets[0].RootMark);
     }
 
     [Theory]
