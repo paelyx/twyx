@@ -7,7 +7,9 @@ using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Rendering;
 using Paelyx.Twyx.Terminal.Runtime;
 using Terminal.Gui.Drivers;
+using Terminal.Gui.Input;
 using Terminal.Gui.Time;
+using Terminal.Gui.Views;
 using Xunit;
 using InputRecord = Terminal.Gui.Drivers.WindowsConsole.InputRecord;
 
@@ -16,6 +18,8 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Runtime;
 [Collection(nameof(HeadlessTerminal))]
 public class TerminalLoopTests
 {
+    private static readonly HashSet<FileCommand> EmptyCommands = [];
+
     [Theory]
     [InlineData(WindowsConsole.ControlKeyState.LeftControlPressed, NavigationCommand.MarkAll)]
     [InlineData(WindowsConsole.ControlKeyState.LeftControlPressed | WindowsConsole.ControlKeyState.ShiftPressed, NavigationCommand.ClearMarks)]
@@ -23,18 +27,61 @@ public class TerminalLoopTests
     public void ConsoleInput_PreservesShiftForIdenticalControlCharacters(
         WindowsConsole.ControlKeyState modifiers, NavigationCommand expected)
     {
+        var key = ProcessKey(KeyDown((VK)ConsoleKey.A, '\u0001', modifiers));
+
+        Resolve(key, TestSettings.DefaultBindings).Navigation.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(ConsoleKey.E, 'у', WindowsConsole.ControlKeyState.NoControlKeyPressed, 'E')]
+    [InlineData(ConsoleKey.A, 'Ф', WindowsConsole.ControlKeyState.ShiftPressed, null)]
+    public void ConsoleInput_OnlyUnmodifiedPhysicalLettersSelectDrives(
+        ConsoleKey physical, char character, WindowsConsole.ControlKeyState modifiers, char? expected)
+    {
+        var key = ProcessKey(KeyDown((VK)physical, character, modifiers));
+
+        var result = Resolve(key, TestSettings.DefaultBindings, isSelectingDrive: true);
+
+        result.Should().Be(expected is null
+            ? new MainWindowKeyResolution(MainWindowResolutionKind.Swallowed)
+            : new MainWindowKeyResolution(MainWindowResolutionKind.ConfirmDriveLetter, DriveLetter: expected));
+    }
+
+    [Theory]
+    [InlineData(ConsoleKey.A, 'ф', WindowsConsole.ControlKeyState.NoControlKeyPressed, "A")]
+    [InlineData(ConsoleKey.A, 'Ф', WindowsConsole.ControlKeyState.ShiftPressed, "Shift+A")]
+    [InlineData(ConsoleKey.D2, '@', WindowsConsole.ControlKeyState.ShiftPressed, "Shift+2")]
+    [InlineData(ConsoleKey.A, 'A', WindowsConsole.ControlKeyState.CapslockOn, "A")]
+    [InlineData(ConsoleKey.A, 'a', WindowsConsole.ControlKeyState.CapslockOn | WindowsConsole.ControlKeyState.ShiftPressed, "Shift+A")]
+    public void ConsoleInput_ResolvesPhysicalShortcutAndPreservesTypedCharacter(
+        ConsoleKey physical, char character, WindowsConsole.ControlKeyState modifiers, string shortcut)
+    {
+        var bindings = TestSettings.WithKeybindings($$"""{ "clearMarks": "{{shortcut}}" }""", out _);
+        using var field = new TextField();
+
+        var key = ProcessKey(KeyDown((VK)physical, character, modifiers));
+
+        Resolve(key, bindings).Navigation.Should().Be(NavigationCommand.ClearMarks);
+        field.NewKeyDownEvent(key);
+        field.Text.Should().Be(character.ToString());
+    }
+
+    private static MainWindowKeyResolution Resolve(Key key, CommandKeyBindings bindings, bool isSelectingDrive = false) =>
+        MainWindowInputResolver.Resolve(key, bindings, EmptyCommands, hasCoordinator: true, isSelectingDrive, canSelectDrive: true);
+
+    private static Key ProcessKey(InputRecord record)
+    {
         var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }, TerminalTheme.Default));
         using var output = factory.CreateOutput();
         var queue = new ConcurrentQueue<InputRecord>();
         var processor = factory.CreateInputProcessor(queue, new SystemTimeProvider());
-        var commands = new List<NavigationCommand?>();
-        processor.KeyDown += (_, key) => commands.Add(MainWindowInputResolver.Resolve(
-            key, TestSettings.DefaultBindings, new HashSet<FileCommand>(), true, false, true).Navigation);
-        queue.Enqueue(KeyDown((VK)ConsoleKey.A, '\u0001', modifiers));
+        var keys = new List<Key>();
+        processor.KeyDown += (_, key) => keys.Add(key);
+        queue.Enqueue(record);
 
         processor.ProcessQueue();
 
-        commands.Should().Equal(expected);
+        return keys.Should().ContainSingle().Which;
     }
 
     [Fact]
