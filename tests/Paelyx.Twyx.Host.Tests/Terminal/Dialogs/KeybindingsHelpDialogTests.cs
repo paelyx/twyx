@@ -51,18 +51,19 @@ public class KeybindingsHelpDialogTests
 
         settings.Warning.Should().BeNull();
         var available = new HashSet<FileCommand> { FileCommand.NewFile, FileCommand.Copy, FileCommand.GoToPath };
-        var lines = KeybindingsHelpFormatter.BuildLines(settings.KeyBindings, available, innerWidth: 72);
-        var text = string.Join('\n', lines);
+        var entries = KeybindingsHelpFormatter.BuildEntries(settings.KeyBindings, available, innerWidth: 72);
+        var text = string.Join('\n', entries.Select(e => e.Text));
 
         text.Should().Contain("General:");
-        text.Should().Contain("F4, Ctrl+H");
-        text.Should().Contain("F10");
-        text.Should().Contain("Alt+N");
-        text.Should().Contain("Ctrl+N");
-        text.Should().Contain("Enter, Space");
-        text.Should().Contain("Up, Ctrl+P");
-        text.Should().NotContain("Copy marked items or selected item");
-        text.Should().NotContain("Rename selected item");
+        entries.Where(e => e.Action == KeyAction.ShowKeybindings).Should().ContainSingle().Which.Text.Should().Contain("F4, Ctrl+H");
+        entries.Where(e => e.Action == KeyAction.Quit).Should().ContainSingle().Which.Text.Should().Contain("F10");
+        entries.Where(e => e.Action == KeyAction.SortByName).Should().ContainSingle().Which.Text.Should().Contain("Alt+N");
+        entries.Where(e => e.Action == KeyAction.NewFile).Should().ContainSingle().Which.Text.Should().Contain("Ctrl+N");
+        entries.Where(e => e.Action == KeyAction.DialogActivate).Should().ContainSingle().Which.Text.Should().Contain("Enter, Space");
+        entries.Where(e => e.Action == KeyAction.ListUp).Select(e => e.Text.Trim())
+            .Should().Contain(line => line.Contains("Up, Ctrl+P", StringComparison.Ordinal));
+        entries.Should().NotContain(e => e.Action == KeyAction.Copy);
+        entries.Should().NotContain(e => e.Action == KeyAction.Rename);
         text.Should().NotContain("F1 ");
         text.Should().NotContain("Ctrl+Q");
     }
@@ -74,12 +75,12 @@ public class KeybindingsHelpDialogTests
             { "schemaVersion": 1, "keybindings": { "showKeybindings": ["F4", "F8"], "copy": "F4" } }
             """);
         var bindings = settings.KeyBindings;
-        var general = KeybindingsHelpFormatter.BuildSections(bindings, AllCommands)
-            .Single(section => section.GroupTitle == "General");
-        general.Entries.Where(entry => entry.Description.StartsWith("Show keyboard shortcuts", StringComparison.Ordinal))
-            .Should().Equal(
-                ("F8", "Show keyboard shortcuts (Pane)"),
-                ("F4, F8", "Show keyboard shortcuts (Drive selector, Dialog buttons, Dialog text field, Scrollable list, Go to path)"));
+        var entries = KeybindingsHelpFormatter.BuildEntries(bindings, AllCommands, innerWidth: 200);
+        entries.Where(entry => entry.Action == KeyAction.ShowKeybindings)
+            .Select(entry => entry.Text.Trim())
+            .Should().SatisfyRespectively(
+                pane => pane.Should().MatchRegex(@"^F8\s+Show keyboard shortcuts \(Pane\)$"),
+                others => others.Should().MatchRegex(@"^F4, F8\s+Show keyboard shortcuts \(Drive selector, Dialog buttons, Dialog text field, Scrollable list, Go to path\)$"));
 
         MainWindowInputResolver.Resolve(new Key(KeyCode.F4), bindings, AllCommands, true, false, true)
             .Kind.Should().Be(MainWindowResolutionKind.Unhandled);
@@ -377,21 +378,20 @@ public class KeybindingsHelpDialogTests
             """, @"C:\cfg\settings.json");
 
         // copy & move conflicted on F5 in Pane -> both excluded from Pane and omitted from Help!
-        var linesNarrow = KeybindingsHelpFormatter.BuildLines(settings.KeyBindings, AllCommands, innerWidth: 22);
-        foreach (var line in linesNarrow)
-            TerminalText.MeasureColumns(line).Should().BeLessThanOrEqualTo(22);
+        var entriesNarrow = KeybindingsHelpFormatter.BuildEntries(settings.KeyBindings, AllCommands, innerWidth: 22);
+        foreach (var line in entriesNarrow)
+            TerminalText.MeasureColumns(line.Text).Should().BeLessThanOrEqualTo(22);
 
-        var joined = string.Join('\n', linesNarrow);
+        var joined = string.Join('\n', entriesNarrow.Select(l => l.Text));
         joined.Should().Contain("F4");
         joined.Should().Contain("Ctrl+H");
         joined.Should().Contain("Enter, Space, F9");
-        joined.Should().NotContain("Copy marked items or selected item");
-        joined.Should().NotContain("Delete marked items or selected item permanently");
+        entriesNarrow.Should().NotContain(e => e.Action == KeyAction.Copy);
+        entriesNarrow.Should().NotContain(e => e.Action == KeyAction.Move);
+        entriesNarrow.Should().NotContain(e => e.Action == KeyAction.DeletePermanently);
 
         // Every displayed shortcut in every group must actually dispatch to its action in that context
-        var sections = KeybindingsHelpFormatter.BuildSections(settings.KeyBindings, AllCommands);
-        sections.SelectMany(s => s.Entries).Should().NotContain(e => e.Description == "Move marked items or selected item");
-        sections.Should().NotBeEmpty();
+        entriesNarrow.Should().NotBeEmpty();
         foreach (var descriptor in KeyActionCatalog.All)
         {
             if (descriptor.FileCommand is { } fc && fc != FileCommand.CancelOperation && !AllCommands.Contains(fc))
@@ -400,9 +400,7 @@ public class KeybindingsHelpDialogTests
             var anyActive = KeyActionCatalog.LeafContexts
                 .Where(c => descriptor.Contexts.HasFlag(c))
                 .Any(c => settings.KeyBindings.GetGestures(c, descriptor.Action).Count > 0);
-            var inHelp = sections.SelectMany(s => s.Entries).Any(e =>
-                e.Description == descriptor.Description ||
-                e.Description.StartsWith(descriptor.Description + " (", StringComparison.Ordinal));
+            var inHelp = entriesNarrow.Any(e => e.Action == descriptor.Action);
             inHelp.Should().Be(anyActive, $"Help presence for '{descriptor.Id}' must match active dispatch");
         }
     }

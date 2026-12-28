@@ -90,8 +90,10 @@ public class TerminalLoopTests
         var queue = new ConcurrentQueue<char>();
         var processor = new AnsiInputProcessor(queue);
         var bindings = TestSettings.DefaultBindings;
+        var emptyCommands = new HashSet<FileCommand>();
         var commands = new List<NavigationCommand?>();
-        processor.KeyDown += (_, key) => commands.Add(bindings.TryGetNavigationCommand(key, out var nav) ? nav : null);
+        processor.KeyDown += (_, key) => commands.Add(
+            MainWindowInputResolver.Resolve(key, bindings, emptyCommands, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true).Navigation);
 
         ConsoleInput.Pump(ready, batches.Dequeue, () => { }, queue, () =>
         {

@@ -61,11 +61,10 @@ public class KeyHintsFormatterTests
         var available = new HashSet<FileCommand> { FileCommand.GoToPath };
 
         KeyHintsFormatter.Format(bindings, available, 160).Should().Be(expected);
-        bindings.TryGetCommand(new Key(KeyCode.L | KeyCode.CtrlMask), out _).Should().BeFalse();
-        var hasF9 = bindings.TryGetCommand(new Key(KeyCode.F9), out var cmd);
-        hasF9.Should().Be(jsonValue != "null");
-        if (hasF9)
-            cmd.Should().Be(FileCommand.GoToPath);
+        MainWindowInputResolver.Resolve(new Key(KeyCode.L | KeyCode.CtrlMask), bindings, available, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true)
+            .FileCommand.Should().BeNull();
+        var f9 = MainWindowInputResolver.Resolve(new Key(KeyCode.F9), bindings, available, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true);
+        f9.FileCommand.Should().Be(jsonValue == "null" ? null : FileCommand.GoToPath);
     }
 
     [Fact]

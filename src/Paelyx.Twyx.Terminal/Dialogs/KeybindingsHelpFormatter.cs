@@ -4,12 +4,6 @@ namespace Paelyx.Twyx.Terminal.Dialogs;
 
 internal static class KeybindingsHelpFormatter
 {
-    public static List<string> BuildLines(
-        CommandKeyBindings bindings,
-        IReadOnlySet<FileCommand> availableCommands,
-        int innerWidth) =>
-        BuildEntries(bindings, availableCommands, innerWidth).ConvertAll(static line => line.Text);
-
     public static List<KeybindingsHelpLine> BuildEntries(
         CommandKeyBindings bindings,
         IReadOnlySet<FileCommand> availableCommands,
@@ -46,12 +40,6 @@ internal static class KeybindingsHelpFormatter
 
         return lines;
     }
-
-    internal static List<(string GroupTitle, List<(string KeysText, string Description)> Entries)> BuildSections(
-        CommandKeyBindings bindings,
-        IReadOnlySet<FileCommand> availableCommands) =>
-        BuildDetailedSections(bindings, availableCommands)
-            .ConvertAll(static s => (s.GroupTitle, s.Entries.ConvertAll(static e => (e.KeysText, e.Description))));
 
     private static List<(string GroupTitle, List<(KeyAction Action, string KeysText, string Description)> Entries)> BuildDetailedSections(
         CommandKeyBindings bindings,

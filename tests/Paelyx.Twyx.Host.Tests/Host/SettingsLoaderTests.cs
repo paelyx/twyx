@@ -43,8 +43,8 @@ public class SettingsLoaderTests : IDisposable
         var first = SettingsLoader.Load(Env());
         first.Warning.Should().BeNull();
         first.ShowKeyHints.Should().BeTrue();
-        first.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F5");
-        first.KeyBindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Ctrl+N");
+        first.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("F5");
+        first.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.NewFile)!.Value.Format().Should().Be("Ctrl+N");
         first.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByName)!.Value.Format().Should().Be("Alt+N");
         first.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ShowKeybindings)!.Value.Format().Should().Be("F1");
 
@@ -68,9 +68,9 @@ public class SettingsLoaderTests : IDisposable
         var second = SettingsLoader.Load(Env());
         second.Warning.Should().BeNull();
         second.ShowKeyHints.Should().BeFalse();
-        second.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F9");
-        second.KeyBindings.GetGesture(FileCommand.DeletePermanently).Should().BeNull();
-        second.KeyBindings.GetGesture(FileCommand.Rename)!.Value.Format().Should().Be("F2");
+        second.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("F9");
+        second.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.DeletePermanently).Should().BeNull();
+        second.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Rename)!.Value.Format().Should().Be("F2");
     }
 
     [Fact]
@@ -114,8 +114,8 @@ public class SettingsLoaderTests : IDisposable
         parsed.ShowKeyHints.Should().BeFalse();
         parsed.KeyBindings.GetGestures(InputContext.Pane, KeyAction.ShowKeybindings)
             .Select(g => g.Format()).Should().Equal("F4", "Ctrl+H");
-        parsed.KeyBindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Ctrl+N");
-        parsed.KeyBindings.GetGesture(FileCommand.Copy).Should().BeNull();
+        parsed.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.NewFile)!.Value.Format().Should().Be("Ctrl+N");
+        parsed.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy).Should().BeNull();
         parsed.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Quit)!.Value.Format().Should().Be("F10");
         parsed.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByName)!.Value.Format().Should().Be("Alt+N");
     }
@@ -127,8 +127,8 @@ public class SettingsLoaderTests : IDisposable
             { "schemaVersion": 1, "keybindings": { "copy": "Ctrl+L" }, "ui": { "showKeyHints": false } }
             """, "settings.json");
 
-        ctrlL.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("Ctrl+L");
-        ctrlL.KeyBindings.GetGesture(FileCommand.GoToPath).Should().BeNull();
+        ctrlL.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("Ctrl+L");
+        ctrlL.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.GoToPath).Should().BeNull();
         ctrlL.Warning!.Reason.Should().ContainAll("Ctrl+L", "goToPath", "copy", "--reset-keybindings");
         ctrlL.Warning.UsedDefaults.Should().BeFalse();
         ctrlL.ShowKeyHints.Should().BeFalse();
@@ -136,8 +136,8 @@ public class SettingsLoaderTests : IDisposable
         var f7 = SettingsLoader.Parse("""
             { "schemaVersion": 1, "keybindings": { "copy": "F7" } }
             """, "settings.json");
-        f7.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F7");
-        f7.KeyBindings.GetGesture(FileCommand.NewFolder).Should().BeNull();
+        f7.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("F7");
+        f7.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.NewFolder).Should().BeNull();
         f7.Warning!.UsedDefaults.Should().BeFalse();
         f7.Warning.Reason.Should().ContainAll("F7", "copy", "newFolder");
     }
@@ -156,7 +156,7 @@ public class SettingsLoaderTests : IDisposable
         parsed.Warning.Should().NotBeNull();
         parsed.Warning!.UsedDefaults.Should().BeFalse();
         parsed.Warning.Reason.Should().ContainAll("Pane", "Alt+N", "newFile", "sortByName", "--reset-keybindings");
-        parsed.KeyBindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Alt+N");
+        parsed.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.NewFile)!.Value.Format().Should().Be("Alt+N");
         parsed.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByName).Should().BeNull();
         parsed.ShowKeyHints.Should().BeFalse();
     }
@@ -206,7 +206,7 @@ public class SettingsLoaderTests : IDisposable
         var overridden = SettingsLoader.Load(Env());
         overridden.Warning.Should().BeNull();
         overridden.ShowKeyHints.Should().BeFalse();
-        overridden.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F9");
+        overridden.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("F9");
         overridden.Colors.Should().Be(ColorPalette.Default with { Directory = new(0x80, 0xC8, 0xFF) });
     }
 
@@ -293,7 +293,7 @@ public class SettingsLoaderTests : IDisposable
         loaded.Warning.UsedDefaults.Should().BeFalse();
         loaded.Colors.Should().Be(ColorPalette.Default);
         loaded.ShowKeyHints.Should().BeFalse();
-        loaded.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F9");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("F9");
         File.ReadAllText(settingsPath).Should().Be(json);
     }
 
@@ -313,7 +313,7 @@ public class SettingsLoaderTests : IDisposable
         parsed.Warning.Should().NotBeNull();
         parsed.Warning!.UsedDefaults.Should().BeFalse();
         parsed.Warning.Reason.Should().Contain("futureFeature").And.Contain("ui.showKeyHints");
-        parsed.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F9");
+        parsed.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("F9");
         parsed.Colors.Directory.Should().Be(new RgbColor(0x80, 0xC8, 0xFF));
         parsed.ShowKeyHints.Should().BeTrue(); // ui section fell back independently
     }

@@ -119,10 +119,15 @@ public class BatchCoordinatorTests
         while (posted.TryTake(out var a)) a();
 
         await session.ExecuteAsync(NavigationCommand.Down); // B
-        TestSettings.DefaultBindings.TryGetNavigationCommand(new Key(KeyCode.CursorDown | KeyCode.ShiftMask), out var cmd)
-            .Should().BeTrue();
-        cmd.Should().Be(NavigationCommand.ToggleMarkAndAdvance);
-        await session.ExecuteAsync(cmd);
+        var resolution = MainWindowInputResolver.Resolve(
+            new Key(KeyCode.CursorDown | KeyCode.ShiftMask),
+            TestSettings.DefaultBindings,
+            new HashSet<FileCommand>(),
+            hasCoordinator: true,
+            isSelectingDrive: false,
+            canSelectDrive: true);
+        resolution.Navigation.Should().Be(NavigationCommand.ToggleMarkAndAdvance);
+        await session.ExecuteAsync(resolution.Navigation!.Value);
 
         session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("C");
         var plan = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy);

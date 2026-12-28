@@ -38,24 +38,12 @@ public static class KeyActionCatalog
     private static readonly FrozenDictionary<KeyAction, KeyActionDescriptor> ByAction =
         All.ToFrozenDictionary(static d => d.Action);
 
-    private static readonly FrozenDictionary<FileCommand, KeyAction> ByFileCommand =
-        All.Where(static d => d.FileCommand is not null)
-           .ToFrozenDictionary(static d => d.FileCommand!.Value, static d => d.Action);
-
-    private static readonly FrozenDictionary<NavigationCommand, KeyAction> ByNavigationCommand =
-        All.Where(static d => d.NavigationCommand is not null)
-           .ToFrozenDictionary(static d => d.NavigationCommand!.Value, static d => d.Action);
-
     private static readonly FrozenSet<KeyGesture> NativeTextFieldEditingGestures = BuildNativeTextFieldEditingGestures();
 
     public static bool TryGetById(string id, [NotNullWhen(true)] out KeyActionDescriptor? descriptor) =>
         ById.TryGetValue(id, out descriptor);
 
     public static KeyActionDescriptor GetDescriptor(KeyAction action) => ByAction[action];
-
-    public static KeyAction GetAction(FileCommand command) => ByFileCommand[command];
-
-    public static KeyAction GetAction(NavigationCommand command) => ByNavigationCommand[command];
 
     public static string GetContextDisplayName(InputContext context) => context switch
     {

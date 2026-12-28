@@ -260,8 +260,8 @@ public class SettingsPathAndResetTests : IDisposable
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndAdvance)!.Value.Format().Should().Be("Shift+Down");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndRetreat)!.Value.Format().Should().Be("Shift+Up");
         loaded.KeyBindings.TryGetAction(InputContext.Pane, new KeyGesture(global::Terminal.Gui.Drivers.KeyCode.Insert), out _).Should().BeFalse();
-        loaded.KeyBindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Ctrl+N");
-        loaded.KeyBindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F5");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.NewFile)!.Value.Format().Should().Be("Ctrl+N");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("F5");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Quit)!.Value.Format().Should().Be("Ctrl+Q");
     }
 
