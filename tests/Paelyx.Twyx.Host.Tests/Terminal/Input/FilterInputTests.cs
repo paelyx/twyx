@@ -264,4 +264,35 @@ public sealed class FilterInputTests
         entries.Where(e => e.Action == KeyAction.Parent)
             .Should().ContainSingle().Which.Text.Should().NotContain("(Pane)");
     }
+
+    [Fact]
+    public void Resolve_DigitsFilterOutsideDriveSelectorAndSelectPositionInsideDriveSelector()
+    {
+        var bindings = TestSettings.DefaultBindings;
+        var digit2 = new Key(KeyCode.D2) { BaseLayoutKeyCode = KeyCode.D2, AssociatedText = "2" };
+        var digit0 = new Key(KeyCode.D0) { BaseLayoutKeyCode = KeyCode.D0, AssociatedText = "0" };
+
+        var paneResult = MainWindowInputResolver.Resolve(
+            digit2, bindings, AllCommands, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true,
+            isFilterActive: false, typeToFilter: true);
+        paneResult.Kind.Should().Be(MainWindowResolutionKind.FilterText);
+        paneResult.FilterText.Should().Be("2");
+
+        var filterResult = MainWindowInputResolver.Resolve(
+            digit0, bindings, AllCommands, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true,
+            isFilterActive: true, typeToFilter: true);
+        filterResult.Kind.Should().Be(MainWindowResolutionKind.FilterText);
+        filterResult.FilterText.Should().Be("0");
+
+        var selectorResult = MainWindowInputResolver.Resolve(
+            digit2, bindings, AllCommands, hasCoordinator: true, isSelectingDrive: true, canSelectDrive: true,
+            isFilterActive: true, typeToFilter: true);
+        selectorResult.Kind.Should().Be(MainWindowResolutionKind.SelectDriveByPosition);
+        selectorResult.DrivePosition.Should().Be(2);
+
+        var selectorZero = MainWindowInputResolver.Resolve(
+            digit0, bindings, AllCommands, hasCoordinator: true, isSelectingDrive: true, canSelectDrive: true,
+            isFilterActive: true, typeToFilter: true);
+        selectorZero.Kind.Should().Be(MainWindowResolutionKind.Swallowed);
+    }
 }

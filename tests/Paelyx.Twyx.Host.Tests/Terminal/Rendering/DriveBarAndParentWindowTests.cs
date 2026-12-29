@@ -543,6 +543,51 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         Buffer.Contents![1, layout.Left.X].Attribute.Should().Be(TerminalTheme.Default.Cursor);
     }
 
+    [Fact]
+    public async Task DriveBar_SelectByPositionInNarrowWindow_ScrollsFromStartOfFullListAndMatchesFullRedraw()
+    {
+        Resize(40, 10);
+        // 11 drives: C..M (positions 1..9 are C..K)
+        _drives = new([.. Enumerable.Range('C', 11).Select(c => new DriveEntry((char)c, $"{(char)c}:\\"))]);
+        await StartAndWaitForDrivesAsync();
+        DrawAndCompare();
+
+        var layout = PaneLayout.Create(new Rectangle(0, 0, 40, 10), showKeyHints: true);
+        var cells = Buffer.Contents!;
+        var theme = TerminalTheme.Default;
+
+        // Open selector on Left, move current pane right to D:\ to verify current vs selected rendering
+        await _session.BeginDriveSelectionAsync(PaneSide.Right);
+        Drain();
+        await _session.ConfirmDriveLetterAsync('D');
+        Drain();
+        await _session.BeginDriveSelectionAsync(PaneSide.Right);
+        Drain();
+        DrawAndCompare();
+
+        // Jump directly to position 9 (K:) -> scrolls right, current [D:] and selected ‹K:› stay accurate
+        _session.SelectDriveByPosition(9);
+        DrawAndCompare(Framed(layout.RightDriveBounds));
+        ReadRowText(cells, 0, layout.Right.X, layout.Right.Width).Should().Contain("‹K:›");
+        var kIndex = ReadRowText(cells, 0, layout.Right.X, layout.Right.Width).IndexOf("‹K:›", StringComparison.Ordinal);
+        AssertTextAndAttr(cells, 0, layout.Right.X + kIndex, "‹K:›", theme.ActiveDrive);
+
+        // Jump directly back to position 1 (C:) -> scrolls back to start of full list (not relative to visible slice)
+        _session.SelectDriveByPosition(1);
+        DrawAndCompare(Framed(layout.RightDriveBounds));
+        ReadRowText(cells, 0, layout.Right.X, layout.Right.Width).Should().Contain("‹C:›").And.Contain("[D:]");
+        var cIndex = ReadRowText(cells, 0, layout.Right.X, layout.Right.Width).IndexOf("‹C:›", StringComparison.Ordinal);
+        var dIndex = ReadRowText(cells, 0, layout.Right.X, layout.Right.Width).IndexOf("[D:]", StringComparison.Ordinal);
+        AssertTextAndAttr(cells, 0, layout.Right.X + cIndex, "‹C:›", theme.ActiveDrive);
+        AssertTextAndAttr(cells, 0, layout.Right.X + dIndex, "[D:]", theme.DriveFrame);
+
+        // Switch selector side directly to Left: only both drive bars become dirty
+        await _session.BeginDriveSelectionAsync(PaneSide.Left);
+        Drain();
+        DrawAndCompare(Framed(layout.LeftDriveBounds), Framed(layout.RightDriveBounds));
+        ReadRowText(cells, 0, layout.Left.X, layout.Left.Width).Should().Contain("‹C:›");
+    }
+
     private void Resize(int width, int height)
     {
         var driver = _app.Driver!;

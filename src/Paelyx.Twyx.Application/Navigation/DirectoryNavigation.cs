@@ -75,6 +75,19 @@ internal sealed class DirectoryNavigation
         return true;
     }
 
+    public bool SelectDriveByPosition(int position)
+    {
+        if (_driveSelectionSide is null || _drives.Failed || position is < 1 or > 9 || position > _drives.Drives.Length)
+            return false;
+
+        var targetLetter = _drives.Drives[position - 1].Letter;
+        if (_selectedDriveLetter == targetLetter)
+            return false;
+
+        _selectedDriveLetter = targetLetter;
+        return true;
+    }
+
     public bool CancelDriveSelection()
     {
         if (_driveSelectionSide is null)

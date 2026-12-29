@@ -9,7 +9,8 @@ internal readonly record struct MainWindowKeyResolution(
     PaneSide? DriveSide = null,
     int DriveDelta = 0,
     char? DriveLetter = null,
-    string? FilterText = null)
+    string? FilterText = null,
+    int DrivePosition = 0)
 {
     public bool IsHandled => Kind != MainWindowResolutionKind.Unhandled;
 }

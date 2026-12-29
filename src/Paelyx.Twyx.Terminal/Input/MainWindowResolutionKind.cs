@@ -8,6 +8,7 @@ internal enum MainWindowResolutionKind
     ShowKeybindings,
     BeginDriveSelection,
     MoveDriveSelection,
+    SelectDriveByPosition,
     ConfirmDriveSelection,
     ConfirmDriveLetter,
     CancelDriveSelection,

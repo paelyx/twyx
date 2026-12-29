@@ -176,6 +176,15 @@ public sealed class NavigationSession : IDisposable
             _onChanged?.Invoke();
     }
 
+    public void SelectDriveByPosition(int position)
+    {
+        if (_disposed || _loader is null)
+            return;
+
+        if (_navigation.SelectDriveByPosition(position))
+            _onChanged?.Invoke();
+    }
+
     public void CancelDriveSelection()
     {
         if (_disposed || _loader is null)
