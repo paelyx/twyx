@@ -337,7 +337,8 @@ public class ClipboardCopyTerminalTests
         app.Keyboard.KeyBindings.Clear();
         using var started = new ManualResetEventSlim();
         using var allowFinish = new ManualResetEventSlim();
-        var ops = new GatedCopyOperations(started, allowFinish);
+        using var finished = new ManualResetEventSlim();
+        var ops = new GatedCopyOperations(started, allowFinish, finished);
         using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("doc.txt", false)]));
         using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default)
         { App = app, Frame = new System.Drawing.Rectangle(0, 0, 80, 24) };
@@ -350,8 +351,10 @@ public class ClipboardCopyTerminalTests
 
         app.Invoke(() =>
         {
-            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Backspace));
-            app.Keyboard.RaiseKeyDownEvent(new Key((KeyCode)'2'));
+            var dialog = (DestinationDialog)app.TopRunnableView!;
+            dialog.InputField.Text = @"C:\Work\doc2.txt";
+            posted.TryTake(out var resolve, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            resolve!();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
         });
 
@@ -366,10 +369,11 @@ public class ClipboardCopyTerminalTests
 
         // Finish copy through coordinator (runs real HandleProgress(null) and HandleCompleted).
         allowFinish.Set();
-        posted.TryTake(out var onProgressNull, TimeSpan.FromSeconds(5)).Should().BeTrue();
-        posted.TryTake(out var onCompleted, TimeSpan.FromSeconds(5)).Should().BeTrue();
-        onProgressNull!();
-        onCompleted!();
+        finished.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        posted.TryTake(out var firstPost, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        firstPost!();
+        while (posted.TryTake(out var next, TimeSpan.FromMilliseconds(150)))
+            next();
 
         // Clipboard error stays visible instead of being overwritten by completion status.
         window.FooterText.Should().Be("Clipboard is busy. Try again.");
@@ -393,7 +397,8 @@ public class ClipboardCopyTerminalTests
         app.Keyboard.KeyBindings.Clear();
         using var started = new ManualResetEventSlim();
         using var allowFinish = new ManualResetEventSlim();
-        var ops = new GatedCopyOperations(started, allowFinish);
+        using var finished = new ManualResetEventSlim();
+        var ops = new GatedCopyOperations(started, allowFinish, finished);
         using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("doc.txt", false)]));
         using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default)
         { App = app, Frame = new System.Drawing.Rectangle(0, 0, 80, 24) };
@@ -406,8 +411,10 @@ public class ClipboardCopyTerminalTests
 
         app.Invoke(() =>
         {
-            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Backspace));
-            app.Keyboard.RaiseKeyDownEvent(new Key((KeyCode)'2'));
+            var dialog = (DestinationDialog)app.TopRunnableView!;
+            dialog.InputField.Text = @"C:\Work\doc2.txt";
+            posted.TryTake(out var resolve, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            resolve!();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
         });
 
@@ -572,7 +579,10 @@ public class ClipboardCopyTerminalTests
         }
     }
 
-    private sealed class GatedCopyOperations(ManualResetEventSlim started, ManualResetEventSlim allowFinish) : IFileOperations
+    private sealed class GatedCopyOperations(
+        ManualResetEventSlim started,
+        ManualResetEventSlim allowFinish,
+        ManualResetEventSlim? finished = null) : IFileOperations
     {
         public PathProbeKind ProbePath(string path) =>
             path.EndsWith("Work", StringComparison.OrdinalIgnoreCase) ? PathProbeKind.Directory : PathProbeKind.Missing;
@@ -589,6 +599,7 @@ public class ClipboardCopyTerminalTests
         {
             started.Set();
             allowFinish.Wait(TimeSpan.FromSeconds(5));
+            finished?.Set();
             return FileOperationResult.Success(FileOperationKind.Copy, sourcePath: s, targetPath: d);
         }
     }
