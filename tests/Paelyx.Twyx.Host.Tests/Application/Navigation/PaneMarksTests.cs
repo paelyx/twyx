@@ -659,6 +659,44 @@ public class PaneMarksTests
         session.Left.GetMarksSnapshot().Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task CollapseAll_RecomputesHiddenMarksAndKeepsExistingBatchSnapshotImmutable()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"D:\Work"] = new([new("src", true), new("README.md", false)]),
+            [@"D:\Work\src"] = new([new("Program.cs", false)])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\Work", (p, _) => fs[p]);
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        await session.ExecuteAsync(Expand); // src
+        Drain(posted);
+        await session.ExecuteAsync(Down); // Program.cs
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(Down); // README.md
+        await session.ExecuteAsync(ToggleMark);
+
+        var markVersionBefore = session.Left.MarkVersion;
+        var beforeBatch = Paelyx.Twyx.Application.Operations.FileOperationWorkflow.PlanTransfer(
+            session, Paelyx.Twyx.Application.Operations.FileOperationKind.Copy).Batch!;
+        beforeBatch.HiddenMarkCount.Should().Be(0);
+
+        await session.ExecuteAsync(CollapseAll);
+
+        session.Left.MarkVersion.Should().Be(markVersionBefore);
+        session.Left.MarkCount.Should().Be(2);
+        session.Left.HiddenMarkCount.Should().Be(1);
+        beforeBatch.Prepare(CancellationToken.None).HiddenMarkCount.Should().Be(0);
+
+        var afterBatch = Paelyx.Twyx.Application.Operations.FileOperationWorkflow.PlanTransfer(
+            session, Paelyx.Twyx.Application.Operations.FileOperationKind.Copy).Batch!;
+        afterBatch.Prepare(CancellationToken.None).HiddenMarkCount.Should().Be(1);
+    }
+
     private static void Drain(Queue<Action> posted)
     {
         while (posted.Count > 0)

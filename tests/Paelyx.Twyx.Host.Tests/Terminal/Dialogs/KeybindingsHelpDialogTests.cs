@@ -603,6 +603,8 @@ public class KeybindingsHelpDialogTests
         advanceLine.Should().Contain("Shift+Down").And.Contain("Toggle mark and move to next item").And.NotContain("Shift+Up").And.NotContain("Ins");
         var retreatLine = entries.Where(e => e.Action == KeyAction.ToggleMarkAndRetreat).Should().ContainSingle().Which.Text;
         retreatLine.Should().Contain("Shift+Up").And.Contain("Toggle mark and move to previous item").And.NotContain("Shift+Down");
+        var collapseAllLine = entries.Where(e => e.Action == KeyAction.CollapseAll).Should().ContainSingle().Which.Text;
+        collapseAllLine.Should().Contain("Shift+Left").And.Contain("Collapse all branches");
 
         // Legacy explicit Insert binding appears on ToggleMarkAndAdvance while ToggleMarkAndRetreat inherits Shift+Up
         var legacySettings = SettingsLoader.Parse("""

@@ -642,6 +642,12 @@ public sealed class DirectoryPane
         if (LoadingPath is not null)
             return null;
 
+        if (command == NavigationCommand.CollapseAll)
+        {
+            CollapseAllBranches(rows);
+            return null;
+        }
+
         OpenError = null;
         // Keep RefreshError visible across local cursor/scroll moves until an explicit refresh succeeds or directory changes.
 
@@ -1401,7 +1407,60 @@ public sealed class DirectoryPane
             return;
 
         var paneTarget = _projection.FromTreeRow(targetRow) ?? targetRow;
-        _viewport.MoveToAndEnsureVisible(paneTarget, EntryCount, EffectiveEntryRows(rows, HasParent));
+        FinishCollapse(paneTarget, rows);
+    }
+
+    private void CollapseAllBranches(int rows)
+    {
+        if (_tree is null || !_tree.HasExpandedBranches)
+            return;
+
+        int? treeRow;
+        if (_filter.IsActive)
+        {
+            var savedIndex = Cursor;
+            var origin = _filter.Clear();
+            if (savedIndex is int index)
+            {
+                treeRow = _projection.ToTreeRow(index);
+            }
+            else if (origin.ParentSelected && HasParent)
+            {
+                treeRow = null;
+            }
+            else if (origin.FullPath is { Length: > 0 } savedPath &&
+                     _tree.FindRowByPath(savedPath, origin.IsDirectory) is int savedRow)
+            {
+                treeRow = savedRow;
+            }
+            else
+            {
+                treeRow = _tree.Count > 0 ? Math.Clamp(origin.FallbackIndex ?? 0, 0, _tree.Count - 1) : null;
+            }
+
+            _projection.SetQuery("");
+            ViewVersion++;
+        }
+        else
+        {
+            treeRow = IsParentSelected ? null : Cursor;
+        }
+
+        if (!_tree.TryCollapseAll(treeRow, out var targetRow))
+            return;
+
+        OpenError = null;
+        FinishCollapse(targetRow, rows);
+        UserNavigationVersion++;
+    }
+
+    private void FinishCollapse(int? targetRow, int rows)
+    {
+        if (targetRow is int row)
+            _viewport.MoveToAndEnsureVisible(row, EntryCount, EffectiveEntryRows(rows > 0 ? rows : _viewport.ContentRows, HasParent));
+        else
+            _viewport.EnsureParentSelected();
+
         ContentVersion++;
         EnsureTreeSortScheduled();
     }

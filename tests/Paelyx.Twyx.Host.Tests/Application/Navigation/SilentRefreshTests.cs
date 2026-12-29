@@ -1173,6 +1173,38 @@ public class SilentRefreshTests
         pane.EntryAt(0).Entry.Name.Should().Be("new");
     }
 
+    [Fact]
+    public void CollapseAll_CancelsDescendantRefreshWhileKeepingRootRefreshActive()
+    {
+        var nav = new DirectoryNavigation(@"D:\root");
+        nav.InitialRead.Complete(new([new("src", true), new("README.md", false)]));
+        var pane = nav.Active;
+        nav.Execute(Expand, 10)!.Complete(new([new("App", true)]));
+        nav.Execute(Down, 10);
+        nav.Execute(Expand, 10)!.Complete(new([new("Program.cs", false)]));
+        nav.Execute(Down, 10); // Program.cs
+
+        var refreshes = pane.PrepareSilentRefresh(
+            new RefreshScope(new([@"D:\root", @"D:\root\src", @"D:\root\src\App"])),
+            _ => { });
+        var rootRefresh = refreshes.Single(r => r.Path == @"D:\root");
+        var srcRefresh = refreshes.Single(r => r.Path == @"D:\root\src");
+        var appRefresh = refreshes.Single(r => r.Path == @"D:\root\src\App");
+
+        nav.Execute(CollapseAll, 10);
+
+        rootRefresh.IsCancelled.Should().BeFalse();
+        srcRefresh.IsCancelled.Should().BeTrue();
+        appRefresh.IsCancelled.Should().BeTrue();
+        srcRefresh.Complete(new([new("App", true), new("late.cs", false)])).Should().BeFalse();
+        appRefresh.Complete(new([new("late2.cs", false)])).Should().BeFalse();
+
+        rootRefresh.Complete(new([new("src", true), new("new.txt", false), new("README.md", false)])).Should().BeTrue();
+        pane.EntryCount.Should().Be(3);
+        pane.EntryAt(0).IsExpanded.Should().BeFalse();
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("src");
+    }
+
     private static void Drain(Queue<Action> posted)
     {
         while (posted.Count > 0)

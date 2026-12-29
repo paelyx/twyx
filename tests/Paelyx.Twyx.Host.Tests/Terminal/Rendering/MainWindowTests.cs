@@ -780,6 +780,89 @@ public class MainWindowTests : IDisposable
         CompleteRead();
     }
 
+    [Fact]
+    public async Task Draw_CollapseAllMatchesFullRedrawAndUpdatesHiddenMarkHeaderAndEmptyBranch()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"C:\files"] = new([new("docs", true), new("empty", true), new("src", true), new("README.md", false)]),
+            [@"C:\files\docs"] = new([new("guide.md", false)]),
+            [@"C:\files\empty"] = new([]),
+            [@"C:\files\src"] = new([new("App", true)]),
+            [@"C:\files\src\App"] = new([new("Program.cs", false)])
+        };
+        using var session = new NavigationSession(@"C:\files", (path, _) => fs[path]);
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = _app };
+        using var reference = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = _app };
+        var posted = new Queue<Action>();
+
+        var driver = _app.Driver!;
+        driver.SetScreenSize(80, 14);
+        foreach (var w in new[] { window, reference })
+        {
+            w.Frame = driver.Screen;
+            w.Layout();
+        }
+
+        await session.StartAsync(posted.Enqueue, window.NavigationChanged);
+        posted.Dequeue()();
+        window.SetClipToScreen();
+        window.Draw();
+
+        // Expand empty folder first, verify CollapseAll redraw matches full redraw even when count/cursor/top stay identical
+        await session.ExecuteAsync(Down); // empty
+        await session.ExecuteAsync(Expand);
+        posted.Dequeue()();
+        ComparePair(window, reference);
+
+        await session.ExecuteAsync(CollapseAll);
+        ComparePair(window, reference);
+        session.Left.EntryAt(1).BranchState.Should().Be(BranchState.Collapsed);
+
+        // Expand docs, src, src\App, mark Program.cs and README.md, then CollapseAll
+        await session.ExecuteAsync(Up); // docs
+        await session.ExecuteAsync(Expand);
+        posted.Dequeue()();
+        await session.ExecuteAsync(Down); // guide.md
+        await session.ExecuteAsync(Down); // empty
+        await session.ExecuteAsync(Down); // src
+        await session.ExecuteAsync(Expand);
+        posted.Dequeue()();
+        await session.ExecuteAsync(Down); // App
+        await session.ExecuteAsync(Expand);
+        posted.Dequeue()();
+        await session.ExecuteAsync(Down); // Program.cs
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(Down); // README.md
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(Up); // Program.cs
+        ComparePair(window, reference);
+
+        await session.ExecuteAsync(CollapseAll);
+        ComparePair(window, reference);
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("src");
+        session.Left.MarkCount.Should().Be(2);
+        session.Left.HiddenMarkCount.Should().Be(1);
+    }
+
+    private void ComparePair(MainWindow actualWindow, MainWindow referenceWindow)
+    {
+        var buffer = Buffer;
+        var actual = buffer.Contents!;
+        actualWindow.SetClipToScreen();
+        actualWindow.Draw();
+
+        buffer.ClearContents();
+        referenceWindow.SetNeedsDraw();
+        referenceWindow.SetClipToScreen();
+        referenceWindow.Draw();
+        var expected = buffer.Contents!;
+        buffer.Contents = actual;
+        for (var y = 0; y < buffer.Rows; y++)
+            for (var x = 0; x < buffer.Cols; x++)
+                (actual[y, x].Grapheme, actual[y, x].Attribute).Should().Be((expected[y, x].Grapheme, expected[y, x].Attribute), $"Cell ({x}, {y})");
+    }
+
     private void Resize(int width, int height)
     {
         var driver = _app.Driver!;

@@ -18,6 +18,7 @@ public enum KeyAction
     Parent,
     Expand,
     Collapse,
+    CollapseAll,
     BranchUp,
     BranchDown,
     Refresh,

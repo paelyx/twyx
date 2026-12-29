@@ -49,7 +49,7 @@ public class KeyboardInputTests
     [InlineData(KeyCode.Tab, NavigationCommand.SwitchPane, null)]
     [InlineData(KeyCode.Enter, NavigationCommand.Open, null)]
     [InlineData(KeyCode.CursorRight, NavigationCommand.Expand, null)]
-    [InlineData(KeyCode.CursorLeft, NavigationCommand.Collapse, null)]
+    [InlineData(KeyCode.CursorLeft, NavigationCommand.Collapse, NavigationCommand.CollapseAll)]
     [InlineData(KeyCode.Backspace, NavigationCommand.Parent, null)]
     public void DefaultBindings_MapUnmodifiedNavigationKeysAndRejectExtraModifiers(
         KeyCode code,

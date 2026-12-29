@@ -25,6 +25,7 @@ internal sealed class DirectoryTree
     public BranchNode Root => _root;
     public DirectoryListing Listing => _root.Listing!;
     public int Count => _index.Count;
+    public bool HasExpandedBranches => _index.HasExpandedBranches;
     private bool IsFlat => _root.Children.Count == 0;
 
     public PaneEntry EntryAt(int row)
@@ -236,6 +237,54 @@ internal sealed class DirectoryTree
         target.Parent!.RemoveChild(target);
         _index.Rebuild(_root);
         return true;
+    }
+
+    public bool TryCollapseAll(int? row, out int? targetRow)
+    {
+        targetRow = row;
+        if (!_index.HasExpandedBranches)
+            return false;
+
+        if (row is int currentRow)
+        {
+            var (owner, entryIndex) = _index.Locate(currentRow, _root);
+            targetRow = owner == _root
+                ? entryIndex
+                : TopLevelBranch(owner).IndexInParent;
+        }
+        else
+        {
+            targetRow = null;
+        }
+
+        var children = _root.Children;
+        var write = 0;
+        for (var i = 0; i < children.Count; i++)
+        {
+            var child = children[i];
+            if (child.IsExpanded)
+            {
+                child.CancelAndDetach();
+                continue;
+            }
+
+            children[write++] = child;
+        }
+
+        if (write < children.Count)
+            children.RemoveRange(write, children.Count - write);
+
+        _index.Rebuild(_root);
+        return true;
+    }
+
+    private BranchNode TopLevelBranch(BranchNode node)
+    {
+        var current = node;
+        while (current.Parent is { } parent && parent != _root)
+            current = parent;
+
+        return current;
     }
 
     public bool TryCompleteBranch(
