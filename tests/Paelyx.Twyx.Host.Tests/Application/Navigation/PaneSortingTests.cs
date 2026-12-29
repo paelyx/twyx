@@ -773,6 +773,47 @@ public class PaneSortingTests
         public void Dispose() => Session.Dispose();
     }
 
+    [Fact]
+    public async Task CollapseAll_WithMixedFilesAndFoldersSortedByDateOrSize_SelectsExactRootFolderAndIgnoresStaleSort()
+    {
+        var data = new Builder()
+            .WithRootListing(
+                DirEntry("alpha", BaseTime.AddDays(1)),
+                FileEntry("big.bin", 500, BaseTime.AddDays(3)),
+                DirEntry("beta", BaseTime.AddDays(2)),
+                FileEntry("small.bin", 10, BaseTime))
+            .WithListing(Path.Combine(Builder.RootPath, "alpha"), FileEntry("a.txt", 5, BaseTime))
+            .WithListing(Path.Combine(Builder.RootPath, "beta"), DirEntry("nested", BaseTime))
+            .WithListing(Path.Combine(Builder.RootPath, "beta", "nested"), FileEntry("deep.txt", 1, BaseTime));
+        using var harness = await PrepareAsync(data);
+        var pane = harness.Session.Left;
+
+        // Sort by Date descending -> big.bin, beta, alpha, small.bin (folders mixed with files)
+        await harness.ExecuteAndDrainAsync(SortByDate);
+        harness.EntryNames(pane).Should().Equal("big.bin", "beta", "alpha", "small.bin");
+
+        await harness.MoveToNameAsync("alpha");
+        await harness.ExecuteAndDrainAsync(Expand);
+        await harness.MoveToNameAsync("beta");
+        await harness.ExecuteAndDrainAsync(Expand);
+        await harness.MoveToNameAsync("nested");
+        await harness.ExecuteAndDrainAsync(Expand);
+        await harness.MoveToNameAsync("deep.txt");
+
+        // Trigger a background sort to Size ↓ without draining, then CollapseAll immediately
+        await harness.Session.ExecuteAsync(SortBySize);
+        await harness.Session.ExecuteAsync(CollapseAll);
+        await harness.DrainUntilAsync(() => harness.EntryNames(pane).SequenceEqual(["big.bin", "small.bin", "alpha", "beta"]));
+
+        // No expanded branches should be resurrected by the stale sort, and final sort is Size ↓
+        pane.Sort.Should().Be(new PaneSort(PaneSortColumn.Size, SortDirection.Descending));
+        pane.EntryCount.Should().Be(4);
+        Enumerable.Range(0, pane.EntryCount).Select(pane.EntryAt).Should().OnlyContain(e => !e.IsExpanded && e.Depth == 0);
+        harness.EntryNames(pane).Should().Equal("big.bin", "small.bin", "alpha", "beta");
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("beta");
+        harness.ReadCalls.Should().Be(4); // root + alpha + beta + nested
+    }
+
     private sealed class Builder
     {
         public const string RootPath = @"D:\Root";

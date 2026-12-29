@@ -107,7 +107,7 @@ public static class KeyActionCatalog
     {
         const InputContext PaneOrFilter = InputContext.Pane | InputContext.Filter;
 
-        var list = new List<KeyActionDescriptor>(91)
+        var list = new List<KeyActionDescriptor>(92)
         {
             // General
             new(KeyAction.ShowKeybindings, "showKeybindings", "Show keyboard shortcuts", InputContext.All, KeyHelpGroup.General, HintLabel: "Help", HintCompactLabel: "Help", HintShortLabel: "Help"),
@@ -125,6 +125,7 @@ public static class KeyActionCatalog
             new(KeyAction.Parent, "parent", "Go to parent folder", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Parent),
             new(KeyAction.Expand, "expand", "Expand folder branch", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Expand),
             new(KeyAction.Collapse, "collapse", "Collapse folder branch", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Collapse),
+            new(KeyAction.CollapseAll, "collapseAll", "Collapse all branches", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.CollapseAll),
             new(KeyAction.BranchUp, "branchUp", "Jump to previous branch", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.BranchUp),
             new(KeyAction.BranchDown, "branchDown", "Jump to next branch", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.BranchDown),
             new(KeyAction.Refresh, "refresh", "Refresh pane or retry", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Refresh),

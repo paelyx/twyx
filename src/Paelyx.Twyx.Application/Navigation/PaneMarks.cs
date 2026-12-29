@@ -318,6 +318,9 @@ internal sealed class PaneMarks
         if (_byExactPath.Count == 0)
             return ([], null);
 
+        if (tree is not null && !tree.HasExpandedBranches)
+            return PartitionFlatTreeMarks(tree.Root);
+
         var hiddenIds = new HashSet<long>(Count);
         var byParent = new Dictionary<string, Dictionary<string, PaneMark>>(StringComparer.Ordinal);
         foreach (var mark in _byExactPath.Values)
@@ -374,6 +377,73 @@ internal sealed class PaneMarks
 
         hiddenIds.TrimExcess();
         return ([.. visibleMarks], hiddenIds);
+    }
+
+    private ((long Id, string Name)[] VisibleMarks, IReadOnlySet<long>? HiddenIds) PartitionFlatTreeMarks(BranchNode root)
+    {
+        var hiddenIds = new HashSet<long>(Count);
+        if (!root.IsAttached || root.Listing is not { Error: null } listing)
+        {
+            foreach (var mark in _byExactPath.Values)
+                hiddenIds.Add(mark.Id);
+            return ([], hiddenIds);
+        }
+
+        var normRoot = PathComparison.Normalize(root.Path);
+        Dictionary<string, PaneMark>? directChildren = null;
+
+        foreach (var mark in _byExactPath.Values)
+        {
+            hiddenIds.Add(mark.Id);
+            if (!IsDirectChild(mark.NormalizedPath, normRoot))
+                continue;
+
+            directChildren ??= new Dictionary<string, PaneMark>(StringComparer.Ordinal);
+            directChildren[mark.Name] = mark;
+        }
+
+        if (directChildren is null)
+            return ([], hiddenIds);
+
+        var visibleMarks = new List<(long Id, string Name)>(directChildren.Count);
+        var remaining = directChildren.Count;
+        foreach (var entry in listing.Entries)
+        {
+            if (!directChildren.TryGetValue(entry.Name, out var mark) || mark.IsDirectory != entry.IsDirectory)
+                continue;
+
+            hiddenIds.Remove(mark.Id);
+            visibleMarks.Add((mark.Id, entry.Name));
+            if (--remaining == 0)
+                break;
+        }
+
+        if (hiddenIds.Count == 0)
+            return ([.. visibleMarks], null);
+
+        if (hiddenIds.Count < Count / 2)
+            hiddenIds.TrimExcess();
+
+        return ([.. visibleMarks], hiddenIds);
+    }
+
+    private static bool IsDirectChild(string normalizedPath, string normalizedParent)
+    {
+        if (normalizedPath.Length <= normalizedParent.Length ||
+            !normalizedPath.StartsWith(normalizedParent, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        int start;
+        if (normalizedParent.EndsWith('\\'))
+            start = normalizedParent.Length;
+        else if (normalizedPath[normalizedParent.Length] == '\\')
+            start = normalizedParent.Length + 1;
+        else
+            return false;
+
+        return start < normalizedPath.Length && normalizedPath.IndexOf('\\', start) < 0;
     }
 
     private static bool TrySplitUnderParent(string normalizedPath, string normalizedParent, out string childName, out string remainder)

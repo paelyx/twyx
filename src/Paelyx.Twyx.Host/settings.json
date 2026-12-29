@@ -14,6 +14,7 @@
         "parent": "Backspace",
         "expand": "Right",
         "collapse": "Left",
+        "collapseAll": "Shift+Left",
         "branchUp": "Ctrl+Up",
         "branchDown": "Ctrl+Down",
         "refresh": "Ctrl+R",

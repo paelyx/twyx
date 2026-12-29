@@ -512,23 +512,29 @@ public sealed class DirectoryPane
         // While a transition read is in flight, HasParent is false; check the restored tree's parent path.
         var hasParent = !string.IsNullOrEmpty(_parentPath);
         var entryRows = EffectiveEntryRows(rows > 0 ? rows : _viewport.ContentRows, hasParent);
-        if (origin.ParentSelected && hasParent)
+        if (ResolveFilterOriginRow(origin, hasParent) is not int targetRow)
         {
             _viewport.EnsureParentSelected();
             return;
         }
 
+        _viewport.SetSelection(targetRow, origin.Top);
+        _viewport.EnsureVisible(_tree.Count, entryRows);
+    }
+
+    private int? ResolveFilterOriginRow(PaneFilterState.SavedOrigin origin, bool hasParent)
+    {
+        if (_tree is null || _tree.Count == 0)
+            return null;
+
+        if (origin.ParentSelected && hasParent)
+            return null;
+
         if (origin.FullPath is { Length: > 0 } savedPath &&
             _tree.FindRowByPath(savedPath, origin.IsDirectory) is int savedRow)
-        {
-            _viewport.SetSelection(savedRow, origin.Top);
-            _viewport.EnsureVisible(_tree.Count, entryRows);
-            return;
-        }
+            return savedRow;
 
-        var fallbackRow = Math.Clamp(origin.FallbackIndex ?? 0, 0, _tree.Count - 1);
-        _viewport.SetSelection(fallbackRow, origin.Top);
-        _viewport.EnsureVisible(_tree.Count, entryRows);
+        return Math.Clamp(origin.FallbackIndex ?? 0, 0, _tree.Count - 1);
     }
 
     internal bool ApplyPathRewrites(PathRewriteIndex index, long lastId = long.MaxValue)
@@ -641,6 +647,12 @@ public sealed class DirectoryPane
 
         if (LoadingPath is not null)
             return null;
+
+        if (command == NavigationCommand.CollapseAll)
+        {
+            CollapseAllBranches(rows);
+            return null;
+        }
 
         OpenError = null;
         // Keep RefreshError visible across local cursor/scroll moves until an explicit refresh succeeds or directory changes.
@@ -1401,7 +1413,46 @@ public sealed class DirectoryPane
             return;
 
         var paneTarget = _projection.FromTreeRow(targetRow) ?? targetRow;
-        _viewport.MoveToAndEnsureVisible(paneTarget, EntryCount, EffectiveEntryRows(rows, HasParent));
+        FinishCollapse(paneTarget, rows);
+    }
+
+    private void CollapseAllBranches(int rows)
+    {
+        if (_tree is null || !_tree.HasExpandedBranches)
+            return;
+
+        int? treeRow;
+        if (_filter.IsActive)
+        {
+            var savedIndex = Cursor;
+            var origin = _filter.Clear();
+            treeRow = savedIndex is int index
+                ? _projection.ToTreeRow(index)
+                : ResolveFilterOriginRow(origin, !string.IsNullOrEmpty(_parentPath));
+
+            _projection.SetQuery("");
+            ViewVersion++;
+        }
+        else
+        {
+            treeRow = IsParentSelected ? null : Cursor;
+        }
+
+        if (!_tree.TryCollapseAll(treeRow, out var targetRow))
+            return;
+
+        OpenError = null;
+        FinishCollapse(targetRow, rows);
+        UserNavigationVersion++;
+    }
+
+    private void FinishCollapse(int? targetRow, int rows)
+    {
+        if (targetRow is int row)
+            _viewport.MoveToAndEnsureVisible(row, EntryCount, EffectiveEntryRows(rows > 0 ? rows : _viewport.ContentRows, HasParent));
+        else
+            _viewport.EnsureParentSelected();
+
         ContentVersion++;
         EnsureTreeSortScheduled();
     }

@@ -13,6 +13,7 @@ public enum NavigationCommand
     Parent,
     Expand,
     Collapse,
+    CollapseAll,
     BranchUp,
     BranchDown,
     Refresh,

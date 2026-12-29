@@ -424,4 +424,55 @@ public class KeyBindingsTests
         explicitConflict.GetGestures(InputContext.Pane, KeyAction.ToggleMarkAndAdvance).Should().BeEmpty();
         explicitConflict.GetGestures(InputContext.Pane, KeyAction.ToggleMarkAndRetreat).Should().BeEmpty();
     }
+
+    [Fact]
+    public void Build_CollapseAllSupportsInheritanceRemapArrayNullDisableConflictsAndContextIsolation()
+    {
+        var defaults = TestSettings.DefaultBindings;
+        defaults.GetPrimaryGesture(InputContext.Pane, KeyAction.CollapseAll)!.Value.Format().Should().Be("Shift+Left");
+        defaults.GetPrimaryGesture(InputContext.Filter, KeyAction.CollapseAll)!.Value.Format().Should().Be("Shift+Left");
+        ResolveNavigation(defaults, new Key(KeyCode.CursorLeft | KeyCode.ShiftMask)).Should().Be(NavigationCommand.CollapseAll);
+        ResolveNavigation(defaults, new Key(KeyCode.CursorLeft)).Should().Be(NavigationCommand.Collapse);
+        MainWindowInputResolver.Resolve(
+            new Key(KeyCode.CursorLeft | KeyCode.ShiftMask),
+            defaults,
+            AllFileCommands,
+            hasCoordinator: true,
+            isSelectingDrive: false,
+            canSelectDrive: true,
+            isFilterActive: true,
+            typeToFilter: true).Navigation.Should().Be(NavigationCommand.CollapseAll);
+
+        // Must NOT leak into non-pane contexts (text fields keep Shift+Left selection)
+        defaults.TryGetAction(InputContext.DriveSelector, new Key(KeyCode.CursorLeft | KeyCode.ShiftMask), out _).Should().BeFalse();
+        defaults.TryGetAction(InputContext.DialogTextField, new Key(KeyCode.CursorLeft | KeyCode.ShiftMask), out _).Should().BeFalse();
+        defaults.TryGetAction(InputContext.DialogButton, new Key(KeyCode.CursorLeft | KeyCode.ShiftMask), out _).Should().BeFalse();
+        defaults.TryGetAction(InputContext.DialogList, new Key(KeyCode.CursorLeft | KeyCode.ShiftMask), out _).Should().BeFalse();
+        defaults.TryGetAction(InputContext.GoToPath, new Key(KeyCode.CursorLeft | KeyCode.ShiftMask), out _).Should().BeFalse();
+
+        // Legacy config omitting collapseAll inherits Shift+Left while preserving collapse
+        var legacy = TestSettings.WithKeybindings("""{ "collapse": "Alt+Left" }""", out var legacyWarning);
+        legacyWarning.Should().BeNull();
+        legacy.GetPrimaryGesture(InputContext.Pane, KeyAction.Collapse)!.Value.Format().Should().Be("Alt+Left");
+        legacy.GetPrimaryGesture(InputContext.Pane, KeyAction.CollapseAll)!.Value.Format().Should().Be("Shift+Left");
+
+        // Remapping with array and disabling with null removes old Shift+Left trigger
+        var remapped = TestSettings.WithKeybindings("""{ "collapseAll": ["Alt+H", "Ctrl+Shift+Left"] }""", out var remapWarning);
+        remapWarning.Should().BeNull();
+        remapped.GetGestures(InputContext.Pane, KeyAction.CollapseAll).Select(g => g.Format()).Should().Equal("Alt+H", "Ctrl+Shift+Left");
+        remapped.TryGetAction(InputContext.Pane, new Key(KeyCode.CursorLeft | KeyCode.ShiftMask), out _).Should().BeFalse();
+
+        var disabled = TestSettings.WithKeybindings("""{ "collapseAll": null }""", out var disableWarning);
+        disableWarning.Should().BeNull();
+        disabled.GetGestures(InputContext.Pane, KeyAction.CollapseAll).Should().BeEmpty();
+        disabled.TryGetAction(InputContext.Pane, new Key(KeyCode.CursorLeft | KeyCode.ShiftMask), out _).Should().BeFalse();
+        disabled.GetPrimaryGesture(InputContext.Pane, KeyAction.Collapse)!.Value.Format().Should().Be("Left");
+
+        // Explicit user binding on Shift+Left wins over inherited collapseAll with a warning
+        var conflict = TestSettings.WithKeybindings("""{ "collapse": "Shift+Left" }""", out var conflictWarning);
+        conflictWarning.Should().NotBeNull();
+        conflictWarning!.Reason.Should().ContainAll("Pane", "Shift+Left", "collapse", "collapseAll", "--reset-keybindings");
+        conflict.GetPrimaryGesture(InputContext.Pane, KeyAction.Collapse)!.Value.Format().Should().Be("Shift+Left");
+        conflict.GetGestures(InputContext.Pane, KeyAction.CollapseAll).Should().BeEmpty();
+    }
 }
