@@ -35,6 +35,8 @@
         "recycle": "Del",
         "deletePermanently": "Shift+Del",
         "newFile": "Ctrl+N",
+        "copyFullPath": "Alt+Shift+C",
+        "copyName": "Ctrl+Shift+C",
         "cancelOperation": "Esc",
         "filterBackspace": "Backspace",
         "filterClear": "Esc",

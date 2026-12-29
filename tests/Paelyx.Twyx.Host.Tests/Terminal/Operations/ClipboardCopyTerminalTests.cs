@@ -1,0 +1,615 @@
+using System.Collections.Concurrent;
+using FluentAssertions;
+using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Application.Operations;
+using Paelyx.Twyx.Host.Settings;
+using Paelyx.Twyx.Host.Tests.Infrastructure;
+using Paelyx.Twyx.Terminal;
+using Paelyx.Twyx.Terminal.Dialogs;
+using Paelyx.Twyx.Terminal.Input;
+using Paelyx.Twyx.Terminal.Operations;
+using Paelyx.Twyx.Terminal.Rendering;
+using Paelyx.Twyx.Terminal.Runtime;
+using Paelyx.Twyx.Terminal.Settings;
+using Terminal.Gui.Drivers;
+using Terminal.Gui.Input;
+using Terminal.Gui.Time;
+using Xunit;
+using GuiApplication = Terminal.Gui.App.Application;
+
+namespace Paelyx.Twyx.Host.Tests.Terminal.Operations;
+
+[Collection(nameof(HeadlessTerminal))]
+public class ClipboardCopyTerminalTests
+{
+    private static readonly HashSet<FileCommand> CopyCommands =
+    [
+        FileCommand.CopyFullPath,
+        FileCommand.CopyName
+    ];
+
+    private static readonly HashSet<FileCommand> AllBarCommands =
+    [
+        FileCommand.Rename,
+        FileCommand.Copy,
+        FileCommand.Move,
+        FileCommand.NewFolder,
+        FileCommand.Recycle,
+        FileCommand.DeletePermanently,
+        FileCommand.NewFile,
+        FileCommand.GoToPath,
+        FileCommand.CopyFullPath,
+        FileCommand.CopyName
+    ];
+
+    [Theory]
+    [InlineData(ClipboardCopyKind.FullPath, ClipboardWriteResult.Success, "Path copied")]
+    [InlineData(ClipboardCopyKind.Name, ClipboardWriteResult.Success, "Name copied")]
+    [InlineData(ClipboardCopyKind.FullPath, ClipboardWriteResult.Busy, "Clipboard is busy. Try again.")]
+    [InlineData(ClipboardCopyKind.Name, ClipboardWriteResult.Busy, "Clipboard is busy. Try again.")]
+    [InlineData(ClipboardCopyKind.FullPath, ClipboardWriteResult.Unavailable, "Clipboard is unavailable.")]
+    [InlineData(ClipboardCopyKind.Name, ClipboardWriteResult.Unavailable, "Clipboard is unavailable.")]
+    public void Formatter_ProducesExactEnglishMessages(ClipboardCopyKind kind, ClipboardWriteResult result, string expected)
+    {
+        ClipboardMessageFormatter.FormatOutcome(new ClipboardCopyOutcome(kind, result)).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Resolver_MapsPhysicalShortcutsInPaneAndFilterAcrossLayoutsWithoutCoordinator(bool filterActive)
+    {
+        var bindings = TestSettings.DefaultBindings;
+
+        // Alt+Shift+C (EN and RU AssociatedText) -> CopyFullPath.
+        var altShiftCEn = new Key(KeyCode.C | KeyCode.AltMask | KeyCode.ShiftMask) { AssociatedText = "C" };
+        var altShiftCRu = new Key(KeyCode.C | KeyCode.AltMask | KeyCode.ShiftMask) { AssociatedText = "С" };
+        MainWindowInputResolver.Resolve(altShiftCEn, bindings, CopyCommands, hasCoordinator: false, isSelectingDrive: false, canSelectDrive: true, filterActive, typeToFilter: true)
+            .Should().Be(new MainWindowKeyResolution(MainWindowResolutionKind.FileCommand, FileCommand: FileCommand.CopyFullPath));
+        MainWindowInputResolver.Resolve(altShiftCRu, bindings, CopyCommands, hasCoordinator: false, isSelectingDrive: false, canSelectDrive: true, filterActive, typeToFilter: true)
+            .Should().Be(new MainWindowKeyResolution(MainWindowResolutionKind.FileCommand, FileCommand: FileCommand.CopyFullPath));
+
+        // Ctrl+Shift+C (EN and RU AssociatedText) -> CopyName.
+        var ctrlShiftCEn = new Key(KeyCode.C | KeyCode.CtrlMask | KeyCode.ShiftMask) { AssociatedText = "C" };
+        var ctrlShiftCRu = new Key(KeyCode.C | KeyCode.CtrlMask | KeyCode.ShiftMask) { AssociatedText = "С" };
+        MainWindowInputResolver.Resolve(ctrlShiftCEn, bindings, CopyCommands, hasCoordinator: false, isSelectingDrive: false, canSelectDrive: true, filterActive, typeToFilter: true)
+            .Should().Be(new MainWindowKeyResolution(MainWindowResolutionKind.FileCommand, FileCommand: FileCommand.CopyName));
+        MainWindowInputResolver.Resolve(ctrlShiftCRu, bindings, CopyCommands, hasCoordinator: false, isSelectingDrive: false, canSelectDrive: true, filterActive, typeToFilter: true)
+            .Should().Be(new MainWindowKeyResolution(MainWindowResolutionKind.FileCommand, FileCommand: FileCommand.CopyName));
+
+        // Plain c / Shift+C remain filter text input.
+        var plainC = new Key(KeyCode.C) { AssociatedText = "c" };
+        var shiftCRu = new Key(KeyCode.C | KeyCode.ShiftMask) { AssociatedText = "С" };
+        MainWindowInputResolver.Resolve(plainC, bindings, CopyCommands, hasCoordinator: false, isSelectingDrive: false, canSelectDrive: true, filterActive, typeToFilter: true)
+            .Should().Be(new MainWindowKeyResolution(MainWindowResolutionKind.FilterText, FilterText: "c"));
+        MainWindowInputResolver.Resolve(shiftCRu, bindings, CopyCommands, hasCoordinator: false, isSelectingDrive: false, canSelectDrive: true, filterActive, typeToFilter: true)
+            .Should().Be(new MainWindowKeyResolution(MainWindowResolutionKind.FilterText, FilterText: "С"));
+
+        // Drive selector does NOT trigger copy commands.
+        MainWindowInputResolver.Resolve(altShiftCEn, bindings, CopyCommands, hasCoordinator: true, isSelectingDrive: true, canSelectDrive: true)
+            .Kind.Should().Be(MainWindowResolutionKind.Swallowed);
+        MainWindowInputResolver.Resolve(ctrlShiftCEn, bindings, CopyCommands, hasCoordinator: true, isSelectingDrive: true, canSelectDrive: true)
+            .Kind.Should().Be(MainWindowResolutionKind.Swallowed);
+    }
+
+    [Fact]
+    public void Settings_LegacyRemapArrayDisableAndConflictsWorkForCopyCommands()
+    {
+        // Legacy file without copyFullPath / copyName inherits shipped defaults.
+        var legacy = SettingsLoader.Parse("""{ "schemaVersion": 1, "keybindings": { "copy": "F5" } }""", @"C:\cfg\settings.json");
+        legacy.Warning.Should().BeNull();
+        legacy.KeyBindings.GetGestures(InputContext.Pane, KeyAction.CopyFullPath).Select(g => g.Format()).Should().Equal("Alt+Shift+C");
+        legacy.KeyBindings.GetGestures(InputContext.Filter, KeyAction.CopyName).Select(g => g.Format()).Should().Equal("Ctrl+Shift+C");
+
+        // Array of shortcuts and null disable.
+        var custom = SettingsLoader.Parse("""
+            {
+              "schemaVersion": 1,
+              "keybindings": {
+                "copyFullPath": ["F9", "Alt+Shift+P"],
+                "copyName": null
+              }
+            }
+            """, @"C:\cfg\settings.json");
+        custom.Warning.Should().BeNull();
+        custom.KeyBindings.GetGestures(InputContext.Pane, KeyAction.CopyFullPath).Select(g => g.Format()).Should().Equal("F9", "Alt+Shift+P");
+        custom.KeyBindings.GetGestures(InputContext.Pane, KeyAction.CopyName).Should().BeEmpty();
+        TerminalApp.IsCopyActionAvailable(custom.KeyBindings, CopyCommands, InputContext.Pane, KeyAction.CopyFullPath, FileCommand.CopyFullPath).Should().BeTrue();
+        TerminalApp.IsCopyActionAvailable(custom.KeyBindings, CopyCommands, InputContext.Pane, KeyAction.CopyName, FileCommand.CopyName).Should().BeFalse();
+
+        // Explicit conflict disables the disputed key in Pane and Filter with a warning.
+        var conflict = SettingsLoader.Parse("""
+            {
+              "schemaVersion": 1,
+              "keybindings": {
+                "copyFullPath": "F8",
+                "copyName": "F8"
+              }
+            }
+            """, @"C:\cfg\settings.json");
+        conflict.Warning.Should().NotBeNull();
+        conflict.KeyBindings.GetGestures(InputContext.Pane, KeyAction.CopyFullPath).Should().BeEmpty();
+        conflict.KeyBindings.GetGestures(InputContext.Pane, KeyAction.CopyName).Should().BeEmpty();
+        conflict.KeyBindings.GetGestures(InputContext.Filter, KeyAction.CopyFullPath).Should().BeEmpty();
+        conflict.KeyBindings.GetGestures(InputContext.Filter, KeyAction.CopyName).Should().BeEmpty();
+
+        // Reset restores both defaults while preserving unrelated sections.
+        var dir = Directory.CreateTempSubdirectory("twyx-copy-reset-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "settings.json");
+            File.WriteAllText(path, """{ "schemaVersion": 1, "keybindings": { "copyFullPath": "F9", "copyName": null }, "ui": { "showKeyHints": false } }""");
+            var env = SettingsPathEnvironment.ForTest(dir.FullName, dir.FullName, dir.FullName);
+            var reset = KeybindingsResetter.Reset(env);
+            reset.Succeeded.Should().BeTrue();
+            reset.SettingsPath.Should().Be(path);
+            var reloaded = SettingsLoader.Parse(File.ReadAllText(path), path);
+            reloaded.Warning.Should().BeNull();
+            reloaded.ShowKeyHints.Should().BeFalse();
+            reloaded.KeyBindings.GetGestures(InputContext.Pane, KeyAction.CopyFullPath).Select(g => g.Format()).Should().Equal("Alt+Shift+C");
+            reloaded.KeyBindings.GetGestures(InputContext.Pane, KeyAction.CopyName).Select(g => g.Format()).Should().Equal("Ctrl+Shift+C");
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void KeyHints_IncludeConfiguredCopyBindingsAndPrioritizeOperationsOn80Columns()
+    {
+        var wide = FormatHints(TestSettings.DefaultBindings, AllBarCommands, 280);
+        wide.Should().Contain("Alt+Shift+C Copy path").And.Contain("Ctrl+Shift+C Copy name");
+
+        var compact80 = FormatHints(TestSettings.DefaultBindings, AllBarCommands, 80);
+        compact80.Should().Be(" F2 Ren F5 Cp F6 Mv F7 Folder Del Rec Shift+Del Del Ctrl+N File Ctrl+L Path");
+
+        var custom = TestSettings.WithKeybindings("""{ "copyFullPath": "F9", "copyName": null }""", out var warning);
+        warning.Should().BeNull();
+        var customWide = FormatHints(custom, AllBarCommands, 280);
+        customWide.Should().Contain("F9 Copy path").And.NotContain("Copy name").And.NotContain("Alt+Shift+C");
+    }
+
+    [Fact]
+    public void FooterStatus_ShowsClipboardOutcomeWhenKeyHintsHiddenAndRestoresProgress()
+    {
+        var time = new VirtualTimeProvider();
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create(time).Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        var settings = TestSettings.Default with { ShowKeyHints = false };
+        using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("doc.txt", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, settings)
+        { App = app, Frame = new System.Drawing.Rectangle(0, 0, 80, 24) };
+
+        using var footer = new FooterStatusController(app, session, window, settings);
+        var progress = new FileOperationProgress(FileOperationKind.Copy, FileOperationPhase.Copying, "big.bin", BytesProcessed: 50, TotalBytes: 100);
+        footer.SetProgress(progress);
+        window.FooterText.Should().StartWith("Copy  big.bin");
+
+        footer.ShowTransient(ClipboardMessageFormatter.FormatOutcome(new(ClipboardCopyKind.FullPath, ClipboardWriteResult.Success)));
+        window.FooterText.Should().Be("Path copied");
+
+        // Intermediate progress updates (e.g. 100ms spinner ticks) must NOT wipe the active transient message.
+        time.Advance(TimeSpan.FromMilliseconds(100));
+        app.TimedEvents?.RunTimers();
+        footer.SetProgress(progress with { BytesProcessed = 75 });
+        window.FooterText.Should().Be("Path copied");
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        app.TimedEvents?.RunTimers();
+        footer.SetProgress(progress with { BytesProcessed = 90 });
+        window.FooterText.Should().Be("Path copied");
+
+        // Once the 3s timer expires, the latest buffered progress is drawn.
+        time.Advance(TimeSpan.FromSeconds(2));
+        app.TimedEvents?.RunTimers();
+        window.FooterText.Should().StartWith("Copy  big.bin").And.Contain("90%");
+
+        // Operation finishing (SetProgress(null)) while a failure message is visible preserves it until timer expiry.
+        footer.ShowTransient(ClipboardMessageFormatter.FormatOutcome(new(ClipboardCopyKind.Name, ClipboardWriteResult.Busy)));
+        window.FooterText.Should().Be("Clipboard is busy. Try again.");
+        footer.SetProgress(null);
+        window.FooterText.Should().Be("Clipboard is busy. Try again.");
+
+        time.Advance(TimeSpan.FromSeconds(3.1));
+        app.TimedEvents?.RunTimers();
+        window.FooterText.Should().BeNull();
+    }
+
+    [Fact]
+    public void WindowsClipboardWriter_PreparesBufferBeforeOpeningWithValidOwnerHwnd()
+    {
+        var native = new FakeWindowsClipboardNative();
+        var writer = new WindowsClipboardWriter(native);
+
+        writer.WriteText(@"C:\Мои отчёты\Итог.v2.XLSX", TimeSpan.FromMilliseconds(100))
+            .Should().Be(ClipboardWriteResult.Success);
+
+        native.Calls.Should().Equal(
+            "GlobalAlloc",
+            "GlobalLock",
+            "CopyUnicodeText",
+            "GlobalUnlock",
+            "CreateOwnerWindow",
+            "OpenClipboard:owner",
+            "EmptyClipboard",
+            "SetClipboardData:13",
+            "CloseClipboard",
+            "DestroyOwnerWindow");
+        native.CopiedText.Should().Be(@"C:\Мои отчёты\Итог.v2.XLSX");
+        native.FreedHandles.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("GlobalAlloc")]
+    [InlineData("GlobalLock")]
+    [InlineData("CreateOwnerWindow")]
+    public void WindowsClipboardWriter_DoesNotEmptyClipboardWhenPreparationOrOwnerWindowFails(string failAt)
+    {
+        var native = new FakeWindowsClipboardNative { FailAt = failAt };
+        var writer = new WindowsClipboardWriter(native);
+
+        writer.WriteText("report.txt", TimeSpan.FromMilliseconds(100))
+            .Should().Be(ClipboardWriteResult.Unavailable);
+
+        native.Calls.Should().NotContain("EmptyClipboard");
+        native.Calls.Should().NotContain("OpenClipboard:owner");
+        if (failAt != "GlobalAlloc")
+            native.FreedHandles.Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData(5, ClipboardWriteResult.Busy)]
+    [InlineData(87, ClipboardWriteResult.Unavailable)]
+    public void WindowsClipboardWriter_FreesBufferAndClassifiesSetClipboardDataError(int win32Error, ClipboardWriteResult expected)
+    {
+        var native = new FakeWindowsClipboardNative { FailAt = "SetClipboardData", LastError = win32Error };
+        var writer = new WindowsClipboardWriter(native);
+
+        writer.WriteText("report.txt", TimeSpan.FromMilliseconds(100))
+            .Should().Be(expected);
+
+        native.FreedHandles.Should().ContainSingle();
+        native.Calls.Should().ContainInOrder("EmptyClipboard", "SetClipboardData:13", "CloseClipboard", "DestroyOwnerWindow");
+    }
+
+    [Fact]
+    public void WindowsClipboardWriter_RetriesBusyOpenClipboardWithinBudgetAndStopsOnOtherErrors()
+    {
+        var time = new ManualTimeProvider();
+        var busyNative = new FakeWindowsClipboardNative
+        {
+            FailAt = "OpenClipboard",
+            LastError = 5,
+            OnSleep = delay => time.Advance(delay)
+        };
+        var busyWriter = new WindowsClipboardWriter(busyNative, time);
+
+        busyWriter.WriteText("report.txt", TimeSpan.FromMilliseconds(50))
+            .Should().Be(ClipboardWriteResult.Busy);
+
+        busyNative.Calls.Should().NotContain("EmptyClipboard");
+        busyNative.FreedHandles.Should().ContainSingle();
+        busyNative.TotalSlept.Should().Be(TimeSpan.FromMilliseconds(50));
+
+        var errorNative = new FakeWindowsClipboardNative { FailAt = "OpenClipboard", LastError = 87 };
+        var errorWriter = new WindowsClipboardWriter(errorNative, time);
+
+        errorWriter.WriteText("report.txt", TimeSpan.FromMilliseconds(50))
+            .Should().Be(ClipboardWriteResult.Unavailable);
+
+        errorNative.TotalSlept.Should().Be(TimeSpan.Zero);
+        errorNative.FreedHandles.Should().ContainSingle();
+    }
+
+    [Fact]
+    public void WindowsClipboardWriter_AbortsWithoutOpeningOrEmptyingWhenDeadlineExpiresDuringSleep()
+    {
+        var time = new ManualTimeProvider();
+        var native = new FakeWindowsClipboardNative
+        {
+            FailAt = "OpenClipboard",
+            LastError = 5
+        };
+        native.OnSleep = _ =>
+        {
+            // Simulate a late thread wakeup past the 10ms budget after the clipboard becomes free.
+            time.Advance(TimeSpan.FromMilliseconds(100));
+            native.FailAt = null;
+        };
+
+        var writer = new WindowsClipboardWriter(native, time);
+        writer.WriteText("report.txt", TimeSpan.FromMilliseconds(10))
+            .Should().Be(ClipboardWriteResult.Busy);
+
+        native.Calls.Count(static call => call == "OpenClipboard:owner").Should().Be(1);
+        native.Calls.Should().NotContain("EmptyClipboard");
+        native.Calls.Should().NotContain("SetClipboardData:13");
+        native.Calls.Should().Contain("DestroyOwnerWindow");
+        native.FreedHandles.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task OperationCompletion_DefersBehindProtectedClipboardErrorAndShowsBoth()
+    {
+        var time = new VirtualTimeProvider();
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create(time).Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        using var started = new ManualResetEventSlim();
+        using var allowFinish = new ManualResetEventSlim();
+        using var finished = new ManualResetEventSlim();
+        var ops = new GatedCopyOperations(started, allowFinish, finished);
+        using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("doc.txt", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default)
+        { App = app, Frame = new System.Drawing.Rectangle(0, 0, 80, 24) };
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var initAction)) initAction();
+
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add, footer);
+
+        app.Invoke(() =>
+        {
+            var dialog = (DestinationDialog)app.TopRunnableView!;
+            dialog.InputField.Text = @"C:\Work\doc2.txt";
+            posted.TryTake(out var resolve, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            resolve!();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+
+        coordinator.HandleCommand(FileCommand.Copy);
+        started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+        // Protected clipboard error is shown right before the copy completes.
+        footer.ShowTransient(
+            ClipboardMessageFormatter.FormatOutcome(new(ClipboardCopyKind.Name, ClipboardWriteResult.Busy)),
+            protect: true);
+        window.FooterText.Should().Be("Clipboard is busy. Try again.");
+
+        // Finish copy through coordinator (runs real HandleProgress(null) and HandleCompleted).
+        allowFinish.Set();
+        finished.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        posted.TryTake(out var firstPost, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        firstPost!();
+        while (posted.TryTake(out var next, TimeSpan.FromMilliseconds(150)))
+            next();
+
+        // Clipboard error stays visible instead of being overwritten by completion status.
+        window.FooterText.Should().Be("Clipboard is busy. Try again.");
+
+        // After 3s, the deferred file operation outcome is displayed.
+        time.Advance(TimeSpan.FromSeconds(3.1));
+        app.TimedEvents?.RunTimers();
+        window.FooterText.Should().Be("Copied doc2.txt");
+
+        // After another 3s, the footer clears.
+        time.Advance(TimeSpan.FromSeconds(3.1));
+        app.TimedEvents?.RunTimers();
+        window.FooterText.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task CancelOperation_ReplacesOperationInProgressImmediatelyWithCancelling()
+    {
+        var time = new VirtualTimeProvider();
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create(time).Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        using var started = new ManualResetEventSlim();
+        using var allowFinish = new ManualResetEventSlim();
+        using var finished = new ManualResetEventSlim();
+        var ops = new GatedCopyOperations(started, allowFinish, finished);
+        using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("doc.txt", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default)
+        { App = app, Frame = new System.Drawing.Rectangle(0, 0, 80, 24) };
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var initAction)) initAction();
+
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add, footer);
+
+        app.Invoke(() =>
+        {
+            var dialog = (DestinationDialog)app.TopRunnableView!;
+            dialog.InputField.Text = @"C:\Work\doc2.txt";
+            posted.TryTake(out var resolve, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            resolve!();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+
+        // F5 -> starts copy.
+        coordinator.HandleCommand(FileCommand.Copy);
+        started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+        // F5 -> shows non-protected "Operation in progress".
+        coordinator.HandleCommand(FileCommand.Copy);
+        window.FooterText.Should().Be("Operation in progress");
+
+        // Esc -> immediately replaces "Operation in progress" with "Cancelling…" without waiting 3s.
+        coordinator.HandleCommand(FileCommand.CancelOperation);
+        while (posted.TryTake(out var cb, TimeSpan.FromMilliseconds(200)))
+            cb();
+        window.FooterText.Should().Be("Cancelling…");
+
+        // Protected clipboard error is still preserved during Cancelling until its timer expires.
+        footer.ShowTransient(
+            ClipboardMessageFormatter.FormatOutcome(new(ClipboardCopyKind.FullPath, ClipboardWriteResult.Unavailable)),
+            protect: true);
+        footer.SetProgress(new FileOperationProgress(FileOperationKind.Copy, FileOperationPhase.Cancelling, IsIndeterminate: true));
+        window.FooterText.Should().Be("Clipboard is unavailable.");
+
+        time.Advance(TimeSpan.FromSeconds(3.1));
+        app.TimedEvents?.RunTimers();
+        window.FooterText.Should().Be("Cancelling…");
+
+        allowFinish.Set();
+        while (posted.TryTake(out var finishCb, TimeSpan.FromMilliseconds(500)))
+            finishCb();
+    }
+
+    [Fact]
+    public void HelpFormatter_OmitsCancelOperationWhenOnlyGoToPathAndCopyCommandsAreAvailable()
+    {
+        var available = new HashSet<FileCommand> { FileCommand.GoToPath, FileCommand.CopyFullPath, FileCommand.CopyName };
+        var entries = KeybindingsHelpFormatter.BuildEntries(TestSettings.DefaultBindings, available, innerWidth: 80);
+
+        entries.Should().Contain(e => e.Action == KeyAction.CopyFullPath);
+        entries.Should().Contain(e => e.Action == KeyAction.CopyName);
+        entries.Should().NotContain(e => e.Action == KeyAction.CancelOperation);
+    }
+
+    [Fact]
+    public void DialogTextField_DoesNotCloseOrInvokeCopyShortcuts()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(80, 24);
+        var stayedOpen = false;
+        string? text = null;
+
+        app.Invoke(() =>
+        {
+            var dialog = (NewFolderDialog)app.TopRunnableView!;
+            dialog.InputField.Text = "Notes";
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.C | KeyCode.AltMask | KeyCode.ShiftMask));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.C | KeyCode.CtrlMask | KeyCode.ShiftMask));
+            stayedOpen = ReferenceEquals(app.TopRunnableView, dialog) && dialog.IsRunning;
+            text = dialog.InputField.Text;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+
+        NewFolderDialog.Show(app, @"C:\Work", TestSettings.Default, availableCommands: AllBarCommands).Should().BeNull();
+        stayedOpen.Should().BeTrue();
+        text.Should().Be("Notes");
+    }
+
+    private static string FormatHints(CommandKeyBindings bindings, IReadOnlySet<FileCommand> available, int width) =>
+        string.Concat(KeyHintsFormatter.Format(bindings, available, width, InputContext.Pane)
+            .Select(hint => $"{new string(' ', hint.Gap)}{hint.Key} {hint.Label}"));
+
+    private sealed class FakeWindowsClipboardNative : IWindowsClipboardNative
+    {
+        private static readonly IntPtr FakeHandle = new(0x100);
+        private static readonly IntPtr FakePointer = new(0x200);
+        private static readonly IntPtr FakeOwner = new(0x300);
+
+        public bool IsSupported => true;
+        public string? FailAt { get; set; }
+        public int LastError { get; init; }
+        public Action<TimeSpan>? OnSleep { get; set; }
+        public List<string> Calls { get; } = [];
+        public List<IntPtr> FreedHandles { get; } = [];
+        public string? CopiedText { get; private set; }
+        public TimeSpan TotalSlept { get; private set; }
+
+        public IntPtr GlobalAlloc(uint flags, nuint bytes)
+        {
+            Calls.Add("GlobalAlloc");
+            return FailAt == "GlobalAlloc" ? IntPtr.Zero : FakeHandle;
+        }
+
+        public IntPtr GlobalFree(IntPtr handle)
+        {
+            FreedHandles.Add(handle);
+            Calls.Add("GlobalFree");
+            return IntPtr.Zero;
+        }
+
+        public IntPtr GlobalLock(IntPtr handle)
+        {
+            Calls.Add("GlobalLock");
+            return FailAt == "GlobalLock" ? IntPtr.Zero : FakePointer;
+        }
+
+        public bool GlobalUnlock(IntPtr handle)
+        {
+            Calls.Add("GlobalUnlock");
+            return true;
+        }
+
+        public void CopyUnicodeText(IntPtr destination, string text)
+        {
+            Calls.Add("CopyUnicodeText");
+            CopiedText = text;
+        }
+
+        public IntPtr CreateOwnerWindow()
+        {
+            Calls.Add("CreateOwnerWindow");
+            return FailAt == "CreateOwnerWindow" ? IntPtr.Zero : FakeOwner;
+        }
+
+        public bool DestroyOwnerWindow(IntPtr hwnd)
+        {
+            Calls.Add("DestroyOwnerWindow");
+            return hwnd == FakeOwner;
+        }
+
+        public bool OpenClipboard(IntPtr hwndOwner)
+        {
+            Calls.Add(hwndOwner == FakeOwner ? "OpenClipboard:owner" : $"OpenClipboard:{hwndOwner}");
+            return FailAt != "OpenClipboard" && hwndOwner == FakeOwner;
+        }
+
+        public bool CloseClipboard()
+        {
+            Calls.Add("CloseClipboard");
+            return true;
+        }
+
+        public bool EmptyClipboard()
+        {
+            Calls.Add("EmptyClipboard");
+            return FailAt != "EmptyClipboard";
+        }
+
+        public IntPtr SetClipboardData(uint format, IntPtr handle)
+        {
+            Calls.Add($"SetClipboardData:{format}");
+            return FailAt == "SetClipboardData" ? IntPtr.Zero : handle;
+        }
+
+        public int GetLastError() => LastError;
+
+        public void Sleep(TimeSpan delay)
+        {
+            TotalSlept += delay;
+            OnSleep?.Invoke(delay);
+        }
+    }
+
+    private sealed class GatedCopyOperations(
+        ManualResetEventSlim started,
+        ManualResetEventSlim allowFinish,
+        ManualResetEventSlim? finished = null) : IFileOperations
+    {
+        public PathProbeKind ProbePath(string path) =>
+            path.EndsWith("Work", StringComparison.OrdinalIgnoreCase) ? PathProbeKind.Directory : PathProbeKind.Missing;
+        public FileOperationResult Rename(string s, string n, bool d, CancellationToken t) => throw new NotSupportedException();
+        public FileOperationResult CreateEmptyFile(string p, string f, CancellationToken t) => throw new NotSupportedException();
+        public FileOperationResult CreateDirectory(string p, string f, CancellationToken t) => throw new NotSupportedException();
+        public FileOperationResult Move(string s, string d, Action<FileOperationProgress> r, CancellationToken t) => throw new NotSupportedException();
+        public FileOperationResult Move(string s, string d, Action<FileOperationProgress> r, bool? isDirectory, FileIdentityToken? identity, CancellationToken t) => throw new NotSupportedException();
+        public FileOperationResult Copy(string s, string d, Action<FileOperationProgress> r, bool? isDirectory, FileIdentityToken? identity, CancellationToken t) => Copy(s, d, r, t);
+        public TransferPrecheckResult ValidateTransferTarget(FileOperationKind kind, string source, bool isDirectory, string destination, CancellationToken token) => throw new NotSupportedException();
+        public FileOperationResult PrepareDeletion(string path, bool isDirectory, FileOperationKind kind, CancellationToken token) => throw new NotSupportedException();
+        public FileOperationResult DeletePermanently(DeletionTarget s, Action<FileOperationProgress> r, CancellationToken t) => throw new NotSupportedException();
+        public FileOperationResult Copy(string s, string d, Action<FileOperationProgress> r, CancellationToken t)
+        {
+            started.Set();
+            allowFinish.Wait(TimeSpan.FromSeconds(5));
+            finished?.Set();
+            return FileOperationResult.Success(FileOperationKind.Copy, sourcePath: s, targetPath: d);
+        }
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+        public void Advance(TimeSpan delta) => Interlocked.Add(ref _ticks, delta.Ticks);
+    }
+}

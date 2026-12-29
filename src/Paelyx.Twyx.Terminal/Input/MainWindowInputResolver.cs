@@ -78,7 +78,7 @@ internal static class MainWindowInputResolver
 
         if (descriptor.FileCommand is { } fileCommand)
         {
-            if ((fileCommand == FileCommand.GoToPath || hasCoordinator) &&
+            if ((fileCommand is FileCommand.GoToPath or FileCommand.CopyFullPath or FileCommand.CopyName || hasCoordinator) &&
                 (fileCommand == FileCommand.CancelOperation || availableCommands.Contains(fileCommand)))
                 return new(MainWindowResolutionKind.FileCommand, FileCommand: fileCommand);
 

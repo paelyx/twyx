@@ -47,7 +47,8 @@ internal static class KeybindingsHelpFormatter
         IReadOnlySet<FileCommand> availableCommands,
         bool typeToFilter)
     {
-        var hasAnyOperation = availableCommands.Any(static c => c != FileCommand.GoToPath);
+        var hasAnyOperation = availableCommands.Any(static c =>
+            c is not (FileCommand.GoToPath or FileCommand.CopyFullPath or FileCommand.CopyName));
         var sections = new List<(string, List<(KeyAction, string, string)>)>();
 
         foreach (var group in KeyActionCatalog.HelpGroups)

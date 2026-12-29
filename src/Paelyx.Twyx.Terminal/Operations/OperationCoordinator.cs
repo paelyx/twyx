@@ -13,7 +13,6 @@ internal sealed class OperationCoordinator : IDisposable
 {
     private readonly IApplication _app;
     private readonly NavigationSession _session;
-    private readonly MainWindow _window;
     private readonly TerminalSettings _settings;
     private readonly IFileOperations _operations;
     private readonly IRecycleBin? _recycleBin;
@@ -21,11 +20,9 @@ internal sealed class OperationCoordinator : IDisposable
     private readonly Action<Action> _post;
     private readonly FileOperationRunner _runner;
     private readonly ModalDialogHost _modals;
+    private readonly FooterStatusController _footerStatus;
     private readonly Dictionary<long, OperationContext> _contexts = [];
 
-    private object? _statusTimeout;
-    private FileOperationProgress? _latestProgress;
-    private int _spinnerTick;
     private bool _exitPending;
     private bool _exitDialogOpen;
     private bool _stopRequested;
@@ -39,21 +36,21 @@ internal sealed class OperationCoordinator : IDisposable
         IFileOperations operations,
         IRecycleBin? recycleBin,
         Action<Action> post,
+        FooterStatusController footerStatus,
         IReadOnlySet<FileCommand>? availableCommands = null,
         ModalDialogHost? modals = null)
     {
+        ArgumentNullException.ThrowIfNull(footerStatus);
         _app = app;
         _session = session;
-        _window = window;
         _settings = settings;
         _operations = operations;
         _recycleBin = recycleBin;
         _availableCommands = availableCommands ?? new HashSet<FileCommand>();
         _post = post;
+        _footerStatus = footerStatus;
         _modals = modals ?? new ModalDialogHost(window.RequestFullRedraw);
         _runner = new FileOperationRunner(post, HandleProgress, HandleCompleted);
-        _window.DriveSelectionChanged += OnDriveSelectionChanged;
-        _window.FilterStateChanged += OnFilterStateChanged;
     }
 
     public void HandleCommand(FileCommand command)
@@ -442,42 +439,7 @@ internal sealed class OperationCoordinator : IDisposable
         if (_disposed)
             return;
 
-        _latestProgress = progress;
-        ClearStatusTimer();
-        DrawProgress();
-    }
-
-    private void OnDriveSelectionChanged()
-    {
-        if (_latestProgress is not null && _statusTimeout is null)
-            DrawProgress();
-    }
-
-    private void OnFilterStateChanged()
-    {
-        if (_latestProgress is not null && _statusTimeout is null)
-            DrawProgress();
-    }
-
-    private void DrawProgress()
-    {
-        if (_latestProgress is not { } progress)
-        {
-            _window.SetFooterText(null);
-            return;
-        }
-
-        _spinnerTick++;
-        var maxWidth = Math.Max(10, _window.Viewport.Width - 6);
-        var showCancelHint = _settings.ShowKeyHints && !_session.DriveBar.IsSelecting;
-        var formatted = OperationProgressFormatter.FormatProgress(
-            progress,
-            _settings.KeyBindings,
-            maxWidth,
-            _spinnerTick,
-            showCancelHint,
-            _session.Active.IsFilterActive);
-        _window.SetFooterText(formatted);
+        _footerStatus.SetProgress(progress);
     }
 
     private void HandleCompleted(long operationId, FileOperationResult result)
@@ -572,37 +534,13 @@ internal sealed class OperationCoordinator : IDisposable
             retry();
     });
 
-    private void ShowTransientStatus(string text)
-    {
-        ClearStatusTimer();
-        _window.SetFooterText(text);
-        object? timeout = null;
-        _statusTimeout = timeout = _app.AddTimeout(TimeSpan.FromSeconds(3), () =>
-        {
-            if (!_disposed && _statusTimeout == timeout)
-            {
-                _statusTimeout = null;
-                DrawProgress();
-            }
-            return false;
-        });
-    }
+    private void ShowTransientStatus(string text) => _footerStatus.ShowTransient(text);
 
-    private void ClearStatusTimer()
-    {
-        if (_statusTimeout is { } timeout)
-        {
-            _statusTimeout = null;
-            _app.RemoveTimeout(timeout);
-        }
-    }
+    private void ClearStatusTimer() => _footerStatus.ClearTimer();
 
     public void Dispose()
     {
         _disposed = true;
-        _window.DriveSelectionChanged -= OnDriveSelectionChanged;
-        _window.FilterStateChanged -= OnFilterStateChanged;
-        ClearStatusTimer();
         _runner.Dispose();
     }
 

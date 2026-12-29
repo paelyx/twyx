@@ -1,4 +1,5 @@
 using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Application.Navigation.Loading;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.Terminal.Dialogs;
 using Paelyx.Twyx.Terminal.Input;
@@ -30,14 +31,18 @@ public static class TerminalApp
         NavigationSession session,
         TerminalSettings settings,
         IFileOperations? operations = null,
-        IRecycleBin? recycleBin = null)
+        IRecycleBin? recycleBin = null,
+        IClipboardWriter? clipboard = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
         var availableCommands = ResolveAvailableCommands(operations, recycleBin);
         if (session.SupportsGoToPath)
             availableCommands.Add(FileCommand.GoToPath);
+        availableCommands.Add(FileCommand.CopyFullPath);
+        availableCommands.Add(FileCommand.CopyName);
 
+        var clipboardWriter = clipboard ?? new WindowsClipboardWriter();
         var theme = TerminalTheme.FromPalette(settings.Colors);
         using var wakeup = new UiWakeup();
         var useConsole = OperatingSystem.IsWindows() && !Console.IsInputRedirected;
@@ -53,8 +58,19 @@ public static class TerminalApp
         using var window = new MainWindow(session, theme, settings, availableCommands);
         var closed = false;
         var modals = new ModalDialogHost(window.RequestFullRedraw);
+        using var footerStatus = new FooterStatusController(app, session, window, settings);
+        using var clipboardRunner = new ClipboardCopyRunner(
+            clipboardWriter,
+            action => wakeup.Post(app, action),
+            outcome =>
+            {
+                if (!closed)
+                    footerStatus.ShowTransient(
+                        ClipboardMessageFormatter.FormatOutcome(outcome),
+                        protect: outcome.Result != ClipboardWriteResult.Success);
+            });
         using var coordinator = operations is not null
-            ? new OperationCoordinator(app, session, window, settings, operations, recycleBin, action => wakeup.Post(app, action), availableCommands, modals)
+            ? new OperationCoordinator(app, session, window, settings, operations, recycleBin, action => wakeup.Post(app, action), footerStatus, availableCommands, modals)
             : null;
         // The session stops posting callbacks before the window and app are disposed.
         // ReSharper disable AccessToDisposedClosure
@@ -80,6 +96,10 @@ public static class TerminalApp
                 {
                     if (fileCommand == FileCommand.GoToPath)
                         RunModal(() => GoToPathDialog.Show(app, session, settings, availableCommands));
+                    else if (fileCommand == FileCommand.CopyFullPath)
+                        TriggerClipboardCopy(ClipboardCopyKind.FullPath);
+                    else if (fileCommand == FileCommand.CopyName)
+                        TriggerClipboardCopy(ClipboardCopyKind.Name);
                     else
                         coordinator?.HandleCommand(fileCommand);
                 },
@@ -90,7 +110,7 @@ public static class TerminalApp
                 letter => _ = session.ConfirmDriveLetterAsync(letter),
                 session.CancelDriveSelection,
                 window.IsDriveBarVisible,
-                () => RunModal(() => KeybindingsHelpDialog.Show(app, settings, availableCommands)),
+                ShowHelpFromMainWindow,
                 session.Active.IsFilterActive,
                 settings.TypeToFilter,
                 text => _ = session.AppendFilterText(text),
@@ -122,6 +142,49 @@ public static class TerminalApp
                 coordinator.RunModal(show);
             else
                 modals.Run(show);
+        }
+
+        void TriggerClipboardCopy(ClipboardCopyKind kind)
+        {
+            if (closed)
+                return;
+
+            if (EntryClipboardCopy.CaptureTarget(session, kind) is { } request)
+                clipboardRunner.Enqueue(request);
+        }
+
+        void ShowHelpFromMainWindow()
+        {
+            ClipboardCopyRequest? copyPathTarget = null;
+            ClipboardCopyRequest? copyNameTarget = null;
+            if (!session.DriveBar.IsSelecting)
+            {
+                var context = session.Active.IsFilterActive ? InputContext.Filter : InputContext.Pane;
+                if (IsCopyActionAvailable(settings.KeyBindings, availableCommands, context, KeyAction.CopyFullPath, FileCommand.CopyFullPath))
+                    copyPathTarget = EntryClipboardCopy.CaptureTarget(session, ClipboardCopyKind.FullPath);
+                if (IsCopyActionAvailable(settings.KeyBindings, availableCommands, context, KeyAction.CopyName, FileCommand.CopyName))
+                    copyNameTarget = EntryClipboardCopy.CaptureTarget(session, ClipboardCopyKind.Name);
+            }
+
+            ClipboardCopyKind? selectedCopy = null;
+            RunModal(() => selectedCopy = KeybindingsHelpDialog.Show(
+                app,
+                settings,
+                availableCommands,
+                copyPathTarget.HasValue,
+                copyNameTarget.HasValue));
+
+            if (closed)
+                return;
+
+            var selectedRequest = selectedCopy switch
+            {
+                ClipboardCopyKind.FullPath => copyPathTarget,
+                ClipboardCopyKind.Name => copyNameTarget,
+                _ => null
+            };
+            if (selectedRequest is { } request)
+                clipboardRunner.Enqueue(request);
         }
 
         void HandleFileLaunchFailed(FileLaunchFailure failure) =>
@@ -278,6 +341,14 @@ public static class TerminalApp
             showMessage(title, message);
         });
     }
+
+    internal static bool IsCopyActionAvailable(
+        CommandKeyBindings bindings,
+        IReadOnlySet<FileCommand> availableCommands,
+        InputContext context,
+        KeyAction action,
+        FileCommand command) =>
+        availableCommands.Contains(command) && bindings.GetGestures(context, action).Count > 0;
 
     private static HashSet<FileCommand> ResolveAvailableCommands(IFileOperations? operations, IRecycleBin? recycleBin)
     {
