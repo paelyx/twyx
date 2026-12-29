@@ -170,6 +170,120 @@ public class SilentRefreshTests
         expandRequest!.Path.Should().Be(@"D:\root\dst\rep1");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Refresh_MovingAllMatchesExpandsTheSelectedFolderInEitherReadOrder(bool destinationFirst)
+    {
+        var nav = new DirectoryNavigation(@"D:\root");
+        nav.InitialRead.Complete(new([new("dst", true), new("src", true)]));
+        var pane = nav.Active;
+        var folders = new DirectoryListing([new("rep1", true), new("rep2", true)]);
+        nav.Execute(Expand, 10)!.Complete(new([]));
+        nav.Execute(Down, 10);
+        nav.Execute(Expand, 10)!.Complete(folders);
+        pane.AppendFilterText("r", 10);
+        nav.Execute(MarkAll, 10);
+        nav.Execute(Down, 10);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\src\rep2");
+
+        var scope = new RefreshScope(new([@"D:\root\src", @"D:\root\dst"], pane.CaptureAnchor(),
+            RefreshSelectionKind.KeepPositionAfterRemoval, RenamedPaths:
+            [
+                new(@"D:\root\src\rep1", @"D:\root\dst\rep1"),
+                new(@"D:\root\src\rep2", @"D:\root\dst\rep2")
+            ]));
+        pane.ApplyPathRewrites(scope.Rewrites!);
+        var reads = pane.PrepareSilentRefresh(scope, _ => { });
+        var source = reads.Single(r => r.Path == @"D:\root\src");
+        var destination = reads.Single(r => r.Path == @"D:\root\dst");
+        pane.AppendFilterText("e", 10);
+
+        if (destinationFirst)
+            destination.Complete(folders);
+        source.Complete(new([]));
+        if (!destinationFirst)
+        {
+            pane.SelectedEntry.Should().BeNull();
+            nav.Execute(Expand, 10).Should().BeNull();
+            destination.Complete(folders);
+        }
+
+        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\dst\rep2");
+        nav.Execute(Expand, 10)!.Path.Should().Be(@"D:\root\dst\rep2");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Refresh_FilteredMoveFromTwoSourcesDoesNotTrackTheTemporaryNeighbour(bool selectedSourceFirst)
+    {
+        var nav = new DirectoryNavigation(@"D:\root");
+        nav.InitialRead.Complete(new([new("a", true), new("b", true), new("dst", true)]));
+        var pane = nav.Active;
+        var first = nav.Execute(Expand, 10)!;
+        nav.Execute(Down, 10);
+        var second = nav.Execute(Expand, 10)!;
+        nav.Execute(Down, 10);
+        nav.Execute(Expand, 10)!.Complete(new([]));
+        first.Complete(new([new("rep1", true)]));
+        second.Complete(new([new("rep2", true)]));
+        pane.AppendFilterText("r", 10);
+        nav.Execute(MarkAll, 10);
+        nav.Execute(Down, 10);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\b\rep2");
+        var scope = new RefreshScope(new([first.Path, second.Path, @"D:\root\dst"], pane.CaptureAnchor(),
+            RefreshSelectionKind.KeepPositionAfterRemoval, RenamedPaths:
+            [
+                new(@"D:\root\a\rep1", @"D:\root\dst\rep1"),
+                new(@"D:\root\b\rep2", @"D:\root\dst\rep2")
+            ]));
+        pane.ApplyPathRewrites(scope.Rewrites!);
+        var reads = pane.PrepareSilentRefresh(scope, _ => { }).ToDictionary(r => r.Path);
+        pane.AppendFilterText("e", 10);
+
+        reads[selectedSourceFirst ? second.Path : first.Path].Complete(new([]));
+        reads[selectedSourceFirst ? first.Path : second.Path].Complete(new([]));
+        reads[@"D:\root\dst"].Complete(new([new("rep1", true), new("rep2", true)]));
+
+        nav.Execute(Expand, 10)!.Path.Should().Be(@"D:\root\dst\rep2");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Refresh_FailedOrSupersededDestinationDoesNotRedirectLaterRefresh(bool failDestination)
+    {
+        var nav = new DirectoryNavigation(@"D:\root");
+        nav.InitialRead.Complete(new([new("src", true)]));
+        var pane = nav.Active;
+        nav.Execute(Expand, 10)!.Complete(new([new("rep1", true), new("rep2", true)]));
+        pane.AppendFilterText("r", 10);
+        var scope = new RefreshScope(new([@"D:\root\src", pane.Path], pane.CaptureAnchor(),
+            RefreshSelectionKind.KeepPositionAfterRemoval, RenamedPath: new(@"D:\root\src\rep1", @"D:\root\rep1")));
+        pane.ApplyPathRewrites(scope.Rewrites!);
+        var reads = pane.PrepareSilentRefresh(scope, _ => { });
+        var destination = reads.Single(r => r.Path == pane.Path);
+        pane.AppendFilterText("e", 10);
+        var remaining = new DirectoryListing([new("rep2", true)]);
+        reads.Single(r => r.Path == @"D:\root\src").Complete(remaining);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\src\rep2");
+        if (failDestination)
+        {
+            destination.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+            pane.RefreshError.Should().Be(DirectoryReadError.AccessDenied);
+        }
+
+        var retry = pane.PrepareFullRefresh();
+        if (!failDestination)
+            destination.IsCancelled.Should().BeTrue();
+        retry.Single(r => r.Path == pane.Path).Complete(new([new("rep1", true), new("src", true)]));
+        retry.Single(r => r.Path == @"D:\root\src").Complete(remaining);
+
+        pane.RefreshError.Should().BeNull();
+        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\src\rep2");
+    }
+
     [Fact]
     public void Refresh_FilteredMoveRespectsUserCursorMovementBetweenResponses()
     {

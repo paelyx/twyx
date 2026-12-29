@@ -1095,40 +1095,32 @@ public class MainWindowTests : IDisposable
     [Fact]
     public async Task Draw_HeightFiveWithRefreshErrorStillShowsFilterQueryAndUpdatesOnTyping()
     {
-        var failRefresh = false;
-        using var session = new NavigationSession(
-            @"C:\files",
-            (_, _) => failRefresh
-                ? DirectoryListing.Failure(DirectoryReadError.AccessDenied)
-                : new DirectoryListing([new("rep1", true), new("rep2", true)]));
-        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = _app };
-        var driver = _app.Driver!;
-        driver.SetScreenSize(80, 5);
-        window.Frame = driver.Screen;
-        window.Layout();
+        await Prepare(new([new("rep1", true), new("rep2", true)]), 80, 5);
+        _reads.Enqueue(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+        await Step(Refresh);
+        CompleteRead();
 
-        await session.StartAsync(_posted.Enqueue, window.NavigationChanged);
-        while (_posted.Count > 0)
-            _posted.Dequeue()();
+        string RowText(int y, int width = 38) =>
+            string.Concat(Enumerable.Range(1, width).Select(x => Buffer.Contents![y, x].Grapheme));
 
-        failRefresh = true;
-        await session.ExecuteAsync(Refresh);
-        while (_posted.Count > 0)
-            _posted.Dequeue()();
-
-        string RowText(int y) =>
-            string.Concat(Enumerable.Range(1, 38).Select(x => Buffer.Contents![y, x].Grapheme));
-
-        session.AppendFilterText("r");
-        window.SetClipToScreen();
-        window.Draw();
+        _session.AppendFilterText("r");
+        CompareFrame();
         RowText(1).Should().Contain("Access denied").And.Contain("Filter: r · 2");
         RowText(2).Should().Contain("rep1");
 
-        session.AppendFilterText("e");
-        window.SetClipToScreen();
-        window.Draw();
+        _session.AppendFilterText("e");
+        CompareFrame();
         RowText(1).Should().Contain("Access denied").And.Contain("Filter: re · 2");
+
+        _session.AppendFilterText("xyz");
+        CompareFrame();
+        foreach (var paneWidth in new[] { 34, 30 })
+        {
+            Resize(2 * paneWidth + 3, 5);
+            CompareFrame();
+            RowText(1, paneWidth).Should().Contain("Access denied").And.Contain("rexyz · 0").And.NotContain("No matches");
+            RowText(2, paneWidth).Should().Contain("No matches");
+        }
     }
 
     [Theory]

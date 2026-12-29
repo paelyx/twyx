@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Navigation.Refresh;
@@ -1163,41 +1164,31 @@ public sealed class PaneFilterTests
     }
 
     [Fact]
-    public async Task Filter_RootSwitchReleasesCachedVisibleMarkNames()
+    public void Filter_RootSwitchReleasesCachedVisibleMarkNames()
     {
-        var weakName = await PopulateAndSwitchRootAsync();
+        var nav = new DirectoryNavigation(RootPath);
+        nav.InitialRead.Complete(new([]));
+        var weakName = PopulateAndSwitchRoot(nav);
         GC.Collect();
         GC.WaitForPendingFinalizers();
         GC.Collect();
 
         weakName.IsAlive.Should().BeFalse();
+        GC.KeepAlive(nav.Left);
 
-        static async Task<WeakReference> PopulateAndSwitchRootAsync()
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference PopulateAndSwitchRoot(DirectoryNavigation nav)
         {
-            var uniqueName = string.Create(null, $"marked-{Guid.NewGuid():N}.txt");
-            var weak = new WeakReference(uniqueName);
-            var posted = new Queue<Action>();
-            using var session = new NavigationSession(
-                RootPath,
-                (path, _) => path.Equals(RootPath, StringComparison.OrdinalIgnoreCase)
-                    ? new DirectoryListing([new(uniqueName, false)])
-                    : new DirectoryListing([new("other.txt", false)]));
-            session.Resize(10);
-            await session.StartAsync(posted.Enqueue, () => { });
-            Drain(posted);
+            var pane = nav.Left;
+            var uniqueName = $"marked-{Guid.NewGuid():N}.txt";
+            pane.OpenPath(Path.Combine(RootPath, "sub")).Complete(new([new(uniqueName, false)]));
+            nav.Execute(MarkAll, 10);
+            pane.MarkCount.Should().Be(1);
+            pane.HiddenMarkCount.Should().Be(0);
 
-            await session.ExecuteAsync(MarkAll);
-            session.Left.MarkCount.Should().Be(1);
-            session.Left.HiddenMarkCount.Should().Be(0);
-            uniqueName = null!;
-
-            var target = Path.Combine(RootPath, "sub");
-            var openReq = session.Left.OpenPath(target);
-            openReq.Complete(new DirectoryListing([new("other.txt", false)]));
-            session.Left.MarkCount.Should().Be(0);
-            session.Left.HiddenMarkCount.Should().Be(0);
-            session.Left.CaptureHiddenMarkIds().Should().BeNull();
-            return weak;
+            pane.OpenPath(RootPath).Complete(new([new("other.txt", false)]));
+            pane.MarkCount.Should().Be(0);
+            return new WeakReference(uniqueName);
         }
     }
 

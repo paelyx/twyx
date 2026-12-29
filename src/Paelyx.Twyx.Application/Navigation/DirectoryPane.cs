@@ -15,14 +15,6 @@ public sealed class DirectoryPane
     private readonly PaneFilterState _filter = new();
     private readonly PaneMarks _marks = new();
     private readonly DirectoryReadRequest _initialRead;
-    private PendingFilteredMove? _pendingFilteredMove;
-
-    private readonly record struct PendingFilteredMove(
-        DirectoryTree Tree,
-        string ExpectedPath,
-        bool IsDirectory,
-        string Query,
-        long NavigationVersion);
     private int? _lastSingleToggledRow;
     private long _lastSingleToggledMarkVersion = -1;
     private long _cachedTreeMarkVersion = -1;
@@ -427,7 +419,6 @@ public sealed class DirectoryPane
 
         if (_pendingRead is null)
             OpenError = null;
-        _pendingFilteredMove = null;
         _projection.SetQuery(_filter.Query);
         ApplySelectionAfterFilterEdit(currentEntry, rows);
         ViewVersion++;
@@ -449,7 +440,6 @@ public sealed class DirectoryPane
 
         if (_pendingRead is null)
             OpenError = null;
-        _pendingFilteredMove = null;
         if (clearedOrigin is { } origin)
         {
             RestoreSelectionAfterFilterClear(origin, rows);
@@ -476,7 +466,6 @@ public sealed class DirectoryPane
         if (_pendingRead is null)
             OpenError = null;
 
-        _pendingFilteredMove = null;
         var origin = _filter.Clear();
         RestoreSelectionAfterFilterClear(origin, rows);
         ViewVersion++;
@@ -566,7 +555,7 @@ public sealed class DirectoryPane
             var plan = renames.Count == 1
                 ? new OperationRefreshPlan([], RenamedPath: renames[0])
                 : new OperationRefreshPlan([], RenamedPaths: renames);
-            ApplyResolvedSelection(_tree, plan, selection, wasParentSelected, oldCursor, oldTop, index);
+            ApplyResolvedSelection(_tree, new RefreshBatch(plan, index), selection, wasParentSelected, oldCursor, oldTop);
             ContentVersion++;
             EnsureTreeSortScheduled();
         }
@@ -774,7 +763,6 @@ public sealed class DirectoryPane
 
         CancelPendingSort();
         CancelPendingFallbackRead();
-        _pendingFilteredMove = null;
         _tree?.CancelAllPendingReads();
         _deferredCompletions.Clear();
         RefreshError = null;
@@ -825,8 +813,18 @@ public sealed class DirectoryPane
         _parentPath = PathComparison.GetParentPath(path);
     }
 
+    // Only the original destination read in this pane can restore the moved selection.
+    // A replacement read gets a new batch, even when it targets the same directory.
+    private sealed class RefreshBatch(OperationRefreshPlan plan, PathRewriteIndex? rewrites = null)
+    {
+        public OperationRefreshPlan Plan { get; } = plan;
+        public PathRewriteIndex? Rewrites { get; } = rewrites;
+        public (string Path, bool IsDirectory, long NavigationVersion)? PendingMove { get; set; }
+    }
+
     private List<DirectoryReadRequest> PrepareRefreshRequests(DirectoryTree tree, OperationRefreshPlan plan, RefreshScope? scope)
     {
+        var batch = new RefreshBatch(plan, scope?.Rewrites);
         var requests = new List<DirectoryReadRequest>();
         foreach (var node in tree.FindRefreshTargets(scope))
         {
@@ -843,19 +841,18 @@ public sealed class DirectoryPane
             }
 
             node.CancelRefresh();
-            requests.Add(CreateBranchRefreshRequest(tree, node, plan, scope?.Rewrites));
+            requests.Add(CreateBranchRefreshRequest(tree, node, batch));
         }
 
         return requests;
     }
 
-    private DirectoryReadRequest CreateBranchRefreshRequest(DirectoryTree tree, BranchNode node, OperationRefreshPlan plan,
-        PathRewriteIndex? rewrites = null)
+    private DirectoryReadRequest CreateBranchRefreshRequest(DirectoryTree tree, BranchNode node, RefreshBatch batch)
     {
         var request = new DirectoryReadRequest(
             node.Path,
             Sort,
-            (req, listing, sortedWith) => CompleteSilentRefresh(tree, node, req, listing, sortedWith, plan, rewrites));
+            (req, listing, sortedWith) => CompleteSilentRefresh(tree, node, req, listing, sortedWith, batch));
         node.PendingRefresh = request;
         return request;
     }
@@ -953,15 +950,14 @@ public sealed class DirectoryPane
         DirectoryReadRequest request,
         DirectoryListing listing,
         PaneSort sortedWith,
-        OperationRefreshPlan plan,
-        PathRewriteIndex? rewrites)
+        RefreshBatch batch)
     {
         if (tree != _tree || request.IsCancelled || !node.IsCurrentRefresh(request))
             return false;
 
         if (_pendingRead is not null)
         {
-            _deferredCompletions.Add(() => CompleteSilentRefresh(tree, node, request, listing, sortedWith, plan, rewrites));
+            _deferredCompletions.Add(() => CompleteSilentRefresh(tree, node, request, listing, sortedWith, batch));
             return false;
         }
 
@@ -969,7 +965,7 @@ public sealed class DirectoryPane
                 request,
                 listing,
                 sortedWith,
-                (sorted, usedSort) => CompleteSilentRefresh(tree, node, request, sorted, usedSort, plan, rewrites),
+                (sorted, usedSort) => CompleteSilentRefresh(tree, node, request, sorted, usedSort, batch),
                 out listing,
                 out sortedWith))
         {
@@ -1003,7 +999,7 @@ public sealed class DirectoryPane
         if (listing.Error is null && sortedWith != _appliedSort)
             _appliedSort = node == tree.Root && tree.Root.Children.Count == 0 ? sortedWith : null;
 
-        ApplyResolvedSelection(tree, plan, currentEntry, wasParentSelected, oldCursor, oldTop, rewrites, node.Path);
+        ApplyResolvedSelection(tree, batch, currentEntry, wasParentSelected, oldCursor, oldTop, node.Path);
         ContentVersion++;
         EnsureTreeSortScheduled();
         return true;
@@ -1011,21 +1007,21 @@ public sealed class DirectoryPane
 
     private void ApplyResolvedSelection(
         DirectoryTree tree,
-        OperationRefreshPlan plan,
+        RefreshBatch batch,
         PaneEntry? previousEntry,
         bool wasParentSelected,
         int? oldCursor,
         int oldTop,
-        PathRewriteIndex? rewrites,
         string? refreshedPath = null)
     {
         if (_filter.IsActive)
         {
             _projection.Rebuild();
-            ApplyResolvedFilteredSelection(plan, previousEntry, oldCursor, rewrites, refreshedPath);
+            ApplyResolvedFilteredSelection(batch, previousEntry, oldCursor, refreshedPath);
             return;
         }
 
+        var plan = batch.Plan;
         var hasParent = !string.IsNullOrEmpty(_parentPath);
         if (wasParentSelected && hasParent)
         {
@@ -1054,25 +1050,19 @@ public sealed class DirectoryPane
             return;
         }
 
-        var (cursor, top) = RefreshSelectionResolver.Resolve(this, tree, plan, previousEntry, oldCursor, oldTop, refreshedPath, rewrites);
+        var (cursor, top) = RefreshSelectionResolver.Resolve(this, tree, plan, previousEntry, oldCursor, oldTop, refreshedPath, batch.Rewrites);
         _viewport.SetSelection(cursor, top);
         if (cursor is not null)
             _viewport.EnsureVisible(tree.Count, EffectiveEntryRows(_viewport.ContentRows, hasParent));
     }
 
     private void ApplyResolvedFilteredSelection(
-        OperationRefreshPlan plan,
+        RefreshBatch batch,
         PaneEntry? previousEntry,
         int? oldCursor,
-        PathRewriteIndex? rewrites,
         string? refreshedPath)
     {
-        if (_projection.MatchCount == 0)
-        {
-            _viewport.SetSelection(null, 0);
-            return;
-        }
-
+        var plan = batch.Plan;
         var entryRows = CurrentEntryRows();
         RefreshSelectionResolver.ResolveOrigin(
             this,
@@ -1090,14 +1080,12 @@ public sealed class DirectoryPane
                 _projection.FindRow(plan.TargetParentPath, plan.TargetEntryName) is int targetRow &&
                 _projection.IsEligible(targetRow))
             {
-                _pendingFilteredMove = null;
                 _viewport.MoveToMatchWithContext(targetRow, _projection.Count, entryRows, _projection);
                 return;
             }
 
             if (keepPositionAfterRemoval)
             {
-                _pendingFilteredMove = null;
                 var nearest = _projection.FindNearestEligible(oldCursor ?? 0);
                 if (nearest is int nearestRow)
                     _viewport.MoveToMatchWithContext(nearestRow, _projection.Count, entryRows, _projection);
@@ -1107,29 +1095,16 @@ public sealed class DirectoryPane
             }
         }
 
-        if (_pendingFilteredMove is { } pending)
+        if (batch.PendingMove is { } pending &&
+            refreshedPath is not null &&
+            PathComparison.Normalize(refreshedPath) == PathComparison.GetParentPath(pending.Path))
         {
-            if (pending.Tree == _tree &&
-                _filter.IsActive &&
-                string.Equals(pending.Query, _filter.Query, StringComparison.Ordinal) &&
-                pending.NavigationVersion == UserNavigationVersion)
+            batch.PendingMove = null;
+            if (pending.NavigationVersion == UserNavigationVersion &&
+                _projection.FindEligibleRowByPath(pending.Path, pending.IsDirectory) is int pendingRow)
             {
-                if (_projection.FindEligibleRowByPath(pending.ExpectedPath, pending.IsDirectory) is int pendingRow)
-                {
-                    _pendingFilteredMove = null;
-                    _viewport.MoveToMatchWithContext(pendingRow, _projection.Count, entryRows, _projection);
-                    return;
-                }
-
-                if (refreshedPath is not null &&
-                    PathComparison.Normalize(refreshedPath) == PathComparison.GetParentPath(pending.ExpectedPath))
-                {
-                    _pendingFilteredMove = null;
-                }
-            }
-            else
-            {
-                _pendingFilteredMove = null;
+                _viewport.MoveToMatchWithContext(pendingRow, _projection.Count, entryRows, _projection);
+                return;
             }
         }
 
@@ -1137,7 +1112,7 @@ public sealed class DirectoryPane
         {
             var lookupPath = current.FullPath;
             var rewritten = false;
-            if (allowRenameTracking && rewrites is not null && rewrites.TryRewrite(lookupPath, out var updatedPath))
+            if (allowRenameTracking && batch.Rewrites is { } rewrites && rewrites.TryRewrite(lookupPath, out var updatedPath))
             {
                 lookupPath = updatedPath;
                 rewritten = true;
@@ -1151,18 +1126,13 @@ public sealed class DirectoryPane
                 return;
             }
 
-            // If the source refreshed before the destination, remember the moved path until the destination arrives.
-            if (rewritten &&
-                _tree is not null &&
-                refreshedPath is not null &&
+            // Another source may remove the temporary fallback before the destination arrives.
+            // Keep tracking the original selection until the user moves or edits the filter.
+            if (rewritten && refreshedPath is not null &&
+                batch.PendingMove?.NavigationVersion != UserNavigationVersion &&
                 PathComparison.Normalize(refreshedPath) != PathComparison.GetParentPath(lookupPath))
             {
-                _pendingFilteredMove = new PendingFilteredMove(
-                    _tree,
-                    lookupPath,
-                    current.Entry.IsDirectory,
-                    _filter.Query,
-                    UserNavigationVersion);
+                batch.PendingMove = (lookupPath, current.Entry.IsDirectory, UserNavigationVersion);
             }
         }
 
@@ -1546,7 +1516,7 @@ public sealed class DirectoryPane
         if (node.NeedsRefreshAfterLoad && node.IsAttached && _enqueueFollowUp is not null)
         {
             node.NeedsRefreshAfterLoad = false;
-            var refreshReq = CreateBranchRefreshRequest(_tree, node, new OperationRefreshPlan([node.Path]));
+            var refreshReq = CreateBranchRefreshRequest(_tree, node, new RefreshBatch(new([node.Path])));
             _enqueueFollowUp(refreshReq);
         }
 
@@ -1623,7 +1593,7 @@ public sealed class DirectoryPane
         if (node.PendingRefresh is not null)
         {
             node.CancelRefresh();
-            _enqueueFollowUp(CreateBranchRefreshRequest(tree, node, new OperationRefreshPlan([node.Path])));
+            _enqueueFollowUp(CreateBranchRefreshRequest(tree, node, new RefreshBatch(new([node.Path]))));
         }
     }
 }
