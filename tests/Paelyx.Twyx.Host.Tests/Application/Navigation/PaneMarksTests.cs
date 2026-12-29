@@ -697,6 +697,72 @@ public class PaneMarksTests
         afterBatch.Prepare(CancellationToken.None).HiddenMarkCount.Should().Be(1);
     }
 
+    [Theory]
+    [InlineData(@"C:\")]
+    [InlineData(@"\\server\share")]
+    [InlineData(@"D:\src")]
+    public async Task CollapseAll_FlatTreeHiddenMarks_HandleDriveUncPrefixAndSameNamedChildren(string rootPath)
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [rootPath] = new([new("alpha", true), new("Program.cs", false)]),
+            [Path.Combine(rootPath, "alpha")] = new([new("Program.cs", false), new("nested.txt", false)])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(rootPath, (p, _) => fs[p]);
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        await session.ExecuteAsync(Expand); // alpha
+        Drain(posted);
+        await session.ExecuteAsync(Down); // alpha\nested.txt
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(Down); // alpha\Program.cs
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(Down); // root Program.cs
+        await session.ExecuteAsync(ToggleMark);
+
+        var beforeSnapshot = session.Left.CaptureHiddenMarkIds();
+        beforeSnapshot.Should().BeNull();
+
+        await session.ExecuteAsync(CollapseAll);
+
+        session.Left.MarkCount.Should().Be(3);
+        session.Left.HiddenMarkCount.Should().Be(2);
+        var marksByPath = session.Left.GetMarksSnapshot()
+            .ToDictionary(m => m.NormalizedPath, m => m.Id, StringComparer.Ordinal);
+        var afterCollapse = session.Left.CaptureHiddenMarkIds()!;
+        afterCollapse.Should().BeEquivalentTo(new[]
+        {
+            marksByPath[Paelyx.Twyx.Application.Paths.PathComparison.Normalize(Path.Combine(rootPath, "alpha", "nested.txt"))],
+            marksByPath[Paelyx.Twyx.Application.Paths.PathComparison.Normalize(Path.Combine(rootPath, "alpha", "Program.cs"))]
+        });
+
+        // Root Program.cs stays marked, alpha\Program.cs and alpha\nested.txt are hidden
+        session.Left.IsMarked(session.Left.EntryAt(1)).Should().BeTrue();
+        session.Left.IsMarked(session.Left.EntryAt(0)).Should().BeFalse();
+
+        // Prefix collision check: sibling root mark outside D:\src is counted as hidden with exact IDs
+        if (rootPath == @"D:\src")
+        {
+            var marks = new PaneMarks();
+            marks.Toggle(@"D:\src\Program.cs", isDirectory: false, out _);
+            marks.Toggle(@"D:\src-old\Program.cs", isDirectory: false, out _);
+            marks.Toggle(@"D:\src\alpha\Program.cs", isDirectory: false, out _);
+            var idsByPath = marks.Snapshot()
+                .ToDictionary(m => m.NormalizedPath, m => m.Id, StringComparer.Ordinal);
+            var tree = new Paelyx.Twyx.Application.Navigation.Tree.DirectoryTree(rootPath, fs[rootPath], _ => { });
+            var (visible, hidden) = marks.PartitionTreeMarks(tree);
+            visible.Should().ContainSingle().Which.Should().Be((idsByPath[@"D:\src\Program.cs"], "Program.cs"));
+            hidden.Should().NotBeNull().And.BeEquivalentTo(new[]
+            {
+                idsByPath[@"D:\src-old\Program.cs"],
+                idsByPath[@"D:\src\alpha\Program.cs"]
+            });
+        }
+    }
+
     private static void Drain(Queue<Action> posted)
     {
         while (posted.Count > 0)

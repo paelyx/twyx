@@ -586,6 +586,40 @@ public sealed class CollapseAllBranchesTests
     }
 
     [Fact]
+    public async Task CollapseAll_WithZeroFilterMatchesAndDeletedOrigin_FallsBackToSavedIndex()
+    {
+        var fs = CreateAcceptanceFs();
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"D:\Work", (path, _) => fs[path]);
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        await ExpandByPathAsync(session, posted, @"D:\Work\docs");
+        // Move to docs\notes.md (tree row 2: docs=0, guide.md=1, notes.md=2)
+        await MoveToPathAsync(session.Left, session, @"D:\Work\docs\notes.md");
+        session.Left.Cursor.Should().Be(2);
+
+        // Start filtering with zero matches
+        session.Left.AppendFilterText("zzzzzz", 10);
+        session.Left.IsFilterActive.Should().BeTrue();
+        session.Left.EntryCount.Should().Be(0);
+
+        // Remove docs\notes.md and refresh while filtered; FallbackIndex 2 now points to "src"
+        fs[@"D:\Work\docs"] = new([new("guide.md", false)]);
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan([@"D:\Work\docs"], DeletedPath: @"D:\Work\docs\notes.md"));
+        Drain(posted);
+
+        await session.ExecuteAsync(CollapseAll);
+
+        session.Left.IsFilterActive.Should().BeFalse();
+        session.Left.EntryCount.Should().Be(4);
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("src");
+        Enumerable.Range(0, session.Left.EntryCount).Select(session.Left.EntryAt)
+            .Should().OnlyContain(e => !e.IsExpanded && e.Depth == 0);
+    }
+
+    [Fact]
     public async Task CollapseAll_WithActiveFilterAndNoExpandedBranches_KeepsFilterAndSelection()
     {
         var posted = new Queue<Action>();
