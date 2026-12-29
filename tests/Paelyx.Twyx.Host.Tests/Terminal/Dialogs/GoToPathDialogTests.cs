@@ -2,7 +2,10 @@ using System.Collections.Concurrent;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Host.Tests.Infrastructure;
+using Paelyx.Twyx.Terminal;
 using Paelyx.Twyx.Terminal.Dialogs;
+using Paelyx.Twyx.Terminal.Input;
+using Paelyx.Twyx.Terminal.Rendering;
 using Terminal.Gui.App;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
@@ -448,6 +451,71 @@ public class GoToPathDialogTests
 
         inputFocusedAfterHelp.Should().BeTrue();
         textAfterTypingNextSegment.Should().Be(@"Projects\x");
+    }
+
+    [Fact]
+    public async Task GoToPath_EnterWithMainWindowHandlerDispatchesZeroOpensInDialogAndOneInPane()
+    {
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"D:\Work", (path, _) =>
+            path == @"C:\Projects"
+                ? new DirectoryListing([new("README.md", false)])
+                : new DirectoryListing([new("initial.txt", false)]),
+            probe: (path, _) => path == @"C:\Projects\README.md" ? new(PathTarget.File) : new(PathTarget.NotFound));
+        await session.StartAsync(posted.Add, () => { });
+        Next(posted)();
+        session.Active.SelectedEntry!.Value.Entry.Name.Should().Be("initial.txt");
+
+        var available = new HashSet<FileCommand> { FileCommand.GoToPath };
+        var dispatched = new List<NavigationCommand>();
+        using var app = CreateApp();
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default, available) { App = app };
+
+        TerminalApp.AttachMainWindowKeyDown(
+            app,
+            window,
+            key => TerminalApp.HandleMainWindowKeyDown(
+                key,
+                TestSettings.DefaultBindings,
+                available,
+                hasCoordinator: false,
+                app.RequestStop,
+                dispatched.Add,
+                fileCommand =>
+                {
+                    if (fileCommand == FileCommand.GoToPath)
+                        GoToPathDialog.Show(app, session, TestSettings.Default, available);
+                }));
+
+        var submitted = false;
+        app.Iteration += (_, _) =>
+        {
+            if (submitted || app.TopRunnableView is not GoToPathDialog)
+                return;
+
+            submitted = true;
+            app.RaisePasteEvent(@"C:\Projects\README.md").Should().BeTrue();
+            Press(app, KeyCode.Enter);
+            Next(posted)();
+        };
+
+        app.Invoke(() =>
+        {
+            app.TopRunnableView.Should().BeSameAs(window);
+            // Open Go to Path via the main window shortcut while a file is focused
+            Press(app, KeyCode.L | KeyCode.CtrlMask);
+            submitted.Should().BeTrue();
+            dispatched.Should().BeEmpty();
+            session.Active.Path.Should().Be(@"C:\Projects");
+            session.Active.SelectedEntry!.Value.Entry.Name.Should().Be("README.md");
+
+            // Next Enter in the main window dispatches exactly one Open command
+            Press(app, KeyCode.Enter);
+            dispatched.Should().Equal(NavigationCommand.Open);
+            app.RequestStop();
+        });
+
+        app.Run(window);
     }
 
     private static object Snapshot(DirectoryPane pane) =>

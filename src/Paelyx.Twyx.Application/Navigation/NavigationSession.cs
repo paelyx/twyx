@@ -89,6 +89,7 @@ public sealed class NavigationSession : IDisposable
 
         if (command == NavigationCommand.Open)
         {
+            var openErrorBefore = Active.OpenError;
             var openTarget = _navigation.ExecuteOpen(_rows);
             if (openTarget.DirectoryRead is { } readRequest)
             {
@@ -97,7 +98,11 @@ public sealed class NavigationSession : IDisposable
             }
 
             if (openTarget.FileLaunch is { } fileLaunch)
+            {
+                if (Active.OpenError != openErrorBefore)
+                    _onChanged?.Invoke();
                 return _fileLaunchRunner is null ? Task.CompletedTask : _fileLaunchRunner.OpenAsync(fileLaunch);
+            }
 
             return Task.CompletedTask;
         }

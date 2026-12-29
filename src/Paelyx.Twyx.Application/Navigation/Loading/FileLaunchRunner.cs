@@ -3,10 +3,12 @@ namespace Paelyx.Twyx.Application.Navigation.Loading;
 internal sealed class FileLaunchRunner(
     IFileLauncher launcher,
     Action<Action> post,
-    Action<FileLaunchFailure>? onFailed) : IDisposable
+    Action<FileLaunchFailure>? onFailed,
+    Func<Action, Task>? schedule = null) : IDisposable
 {
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Lock _lifetime = new();
+    private readonly Func<Action, Task> _schedule = schedule ?? Task.Run;
     private bool _disposed;
 
     public Task OpenAsync(FileLaunchRequest request)
@@ -17,12 +19,18 @@ internal sealed class FileLaunchRunner(
                 return Task.CompletedTask;
 
             var token = _cancellation.Token;
-            return Task.Run(() => Launch(request, token));
+            return _schedule(() => Launch(request, token));
         }
     }
 
     private void Launch(FileLaunchRequest request, CancellationToken token)
     {
+        lock (_lifetime)
+        {
+            if (_disposed || token.IsCancellationRequested)
+                return;
+        }
+
         FileLaunchResult result;
         try
         {

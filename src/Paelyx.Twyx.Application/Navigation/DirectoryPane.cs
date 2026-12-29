@@ -642,9 +642,6 @@ public sealed class DirectoryPane
         if (LoadingPath is not null)
             return null;
 
-        if (command == NavigationCommand.Open)
-            return ResolveOpenTarget(rows).DirectoryRead;
-
         OpenError = null;
         // Keep RefreshError visible across local cursor/scroll moves until an explicit refresh succeeds or directory changes.
 
@@ -1322,6 +1319,7 @@ public sealed class DirectoryPane
             return OpenTarget.Directory(directoryRequest);
         }
 
+        OpenError = null;
         return OpenTarget.File(new FileLaunchRequest(selected.FullPath, selected.Entry.Name));
     }
 

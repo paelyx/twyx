@@ -60,12 +60,10 @@ public static class TerminalApp
         // ReSharper disable AccessToDisposedClosure
 
         app.Keyboard.KeyBindings.Clear();
-        app.Keyboard.KeyDown += (_, key) =>
-        {
-            if (!ReferenceEquals(app.TopRunnableView, window))
-                return;
-
-            HandleMainWindowKeyDown(
+        AttachMainWindowKeyDown(
+            app,
+            window,
+            key => HandleMainWindowKeyDown(
                 key,
                 settings.KeyBindings,
                 availableCommands,
@@ -97,8 +95,7 @@ public static class TerminalApp
                 settings.TypeToFilter,
                 text => _ = session.AppendFilterText(text),
                 () => _ = session.DeleteFilterGrapheme(),
-                () => _ = session.ClearFilter());
-        };
+                () => _ = session.ClearFilter()));
 
         window.DrawComplete += OnFirstDraw;
         using (session)
@@ -245,6 +242,18 @@ public static class TerminalApp
                 break;
         }
     }
+
+    internal static void AttachMainWindowKeyDown(
+        global::Terminal.Gui.App.IApplication app,
+        MainWindow window,
+        Action<Key> dispatch) =>
+        app.Keyboard.KeyDown += (_, key) =>
+        {
+            if (!ReferenceEquals(app.TopRunnableView, window))
+                return;
+
+            dispatch(key);
+        };
 
     internal static void DispatchFileLaunchFailure(
         FileLaunchFailure failure,
