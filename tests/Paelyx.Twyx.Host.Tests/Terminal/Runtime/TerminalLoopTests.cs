@@ -273,6 +273,30 @@ public class TerminalLoopTests
         session.Left.SelectedEntry?.Entry.Name.Should().Be("file");
     }
 
+    [Theory]
+    [InlineData((VK)0xBE, '.', (WindowsConsole.ControlKeyState)0, ".")]
+    [InlineData((VK)0xBE, '>', WindowsConsole.ControlKeyState.ShiftPressed, ">")]
+    [InlineData((VK)0xBE, 'ю', (WindowsConsole.ControlKeyState)0, "ю")]
+    [InlineData((VK)0xBC, ',', (WindowsConsole.ControlKeyState)0, ",")]
+    [InlineData((VK)0xBC, 'б', (WindowsConsole.ControlKeyState)0, "б")]
+    public void ConsoleKeyConverter_PreservesOemUnicodeTextForFilterRegardlessOfLayout(
+        VK vk, char unicodeChar, WindowsConsole.ControlKeyState modifiers, string expected)
+    {
+        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }, TerminalTheme.Default));
+        using var output = factory.CreateOutput();
+        var queue = new ConcurrentQueue<InputRecord>();
+        queue.Enqueue(KeyDown(vk, unicodeChar, modifiers));
+        var processor = factory.CreateInputProcessor(queue, new SystemTimeProvider());
+        string? extracted = null;
+        processor.KeyDown += (_, key) =>
+        {
+            MainWindowInputResolver.TryExtractFilterText(key, out extracted).Should().BeTrue();
+        };
+
+        processor.ProcessQueue();
+        extracted.Should().Be(expected);
+    }
+
     [Fact]
     public void ConsoleOutput_LeavesTheShellKeyboardModeUntouched()
     {

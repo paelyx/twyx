@@ -14,13 +14,22 @@ internal static class OperationProgressFormatter
         CommandKeyBindings bindings,
         int maxColumns,
         int spinnerTick,
-        bool showKeyHints = true)
+        bool showKeyHints = true,
+        bool isFilterActive = false)
     {
-        var cancelHint = showKeyHints &&
-                         progress.CanCancel &&
-                         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CancelOperation) is { } cancelGesture
-            ? $"{cancelGesture.Format()} Cancel"
-            : null;
+        string? cancelHint = null;
+        if (showKeyHints && progress.CanCancel)
+        {
+            if (isFilterActive)
+            {
+                if (bindings.GetPrimaryGesture(InputContext.Filter, KeyAction.FilterClear) is { } clearGesture)
+                    cancelHint = $"{clearGesture.Format()} Clear filter";
+            }
+            else if (bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CancelOperation) is { } cancelGesture)
+            {
+                cancelHint = $"{cancelGesture.Format()} Cancel";
+            }
+        }
 
         if (progress.Phase == FileOperationPhase.Cancelling)
             return "Cancelling…";

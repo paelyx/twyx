@@ -12,5 +12,8 @@ internal enum MainWindowResolutionKind
     ConfirmDriveLetter,
     CancelDriveSelection,
     Navigation,
-    FileCommand
+    FileCommand,
+    FilterText,
+    FilterBackspace,
+    FilterClear
 }

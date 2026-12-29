@@ -76,6 +76,23 @@ public class KeyHintsFormatterTests
     }
 
     [Fact]
+    public void Format_FilterContextReplacesSpaceMarkWithFilterClearAndBackspaceHints()
+    {
+        var wide = Format(TestSettings.DefaultBindings, AllBarCommands, 280, InputContext.Filter);
+        wide.Should().Contain("Esc Clear filter")
+            .And.Contain("Backspace Delete char")
+            .And.NotContain("Space Mark");
+
+        var rebound = TestSettings.WithKeybindings("""{ "filterClear": "F10", "filterBackspace": null }""", out var warning);
+        warning.Should().BeNull();
+        var customLine = Format(rebound, AllBarCommands, 280, InputContext.Filter);
+        customLine.Should().Contain("F10 Clear filter")
+            .And.NotContain("Esc Clear filter")
+            .And.NotContain("Delete char")
+            .And.NotContain("Space Mark");
+    }
+
+    [Fact]
     public void Format_MarkStepHintsReflectRemappingAndIndependentDisable()
     {
         // Disabling toggleMark keeps both Shift+Down and Shift+Up hints visible

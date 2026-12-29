@@ -90,7 +90,12 @@ public static class TerminalApp
                 letter => _ = session.ConfirmDriveLetterAsync(letter),
                 session.CancelDriveSelection,
                 window.IsDriveBarVisible,
-                () => RunModal(() => KeybindingsHelpDialog.Show(app, settings, availableCommands)));
+                () => RunModal(() => KeybindingsHelpDialog.Show(app, settings, availableCommands)),
+                session.Active.IsFilterActive,
+                settings.TypeToFilter,
+                text => _ = session.AppendFilterText(text),
+                () => _ = session.DeleteFilterGrapheme(),
+                () => _ = session.ClearFilter());
         };
 
         window.DrawComplete += OnFirstDraw;
@@ -156,7 +161,12 @@ public static class TerminalApp
         Action<char>? onConfirmDriveLetter = null,
         Action? onCancelDriveSelection = null,
         bool canSelectDrive = true,
-        Action? onShowKeybindings = null)
+        Action? onShowKeybindings = null,
+        bool isFilterActive = false,
+        bool typeToFilter = false,
+        Action<string>? onFilterText = null,
+        Action? onFilterBackspace = null,
+        Action? onFilterClear = null)
     {
         var resolution = MainWindowInputResolver.Resolve(
             key,
@@ -164,7 +174,9 @@ public static class TerminalApp
             availableCommands,
             hasCoordinator,
             isSelectingDrive,
-            canSelectDrive);
+            canSelectDrive,
+            isFilterActive,
+            typeToFilter);
 
         if (!resolution.IsHandled)
             return;
@@ -198,6 +210,15 @@ public static class TerminalApp
                 break;
             case MainWindowResolutionKind.FileCommand:
                 onFileCommand(resolution.FileCommand!.Value);
+                break;
+            case MainWindowResolutionKind.FilterText:
+                onFilterText?.Invoke(resolution.FilterText!);
+                break;
+            case MainWindowResolutionKind.FilterBackspace:
+                onFilterBackspace?.Invoke();
+                break;
+            case MainWindowResolutionKind.FilterClear:
+                onFilterClear?.Invoke();
                 break;
         }
     }

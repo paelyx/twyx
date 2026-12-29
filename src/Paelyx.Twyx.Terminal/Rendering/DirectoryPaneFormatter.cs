@@ -15,21 +15,40 @@ internal static class DirectoryPaneFormatter
     private const int TitlePaddingWidth = 4;
     private const int MinOffsetBeforeHeaders = 10;
 
-    public static PaneHeaderLayout Header(DirectoryPane pane, int width, string? retryKeyText = null)
+    public static PaneHeaderLayout Header(DirectoryPane pane, int width, string? retryKeyText = null, bool filterInHeader = false)
     {
         if (width < MinTitleWidth)
             return PaneHeaderLayout.Empty;
 
-        var layout = PaneColumnLayout.Create(width);
-        var sort = pane.Sort;
-        var candidates = BuildHeaderSegments(layout, sort, width);
+        var errorText = (pane.OpenError ?? pane.RefreshError) is { } error ? ErrorMessage(error) : null;
+        var rawError = errorText is not null && pane.OpenError is null && !string.IsNullOrEmpty(retryKeyText)
+            ? $"{errorText} ({retryKeyText} retry)"
+            : errorText;
 
-        var hasError = pane.OpenError is not null || pane.RefreshError is not null;
-        if (hasError)
+        if (filterInHeader && pane.IsFilterActive)
         {
-            var rawError = pane.OpenError is { } openError
-                ? ErrorMessage(openError)
-                : FormatRefreshError(pane.RefreshError!.Value, retryKeyText);
+            var segments = new List<PaneHeaderSegment>();
+            if (pane.MarkCount > 0)
+            {
+                var minOffset = TitlePaddingWidth + TerminalText.MeasureColumns("Filter: · 0");
+                if (errorText is not null)
+                    minOffset += TerminalText.MeasureColumns(errorText + " · ");
+                TryInsertMarkBadge(segments, pane.MarkCount, pane.HiddenMarkCount, width, minOffset);
+            }
+
+            var titleWidth = Math.Max(0, (segments.Count > 0 ? segments[0].Offset : width) - TitlePaddingWidth);
+            var loading = pane.LoadingPath is not null;
+            // The single content row already displays "No matches" when the list is empty.
+            var title = rawError is not null && errorText is not null
+                ? FormatErrorAndFilterHeader(rawError, errorText, pane.FilterQuery, pane.FilterMatchCount, titleWidth, loading)
+                : FormatFilterBar(pane.FilterQuery, pane.FilterMatchCount, titleWidth, isLoading: loading);
+            return new(title, segments);
+        }
+
+        var layout = PaneColumnLayout.Create(width);
+        var candidates = BuildHeaderSegments(layout, pane.Sort, width);
+        if (rawError is not null)
+        {
             var minHeaderOffset = TerminalText.MeasureColumns(rawError) + TitlePaddingWidth;
             var fitting = candidates.Where(segment => segment.Offset >= minHeaderOffset).ToList();
             if (pane.MarkCount > 0)
@@ -49,18 +68,85 @@ internal static class DirectoryPaneFormatter
         return new(pathTitle, candidates);
     }
 
-    private static string FormatRefreshError(DirectoryReadError error, string? retryKeyText) =>
-        string.IsNullOrEmpty(retryKeyText)
-            ? ErrorMessage(error)
-            : $"{ErrorMessage(error)} ({retryKeyText} retry)";
-
     public static string? Status(DirectoryPane pane) => pane switch
     {
         { LoadingPath: not null } => "Loading…",
         { ReadError: { } error } => ErrorMessage(error),
+        { IsFilterActive: true, FilterMatchCount: 0 } => "No matches",
         { EntryCount: 0 } => "Directory is empty",
         _ => null
     };
+
+    private static string FormatErrorAndFilterHeader(
+        string errorWithHint,
+        string errorWithoutHint,
+        string query,
+        int matchCount,
+        int maxWidth,
+        bool isLoading)
+    {
+        if (maxWidth <= 0)
+            return "";
+
+        const string separator = " · ";
+        var sepCols = TerminalText.MeasureColumns(separator);
+        var fullFilter = FormatFilterBar(query, matchCount, maxWidth, isLoading: isLoading);
+        var fullFilterCols = TerminalText.MeasureColumns(fullFilter);
+
+        if (TerminalText.MeasureColumns(errorWithHint) + sepCols + fullFilterCols <= maxWidth)
+            return $"{errorWithHint}{separator}{fullFilter}";
+
+        if (TerminalText.MeasureColumns(errorWithoutHint) + sepCols + fullFilterCols <= maxWidth)
+            return $"{errorWithoutHint}{separator}{fullFilter}";
+
+        var filterBudget = Math.Min(fullFilterCols, Math.Max(1, maxWidth - sepCols - Math.Min(TerminalText.MeasureColumns(errorWithoutHint), maxWidth / 2)));
+        var clippedFilter = FormatFilterBar(query, matchCount, filterBudget, isLoading: isLoading);
+        var errorBudget = Math.Max(0, maxWidth - sepCols - TerminalText.MeasureColumns(clippedFilter));
+        if (errorBudget == 0)
+            return fullFilter;
+
+        return $"{TerminalText.Clip(errorWithoutHint, errorBudget)}{separator}{clippedFilter}";
+    }
+
+    public static string FormatFilterBar(string query, int matchCount, int width, bool includeNoMatchesLabel = false, bool isLoading = false)
+    {
+        if (width <= 0)
+            return "";
+
+        var suffix = isLoading
+            ? ""
+            : $" · {(matchCount == 0 && includeNoMatchesLabel ? "No matches" : matchCount.ToString(CultureInfo.InvariantCulture))}";
+        const string prefix = "Filter: ";
+
+        var full = prefix + query + suffix;
+        if (TerminalText.MeasureColumns(full) <= width)
+            return full;
+
+        var suffixCols = TerminalText.MeasureColumns(suffix);
+        var queryCols = TerminalText.MeasureColumns(query);
+        if (!isLoading && matchCount == 0 && queryCols + suffixCols <= width)
+            return query + suffix;
+
+        var minTailCols = queryCols > 0 ? TerminalText.LastGraphemeColumns(query) + 1 : 0;
+
+        var prefixCols = TerminalText.MeasureColumns(prefix);
+        var queryBudget = width - prefixCols - suffixCols;
+        if (queryBudget >= 3 && CanShowTail(queryCols, minTailCols, queryBudget))
+            return prefix + TerminalText.Clip(query, queryBudget, keepEnd: true) + suffix;
+
+        const string compactPrefix = "Filter:";
+        var compactQueryBudget = width - TerminalText.MeasureColumns(compactPrefix) - suffixCols;
+        if (compactQueryBudget >= 2 && CanShowTail(queryCols, minTailCols, compactQueryBudget))
+            return compactPrefix + TerminalText.Clip(query, compactQueryBudget, keepEnd: true) + suffix;
+
+        if (width > suffixCols + 1 && CanShowTail(queryCols, minTailCols, width - suffixCols))
+            return TerminalText.Clip(query, width - suffixCols, keepEnd: true) + suffix;
+
+        return TerminalText.Clip(full, width, keepEnd: true);
+    }
+
+    private static bool CanShowTail(int queryCols, int minTailCols, int budget) =>
+        budget >= queryCols || budget >= minTailCols;
 
     public static string FormatType(DirectoryEntry entry) =>
         EntryExtension.Get(entry.Name, entry.IsDirectory);

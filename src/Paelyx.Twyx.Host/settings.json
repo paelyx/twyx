@@ -35,6 +35,8 @@
         "deletePermanently": "Shift+Del",
         "newFile": "Ctrl+N",
         "cancelOperation": "Esc",
+        "filterBackspace": "Backspace",
+        "filterClear": "Esc",
         "selectLeftDrive": "Alt+1",
         "selectRightDrive": "Alt+2",
         "drivePrevious": "Left",
@@ -90,7 +92,8 @@
         "listClose": "Enter"
     },
     "ui": {
-        "showKeyHints": true
+        "showKeyHints": true,
+        "typeToFilter": true
     },
     "colors": {
         "directory": "#D6C990",

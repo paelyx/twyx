@@ -313,8 +313,11 @@ internal sealed class PaneMarks
         return true;
     }
 
-    public IReadOnlySet<long>? CollectHiddenMarkIdsInTree(DirectoryTree? tree)
+    public ((long Id, string Name)[] VisibleMarks, IReadOnlySet<long>? HiddenIds) PartitionTreeMarks(DirectoryTree? tree)
     {
+        if (_byExactPath.Count == 0)
+            return ([], null);
+
         var hiddenIds = new HashSet<long>(Count);
         var byParent = new Dictionary<string, Dictionary<string, PaneMark>>(StringComparer.Ordinal);
         foreach (var mark in _byExactPath.Values)
@@ -328,9 +331,13 @@ internal sealed class PaneMarks
             children.Add(mark.Name, mark);
         }
 
-        if (tree is null)
-            return hiddenIds;
+        if (tree is null || byParent.Count == 0)
+        {
+            hiddenIds.TrimExcess();
+            return ([], hiddenIds);
+        }
 
+        var visibleMarks = new List<(long Id, string Name)>();
         var pending = new Stack<BranchNode>();
         pending.Push(tree.Root);
 
@@ -347,13 +354,15 @@ internal sealed class PaneMarks
                 {
                     if (!marks.TryGetValue(entry.Name, out var mark) || mark.IsDirectory != entry.IsDirectory)
                         continue;
+
                     hiddenIds.Remove(mark.Id);
+                    visibleMarks.Add((mark.Id, entry.Name));
                     if (--remaining == 0)
                         break;
                 }
 
                 if (hiddenIds.Count == 0)
-                    return null;
+                    return ([.. visibleMarks], null);
             }
 
             foreach (var child in node.Children)
@@ -364,7 +373,7 @@ internal sealed class PaneMarks
         }
 
         hiddenIds.TrimExcess();
-        return hiddenIds;
+        return ([.. visibleMarks], hiddenIds);
     }
 
     private static bool TrySplitUnderParent(string normalizedPath, string normalizedParent, out string childName, out string remainder)

@@ -100,6 +100,32 @@ public class DirectoryPaneFormatterTests
     }
 
     [Theory]
+    [InlineData(NavigationCommand.Open, 80, "1 marked · 1 hidden")]
+    [InlineData(NavigationCommand.Refresh, 120, "1 marked · 1 hidden")]
+    [InlineData(NavigationCommand.Open, 42, "M1 H1")]
+    [InlineData(NavigationCommand.Refresh, 42, "M1 H1")]
+    public void Header_FilterWithErrorKeepsHiddenParentWarning(NavigationCommand command, int width, string badge)
+    {
+        var nav = new DirectoryNavigation(@"C:\files");
+        nav.InitialRead.Complete(new([new("src", true)]));
+        var pane = nav.Left;
+        nav.Execute(NavigationCommand.ToggleMark, 1);
+        nav.Execute(NavigationCommand.Expand, 1)!.Complete(new([new("rep1", true), new("rep2", true)]));
+        pane.AppendFilterText("re", 1);
+        var read = command == NavigationCommand.Refresh
+            ? pane.PrepareFullRefresh().Single(r => r.Path == pane.Path)
+            : nav.Execute(command, 1)!;
+        read.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+
+        var header = Header(pane, width, "Ctrl+R", filterInHeader: true);
+
+        header.Title.Should().Contain("Access denied").And.Contain("re · 2");
+        var segment = header.Columns.Should().ContainSingle().Which;
+        segment.Text.Trim().Should().Be(badge);
+        segment.Offset.Should().BeGreaterThan(TerminalText.MeasureColumns(header.Title) + 2);
+    }
+
+    [Theory]
     [InlineData(1, "…")]
     [InlineData(2, "…x")]
     [InlineData(3, "…x")]

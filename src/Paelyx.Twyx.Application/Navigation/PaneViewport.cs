@@ -56,6 +56,82 @@ internal sealed class PaneViewport
         EnsureVisible(entryCount, entryRows);
     }
 
+    public void MoveToMatchWithContext(int matchIndex, int entryCount, int entryRows, PaneProjection projection)
+    {
+        ParentSelected = false;
+        Cursor = matchIndex;
+        EnsureVisibleWithContext(matchIndex, entryCount, entryRows, projection);
+    }
+
+    public void EnsureVisibleWithContext(int matchIndex, int entryCount, int entryRows, PaneProjection projection)
+    {
+        if (entryRows <= 0)
+            return;
+
+        var first = Math.Max(0, matchIndex - entryRows + 1);
+        var contextStart = projection.FindContextStart(matchIndex);
+        var preferredTop = Math.Max(first, contextStart);
+        var last = Math.Min(preferredTop, Math.Max(0, entryCount - entryRows));
+        Top = Math.Clamp(Top, first, last);
+    }
+
+    public void MoveFiltered(NavigationCommand command, int entryCount, int contentRows, PaneProjection projection)
+    {
+        if (contentRows <= 0 || entryCount <= 0 || Cursor is not int index)
+            return;
+
+        var entryRows = DirectoryPane.EffectiveEntryRows(contentRows, hasParent: false, hasFilterBar: true);
+        var pageStep = Math.Max(1, entryRows);
+
+        switch (command)
+        {
+            case NavigationCommand.Up:
+                if (projection.FindNextEligible(index, -1) is int prev)
+                    MoveToMatchWithContext(prev, entryCount, entryRows, projection);
+                return;
+            case NavigationCommand.Down:
+                if (projection.FindNextEligible(index, 1) is int next)
+                    MoveTo(next, entryRows);
+                return;
+            case NavigationCommand.Home:
+                if (projection.FindNextEligible(-1, 1) is int first)
+                    MoveToMatchWithContext(first, entryCount, entryRows, projection);
+                return;
+            case NavigationCommand.End:
+                if (projection.FindNextEligible(entryCount, -1) is int last)
+                    MoveToAndEnsureVisible(last, entryCount, entryRows);
+                return;
+            case NavigationCommand.PageUp:
+                {
+                    var targetRow = Math.Max(0, index - pageStep);
+                    var candidate = projection.FindNextEligible(targetRow + 1, -1)
+                        ?? projection.FindNextEligible(-1, 1);
+                    if (candidate is int pagePrev && pagePrev != index)
+                    {
+                        ParentSelected = false;
+                        Cursor = pagePrev;
+                        Top = Math.Max(0, Top - pageStep);
+                        EnsureVisibleWithContext(pagePrev, entryCount, entryRows, projection);
+                    }
+                    return;
+                }
+            case NavigationCommand.PageDown:
+                {
+                    var targetRow = Math.Min(entryCount - 1, index + pageStep);
+                    var candidate = projection.FindNextEligible(targetRow - 1, 1)
+                        ?? projection.FindNextEligible(entryCount, -1);
+                    if (candidate is int pageNext && pageNext != index)
+                    {
+                        ParentSelected = false;
+                        Cursor = pageNext;
+                        Top += pageStep;
+                        EnsureVisible(entryCount, entryRows);
+                    }
+                    return;
+                }
+        }
+    }
+
     public void Move(NavigationCommand command, int entryCount, bool hasParent, int contentRows)
     {
         if (contentRows <= 0)

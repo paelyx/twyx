@@ -95,6 +95,42 @@ public sealed class NavigationSession : IDisposable
         return request is null ? Task.CompletedTask : _loader.LoadAsync(request);
     }
 
+    public bool AppendFilterText(string text)
+    {
+        if (_disposed || _loader is null)
+            return false;
+
+        if (!Active.AppendFilterText(text, _rows))
+            return false;
+
+        _onChanged?.Invoke();
+        return true;
+    }
+
+    public bool DeleteFilterGrapheme()
+    {
+        if (_disposed || _loader is null)
+            return false;
+
+        if (!Active.DeleteFilterGrapheme(_rows))
+            return false;
+
+        _onChanged?.Invoke();
+        return true;
+    }
+
+    public bool ClearFilter()
+    {
+        if (_disposed || _loader is null)
+            return false;
+
+        if (!Active.ClearFilter(_rows))
+            return false;
+
+        _onChanged?.Invoke();
+        return true;
+    }
+
     public Task BeginDriveSelectionAsync(PaneSide side)
     {
         if (_disposed || _loader is null)
@@ -257,8 +293,8 @@ public sealed class NavigationSession : IDisposable
             _ = _loader.SortListingAsync(sortRequest);
     }
 
-    private (DirectoryPane Pane, long ContentVersion, long MarkVersion, bool ParentSelected, int? Cursor, int Top, DirectoryReadError? Error, DirectoryReadError? RefreshError, PaneSort Sort) Selection =>
-        (Active, Active.ContentVersion, Active.MarkVersion, Active.IsParentSelected, Active.Cursor, Active.Top, Active.OpenError, Active.RefreshError, Active.Sort);
+    private (DirectoryPane Pane, long ContentVersion, long ViewVersion, long MarkVersion, bool ParentSelected, int? Cursor, int Top, DirectoryReadError? Error, DirectoryReadError? RefreshError, PaneSort Sort) Selection =>
+        (Active, Active.ContentVersion, Active.ViewVersion, Active.MarkVersion, Active.IsParentSelected, Active.Cursor, Active.Top, Active.OpenError, Active.RefreshError, Active.Sort);
 
     public void Resize(int rows)
     {

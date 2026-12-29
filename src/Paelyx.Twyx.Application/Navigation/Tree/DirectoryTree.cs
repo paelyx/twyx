@@ -55,6 +55,105 @@ internal sealed class DirectoryTree
     public int? FindRow(BranchNode owner, string entryName) =>
         _index.FindRow(_root, owner, entryName);
 
+    public int? FindRowByPath(string fullPath, bool? isDirectory = null)
+    {
+        var parentPath = PathComparison.GetParentPath(fullPath);
+        if (parentPath is null)
+            return null;
+
+        var entryName = PathComparison.GetEntryName(fullPath);
+        if (entryName.Length == 0)
+            return null;
+
+        if (FindRow(parentPath, entryName) is not int row)
+            return null;
+
+        if (isDirectory is bool expected && EntryAt(row).Entry.IsDirectory != expected)
+            return null;
+
+        return row;
+    }
+
+    public int BuildFilterProjection(
+        string query,
+        List<int> treeRows,
+        List<bool> isDirectMatch)
+    {
+        treeRows.Clear();
+        isDirectMatch.Clear();
+        if (string.IsNullOrEmpty(query) || Count == 0)
+            return 0;
+
+        var matchCount = 0;
+        if (IsFlat)
+        {
+            var entries = Listing.Entries;
+            for (var i = 0; i < entries.Length; i++)
+            {
+                if (!entries[i].Name.StartsWith(query, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                treeRows.Add(i);
+                isDirectMatch.Add(true);
+                matchCount++;
+            }
+
+            return matchCount;
+        }
+
+        var row = 0;
+        var ancestors = new List<(int TreeRow, bool Emitted)>();
+        AppendFilterRows(_root, query, ref row, ancestors, treeRows, isDirectMatch, ref matchCount);
+        return matchCount;
+    }
+
+    private static void AppendFilterRows(
+        BranchNode node,
+        string query,
+        ref int row,
+        List<(int TreeRow, bool Emitted)> ancestors,
+        List<int> treeRows,
+        List<bool> isDirectMatch,
+        ref int matchCount)
+    {
+        var entries = node.Listing!.Entries;
+        var children = node.Children;
+        var childPtr = 0;
+
+        for (var i = 0; i < entries.Length; i++)
+        {
+            BranchNode? child = null;
+            if (childPtr < children.Count && children[childPtr].IndexInParent == i)
+                child = children[childPtr++];
+
+            var myRow = row++;
+            var matches = entries[i].Name.StartsWith(query, StringComparison.OrdinalIgnoreCase);
+            if (matches)
+            {
+                for (var a = 0; a < ancestors.Count; a++)
+                {
+                    if (ancestors[a].Emitted)
+                        continue;
+
+                    treeRows.Add(ancestors[a].TreeRow);
+                    isDirectMatch.Add(false);
+                    ancestors[a] = (ancestors[a].TreeRow, true);
+                }
+
+                treeRows.Add(myRow);
+                isDirectMatch.Add(true);
+                matchCount++;
+            }
+
+            if (child is { State: BranchState.Expanded, Listing.Entries.Length: > 0 })
+            {
+                ancestors.Add((myRow, matches));
+                AppendFilterRows(child, query, ref row, ancestors, treeRows, isDirectMatch, ref matchCount);
+                ancestors.RemoveAt(ancestors.Count - 1);
+            }
+        }
+    }
+
     public IEnumerable<BranchNode> FindRefreshTargets(RefreshScope? scope = null) =>
         BranchReconciler.FindRefreshTargets(_root, scope);
 

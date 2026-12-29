@@ -26,8 +26,10 @@ internal sealed class MainWindow : Runnable
     private bool _footerDirty;
     private InputContext _lastHintsContext = InputContext.None;
     private bool _selectingDrive;
+    private bool _activeFilter;
 
     internal event Action? DriveSelectionChanged;
+    internal event Action? FilterStateChanged;
     internal string? FooterText { get; private set; }
     internal bool IsDriveBarVisible => PaneLayout.Create(Viewport, _settings.ShowKeyHints).ShowDriveBar;
 
@@ -41,12 +43,15 @@ internal sealed class MainWindow : Runnable
         _theme = theme;
         _settings = settings;
         _availableCommands = availableCommands ?? new HashSet<FileCommand>();
-        var retryKeyText = _settings.ShowKeyHints
+        var paneRetryKeyText = _settings.ShowKeyHints
             ? _settings.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Refresh)?.Format()
             : null;
+        var filterRetryKeyText = _settings.ShowKeyHints
+            ? _settings.KeyBindings.GetPrimaryGesture(InputContext.Filter, KeyAction.Refresh)?.Format()
+            : null;
         _driveBar = new DriveBarRenderer(this, theme);
-        _left = new DirectoryPaneRenderer(this, navigation.Left, theme, retryKeyText);
-        _right = new DirectoryPaneRenderer(this, navigation.Right, theme, retryKeyText);
+        _left = new DirectoryPaneRenderer(this, navigation.Left, theme, paneRetryKeyText, filterRetryKeyText);
+        _right = new DirectoryPaneRenderer(this, navigation.Right, theme, paneRetryKeyText, filterRetryKeyText);
         ViewportChanged += (_, _) =>
         {
             var layout = PaneLayout.Create(Viewport, _settings.ShowKeyHints);
@@ -72,6 +77,12 @@ internal sealed class MainWindow : Runnable
         {
             _selectingDrive = _navigation.DriveBar.IsSelecting;
             DriveSelectionChanged?.Invoke();
+        }
+
+        if (_activeFilter != _navigation.Active.IsFilterActive)
+        {
+            _activeFilter = _navigation.Active.IsFilterActive;
+            FilterStateChanged?.Invoke();
         }
 
         _panesDirty = true;
@@ -128,7 +139,11 @@ internal sealed class MainWindow : Runnable
             return true;
 
         var selectingDrive = layout.ShowDriveBar && _navigation.DriveBar.IsSelecting;
-        var hintsContext = selectingDrive ? InputContext.DriveSelector : InputContext.Pane;
+        var hintsContext = selectingDrive
+            ? InputContext.DriveSelector
+            : _navigation.Active.IsFilterActive
+                ? InputContext.Filter
+                : InputContext.Pane;
 
         if (full)
             DrawFrame(layout);

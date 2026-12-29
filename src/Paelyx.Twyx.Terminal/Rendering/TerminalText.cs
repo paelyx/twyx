@@ -8,6 +8,17 @@ internal static class TerminalText
     public static int MeasureColumns(string text) =>
         text.AsSpan().ContainsAnyExceptInRange(' ', '~') ? text.GetColumns() : text.Length;
 
+    public static int LastGraphemeColumns(string text)
+    {
+        if (text.Length == 0)
+            return 0;
+
+        var lastWidth = 0;
+        foreach (var grapheme in GraphemeHelper.GetGraphemes(text))
+            lastWidth = grapheme.GetColumns();
+        return lastWidth;
+    }
+
     public static string Clip(string text, int maxColumns, bool keepEnd = false)
     {
         if (maxColumns <= 0)
