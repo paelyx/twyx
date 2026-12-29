@@ -549,6 +549,7 @@ public sealed class DirectoryPane
         var prevCursor = Cursor;
         var prevTop = Top;
         var prevContent = ContentVersion;
+        var prevView = ViewVersion;
 
         DirectoryReadRequest? request = null;
         switch (command)
@@ -598,7 +599,7 @@ public sealed class DirectoryPane
                 break;
         }
 
-        if (request is not null || IsParentSelected != prevParentSelected || Cursor != prevCursor || Top != prevTop || ContentVersion != prevContent)
+        if (request is not null || IsParentSelected != prevParentSelected || Cursor != prevCursor || Top != prevTop || ContentVersion != prevContent || ViewVersion != prevView)
             UserNavigationVersion++;
 
         return request;
@@ -1172,14 +1173,40 @@ public sealed class DirectoryPane
 
     private DirectoryReadRequest? ExpandSelected(int rows)
     {
-        if (_filter.IsActive || _tree is null || Cursor is not int index)
+        if (_tree is null || Cursor is not int index)
+            return null;
+
+        var wasFiltered = _filter.IsActive;
+        if (wasFiltered && !_projection.IsEligible(index))
             return null;
 
         var tree = _tree;
-        var outcome = tree.Expand(_projection.ToTreeRow(index), node =>
+        var treeRow = _projection.ToTreeRow(index);
+        if (wasFiltered && !tree.EntryAt(treeRow).Entry.IsDirectory)
+            return null;
+
+        var entryRows = 0;
+        if (wasFiltered)
+        {
+            _filter.Clear();
+            _projection.SetQuery("");
+            ViewVersion++;
+            entryRows = EffectiveEntryRows(rows > 0 ? rows : _viewport.ContentRows, HasParent);
+            _viewport.MoveToAndEnsureVisible(treeRow, tree.Count, entryRows);
+        }
+
+        var outcome = tree.Expand(treeRow, node =>
             new DirectoryReadRequest(node.Path, Sort, (request, listing, sortedWith) => CompleteBranch(tree, node, request, listing, sortedWith)));
 
-        if (outcome.MoveToFirstChild)
+        if (wasFiltered)
+        {
+            if (outcome.MoveToFirstChild)
+            {
+                _viewport.AdjustForBranchInsertion(treeRow, 1, entryRows);
+                return null;
+            }
+        }
+        else if (outcome.MoveToFirstChild)
         {
             if (rows > 0)
                 _viewport.MoveTo(index + 1, EffectiveEntryRows(rows, HasParent));

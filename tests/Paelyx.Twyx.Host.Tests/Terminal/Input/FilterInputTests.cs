@@ -213,4 +213,29 @@ public sealed class FilterInputTests
         entries.Where(e => e.Action == KeyAction.CancelOperation)
             .Should().ContainSingle().Which.Text.Should().Contain("Esc");
     }
+
+    [Fact]
+    public void Resolve_RemappedAndDisabledExpandAppliesInFilterContextWithoutFallback()
+    {
+        var remapped = TestSettings.WithKeybindings("""{ "expand": "F4" }""", out var remapWarning);
+        remapWarning.Should().BeNull();
+
+        MainWindowInputResolver.Resolve(
+            new Key(KeyCode.F4), remapped, AllCommands, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true,
+            isFilterActive: true, typeToFilter: true)
+            .Navigation.Should().Be(NavigationCommand.Expand);
+
+        MainWindowInputResolver.Resolve(
+            new Key(KeyCode.CursorRight), remapped, AllCommands, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true,
+            isFilterActive: true, typeToFilter: true)
+            .Kind.Should().Be(MainWindowResolutionKind.Unhandled);
+
+        var disabled = TestSettings.WithKeybindings("""{ "expand": null }""", out var disableWarning);
+        disableWarning.Should().BeNull();
+
+        MainWindowInputResolver.Resolve(
+            new Key(KeyCode.CursorRight), disabled, AllCommands, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true,
+            isFilterActive: true, typeToFilter: true)
+            .Kind.Should().Be(MainWindowResolutionKind.Unhandled);
+    }
 }

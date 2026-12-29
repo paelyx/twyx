@@ -349,11 +349,16 @@ public sealed class PaneFilterTests
         var pane = session.Left;
         pane.SelectedEntry!.Value.Entry.Name.Should().Be("rep-a.txt");
 
-        // Expand/Collapse are no-ops while filtering
-        var versionBefore = pane.ContentVersion;
+        // Collapse is a no-op while filtering; Expand on a file keeps the filter active without reading disk
+        var contentVersionBefore = pane.ContentVersion;
+        var viewVersionBefore = pane.ViewVersion;
         await session.ExecuteAsync(Collapse);
         await session.ExecuteAsync(Expand);
-        pane.ContentVersion.Should().Be(versionBefore);
+        pane.ContentVersion.Should().Be(contentVersionBefore);
+        pane.ViewVersion.Should().Be(viewVersionBefore);
+        pane.IsFilterActive.Should().BeTrue();
+        pane.FilterQuery.Should().Be("rep");
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("rep-a.txt");
         pane.FilterMatchCount.Should().Be(4);
 
         // BranchDown skips non-matching context branch "ctx" and jumps straight to direct-match expanded branch "repDir"
@@ -668,6 +673,343 @@ public sealed class PaneFilterTests
 
         hidden.Should().Be(1);
         allocated.Should().BeLessThan(200_000);
+    }
+
+    [Fact]
+    public async Task Filter_ExpandOnCollapsedFolderClearsFilterExpandsInFullTreeAndPreservesState()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [RootPath] = new([
+                new("archive", true),
+                new("docs", true),
+                new("src", true),
+                new("tests", true),
+                new("Report.md", false)
+            ]),
+            [Path.Combine(RootPath, "archive")] = new([new("Report.old", false)]),
+            [Path.Combine(RootPath, "docs")] = new([new("readme.md", false)]),
+            [Path.Combine(RootPath, "src")] = new([new("MyReport.cs", false), new("Report.cs", false)]),
+            [Path.Combine(RootPath, "tests")] = new([new("Report.cs", false)])
+        };
+
+        var readCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(
+            RootPath,
+            (path, _) =>
+            {
+                readCounts[path] = readCounts.GetValueOrDefault(path) + 1;
+                return fs[path];
+            });
+        session.Resize(6);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        // Configure sibling pane state independently
+        await session.ExecuteAsync(SwitchPane);
+        session.AppendFilterText("doc");
+        session.Right.FilterQuery.Should().Be("doc");
+        await session.ExecuteAsync(SwitchPane);
+
+        var pane = session.Left;
+
+        // Apply non-default sort (Name descending), wait for completion, mark Report.md, expand src and tests
+        await session.ExecuteAsync(SortByName);
+        Drain(posted);
+        await session.ExecuteAsync(SortByName);
+        Drain(posted);
+        var expectedSort = pane.Sort;
+
+        await MoveToPathAsync(session, Path.Combine(RootPath, "Report.md"));
+        await session.ExecuteAsync(ToggleMark);
+        await MoveToPathAsync(session, Path.Combine(RootPath, "src"));
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        await MoveToPathAsync(session, Path.Combine(RootPath, "tests"));
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        await MoveToPathAsync(session, Path.Combine(RootPath, "src", "MyReport.cs"));
+
+        var viewBefore = pane.ViewVersion;
+        var navBefore = pane.UserNavigationVersion;
+        session.AppendFilterText("arc");
+        pane.FilterMatchCount.Should().Be(1);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(RootPath, "archive"));
+
+        // Press Right (Expand) once: clears filter, keeps cursor on archive, expands archive in full tree
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+
+        pane.IsFilterActive.Should().BeFalse();
+        pane.FilterQuery.Should().BeEmpty();
+        pane.HasParent.Should().BeTrue();
+        pane.Path.Should().Be(RootPath);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(RootPath, "archive"));
+        pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Expanded);
+        pane.ViewVersion.Should().BeGreaterThan(viewBefore);
+        pane.UserNavigationVersion.Should().BeGreaterThan(navBefore);
+        pane.Sort.Should().Be(expectedSort);
+        pane.MarkCount.Should().Be(1);
+        pane.HiddenMarkCount.Should().Be(0);
+
+        // archive/Report.old is visible even though it does not start with "arc"; src and tests stay expanded
+        var allPaths = Enumerable.Range(0, pane.EntryCount).Select(i => pane.EntryAt(i).FullPath).ToArray();
+        allPaths.Should().Contain(Path.Combine(RootPath, "archive", "Report.old"));
+        allPaths.Should().Contain(Path.Combine(RootPath, "src", "MyReport.cs"));
+        allPaths.Should().Contain(Path.Combine(RootPath, "tests", "Report.cs"));
+        readCounts[Path.Combine(RootPath, "archive")].Should().Be(1);
+
+        // Sibling pane state is untouched
+        session.Right.IsFilterActive.Should().BeTrue();
+        session.Right.FilterQuery.Should().Be("doc");
+    }
+
+    [Fact]
+    public async Task Filter_ExpandOnDuplicateNamedNestedFoldersExpandsOnlySelectedBranch()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [RootPath] = new([new("alpha", true), new("beta", true)]),
+            [Path.Combine(RootPath, "alpha")] = new([new("sub", true)]),
+            [Path.Combine(RootPath, "beta")] = new([new("sub", true)]),
+            [Path.Combine(RootPath, "alpha", "sub")] = new([new("from-alpha.txt", false)]),
+            [Path.Combine(RootPath, "beta", "sub")] = new([new("from-beta.txt", false)])
+        };
+        var readCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(
+            RootPath,
+            (path, _) =>
+            {
+                readCounts[path] = readCounts.GetValueOrDefault(path) + 1;
+                return fs[path];
+            });
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        await MoveToPathAsync(session, Path.Combine(RootPath, "alpha"));
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        await MoveToPathAsync(session, Path.Combine(RootPath, "beta"));
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+
+        var pane = session.Left;
+        session.AppendFilterText("sub");
+        pane.FilterMatchCount.Should().Be(2);
+        await session.ExecuteAsync(Down);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(RootPath, "beta", "sub"));
+
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+
+        pane.IsFilterActive.Should().BeFalse();
+        pane.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(RootPath, "beta", "sub"));
+        pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Expanded);
+
+        var allPaths = Enumerable.Range(0, pane.EntryCount).Select(i => pane.EntryAt(i).FullPath).ToArray();
+        allPaths.Should().Contain(Path.Combine(RootPath, "beta", "sub", "from-beta.txt"));
+        allPaths.Should().NotContain(Path.Combine(RootPath, "alpha", "sub", "from-alpha.txt"));
+        readCounts.GetValueOrDefault(Path.Combine(RootPath, "alpha", "sub")).Should().Be(0);
+        readCounts[Path.Combine(RootPath, "beta", "sub")].Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Filter_ExpandOnAlreadyExpandedFolderClearsFilterKeepsCursorAndSecondPressEntersFirstChild()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [RootPath] = new([
+                new("archive", true),
+                new("docs", true),
+                new("notes.txt", false),
+                new("zebra", true)
+            ]),
+            [Path.Combine(RootPath, "archive")] = new([new("Report.old", false)]),
+            [Path.Combine(RootPath, "docs")] = new([new("readme.md", false)]),
+            [Path.Combine(RootPath, "zebra")] = new([new("inner.txt", false)])
+        };
+        var readCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(
+            RootPath,
+            (path, _) =>
+            {
+                readCounts[path] = readCounts.GetValueOrDefault(path) + 1;
+                return fs[path];
+            });
+        session.Resize(3); // 1 [..]/filter row + 2 entry rows
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        var pane = session.Left;
+
+        // First test at tree row 0, Top 0: UserNavigationVersion must still bump when clearing filter
+        await session.ExecuteAsync(Expand); // archive
+        Drain(posted);
+        readCounts[Path.Combine(RootPath, "archive")].Should().Be(1);
+
+        session.AppendFilterText("arc");
+        var navBefore = pane.UserNavigationVersion;
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+
+        pane.IsFilterActive.Should().BeFalse();
+        pane.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(RootPath, "archive"));
+        pane.UserNavigationVersion.Should().BeGreaterThan(navBefore);
+        readCounts[Path.Combine(RootPath, "archive")].Should().Be(1);
+        Names(pane).Should().Contain("Report.old");
+
+        // Second Right enters first child as usual
+        await session.ExecuteAsync(Expand);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(RootPath, "archive", "Report.old"));
+
+        // Also test bottom-edge already-expanded folder scrolls its first child into view
+        await MoveToPathAsync(session, Path.Combine(RootPath, "zebra"));
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        readCounts[Path.Combine(RootPath, "zebra")].Should().Be(1);
+
+        session.AppendFilterText("zeb");
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+
+        pane.IsFilterActive.Should().BeFalse();
+        pane.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(RootPath, "zebra"));
+        readCounts[Path.Combine(RootPath, "zebra")].Should().Be(1);
+        var visibleEntries = Enumerable.Range(pane.Top, Math.Min(2, pane.EntryCount - pane.Top))
+            .Select(i => pane.EntryAt(i).FullPath)
+            .ToArray();
+        visibleEntries.Should().Equal(
+            Path.Combine(RootPath, "zebra"),
+            Path.Combine(RootPath, "zebra", "inner.txt"));
+    }
+
+    [Fact]
+    public async Task Filter_ExpandOnLoadingAndEmptyFoldersDoesNotReread()
+    {
+        var slowStarted = new ManualResetEventSlim(false);
+        var slowGate = new ManualResetEventSlim(false);
+        var slowPath = Path.Combine(RootPath, "slowDir");
+        var emptyPath = Path.Combine(RootPath, "emptyDir");
+        var readCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(
+            RootPath,
+            (path, _) =>
+            {
+                lock (readCounts)
+                    readCounts[path] = readCounts.GetValueOrDefault(path) + 1;
+
+                if (path.Equals(RootPath, StringComparison.OrdinalIgnoreCase))
+                    return new DirectoryListing([new("emptyDir", true), new("slowDir", true)]);
+
+                if (path.Equals(emptyPath, StringComparison.OrdinalIgnoreCase))
+                    return new DirectoryListing([]);
+
+                slowStarted.Set();
+                slowGate.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+                return new DirectoryListing([new("loaded.txt", false)]);
+            });
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        var pane = session.Left;
+
+        // Expand emptyDir so it is already known Empty
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Empty);
+
+        // Filter to emptyDir and press Expand -> clears filter, no re-read
+        session.AppendFilterText("emp");
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        pane.IsFilterActive.Should().BeFalse();
+        pane.SelectedEntry!.Value.FullPath.Should().Be(emptyPath);
+        readCounts[emptyPath].Should().Be(1);
+
+        // Start loading slowDir in background, wait until read starts, filter to it, and press Expand -> clears filter, no duplicate read
+        await MoveToPathAsync(session, slowPath);
+        var loadTask = session.ExecuteAsync(Expand);
+        slowStarted.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Loading);
+
+        session.AppendFilterText("slow");
+        await session.ExecuteAsync(Expand);
+        pane.IsFilterActive.Should().BeFalse();
+        pane.SelectedEntry!.Value.FullPath.Should().Be(slowPath);
+        lock (readCounts)
+            readCounts[slowPath].Should().Be(1);
+
+        // Complete slowDir read and verify its child appears in the full tree
+        slowGate.Set();
+        await loadTask;
+        Drain(posted);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(slowPath);
+        pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Expanded);
+        Names(pane).Should().Contain("loaded.txt");
+    }
+
+    [Fact]
+    public async Task Filter_ExpandOnFailingFolderShowsErrorInFullTreeWithFilterCleared()
+    {
+        var lockedPath = Path.Combine(RootPath, "locked");
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(
+            RootPath,
+            (path, _) => path.Equals(lockedPath, StringComparison.OrdinalIgnoreCase)
+                ? DirectoryListing.Failure(DirectoryReadError.AccessDenied)
+                : new DirectoryListing([new("locked", true), new("notes.txt", false)]));
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        var pane = session.Left;
+        session.AppendFilterText("loc");
+        pane.SelectedEntry!.Value.FullPath.Should().Be(lockedPath);
+
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+
+        pane.IsFilterActive.Should().BeFalse();
+        pane.SelectedEntry!.Value.FullPath.Should().Be(lockedPath);
+        pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Collapsed);
+        pane.SelectedEntry!.Value.BranchError.Should().Be(DirectoryReadError.AccessDenied);
+    }
+
+    [Fact]
+    public async Task Filter_ExpandAtZeroMatchesKeepsQueryAndPerformsNoRead()
+    {
+        var readCalls = 0;
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(
+            RootPath,
+            (_, _) =>
+            {
+                readCalls++;
+                return new DirectoryListing([new("docs", true), new("notes.txt", false)]);
+            });
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        var pane = session.Left;
+        readCalls = 0;
+
+        session.AppendFilterText("zzz");
+        var viewBefore = pane.ViewVersion;
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+
+        pane.IsFilterActive.Should().BeTrue();
+        pane.FilterQuery.Should().Be("zzz");
+        pane.Cursor.Should().BeNull();
+        pane.ViewVersion.Should().Be(viewBefore);
+        readCalls.Should().Be(0);
     }
 
     private static string[] Names(DirectoryPane pane) =>
