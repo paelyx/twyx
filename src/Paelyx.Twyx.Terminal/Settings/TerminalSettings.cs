@@ -6,7 +6,8 @@ public sealed record TerminalSettings(
     CommandKeyBindings KeyBindings,
     bool ShowKeyHints = true,
     SettingsWarning? Warning = null,
-    ColorPalette? Colors = null)
+    ColorPalette? Colors = null,
+    bool TypeToFilter = true)
 {
     public ColorPalette Colors { get; init; } = Colors ?? ColorPalette.Default;
 }

@@ -8,7 +8,8 @@ internal readonly record struct MainWindowKeyResolution(
     FileCommand? FileCommand = null,
     PaneSide? DriveSide = null,
     int DriveDelta = 0,
-    char? DriveLetter = null)
+    char? DriveLetter = null,
+    string? FilterText = null)
 {
     public bool IsHandled => Kind != MainWindowResolutionKind.Unhandled;
 }

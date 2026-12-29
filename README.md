@@ -29,6 +29,8 @@ Every Twyx shortcut is configurable under `keybindings` in `settings.json`, with
 | `Shift+Up` | Toggle mark on the focused entry and move to the previous eligible row |
 | `Ctrl+A` | Mark all eligible entries in the active pane's current view (including off-screen rows), preserving existing marks |
 | `Ctrl+Shift+A` | Clear all marks in the active pane, including hidden marks |
+| `Type characters` | Filter the active pane by entry name prefix (including expanded branches; no disk reads) |
+| `Backspace` / `Esc` *(in filter)* | Delete last filter character (grapheme) / clear active filter and restore previous selection |
 | `F2` | Rename selected file or folder (selects file stem before extension; cursor-only) |
 | `F5` | Copy marked items (or selected item when no marks exist) to the other pane's directory |
 | `F6` | Move marked items (or selected item when no marks exist; same-volume atomic move or verified cross-volume move) |
@@ -36,12 +38,23 @@ Every Twyx shortcut is configurable under `keybindings` in `settings.json`, with
 | `Ctrl+N` | Create a new empty file in the active directory or selected item's parent |
 | `Del` | Move marked items (or selected item) to Windows Recycle Bin (with confirmation) |
 | `Shift+Del` | Permanently delete marked items (or selected item; with explicit confirmation) |
-| `Esc` | Close dialog, cancel drive selection, or request cancellation of the active background operation |
+| `Esc` | Close dialog, clear active filter, cancel drive selection, or request cancellation of the active background operation |
 | `Ctrl+Q` | Exit Twyx (prompts to stay or cancel if an operation is running) |
 
 `Ctrl+D` and `Ctrl+Shift+D` are intentionally unbound in the default pane keybindings.
 
 A horizontal drive bar sits above each pane, highlighting the active pane's current drive (for example `[C:]`) in yellow and the other pane's current drive in muted gold. Press `Alt+1` or `Alt+2` to focus the left or right drive bar. A thin border in the cursor color frames the drive letters on that side, the selected drive changes to `‹C:›`, and the file cursor disappears until you leave the selector. Use `←` / `→` and `Enter` to open a drive root, or press a drive letter directly to jump immediately—even when reselecting the current drive (for example `C:\Work` → `C:\`). Press `Esc` to cancel without changing directory or canceling an in-flight file operation. Inside subdirectories, a pinned `[..]` row appears at the top of the list for navigating to the parent directory (hidden at drive and UNC share roots).
+
+### Quick type-to-filter
+
+Start typing any printable character not bound to a command in the active pane to filter it immediately by entry name prefix (`StringComparison.OrdinalIgnoreCase`, including extensions; spaces and punctuation are literal). Filtering searches only the open directory and currently expanded branches in memory—it never reads disk, inspects metadata, or auto-expands collapsed folders.
+
+- **Context and eligibility:** Matching descendants keep their minimal chain of expanded ancestor folders visible in a dimmed style for context. Context ancestors, `[..]`, and status rows cannot be selected, marked, or targeted. Direct matches retain their indentation, per-branch sorting, and full paths (so identically named files in different branches stay distinct).
+- **Independent per pane:** Each pane keeps its own filter query, match counter (`Filter: rep · 3`, or `No matches` inside the pane even when `ui.showKeyHints` is `false`), and saved origin position. `Tab` switches between panes without disturbing either filter. Long queries clip from the start so the latest typed characters stay visible.
+- **Navigation and opening:** Arrow keys, `Home`, `End`, `PageUp`, and `PageDown` move across direct matches while keeping ancestor context visible when space allows. `Enter` on a matching folder opens it and clears the filter on success (preserving the query and selected match if opening fails). Successful drive selection and Go to path also clear the filter; refreshing the same directory keeps it active. Expand and collapse are paused while filtering; `Ctrl+Up` / `Ctrl+Down` jump only between expanded branches that are direct matches.
+- **Editing and clearing:** Inside a filter, `Space` inserts a literal space instead of toggling a mark, `Backspace` (`keybindings.filterBackspace`) removes one grapheme cluster, and `Esc` (`keybindings.filterClear`) clears the filter. Removing the last character or pressing `Esc` restores the previously focused row and scroll position in one step without navigating up (falling back to the nearest surviving item if it was deleted). When a background file operation is running, `Esc` clears the active filter first and shows `Esc Clear filter`; a second `Esc` requests operation cancellation.
+- **Marks and batch operations:** `Shift+Down` and `Shift+Up` toggle and move across direct matches. `Ctrl+A` marks all direct matches in the filtered view (including off-screen ones) while preserving hidden marks—including marks placed on context ancestors before filtering. `Ctrl+Shift+A` clears all marks. At zero matches, cursor-based actions are disabled, while marked batch operations keep working with hidden-mark warnings.
+- **Configuration:** Set `"ui": { "typeToFilter": false }` in `settings.json` to disable starting a filter by typing. Customize or disable `filterBackspace` and `filterClear` under `keybindings` (no hardcoded fallbacks exist in code). Older and portable `settings.json` files inherit `ui.typeToFilter: true`, `filterBackspace: "Backspace"`, and `filterClear: "Esc"` automatically.
 
 ### Marking and batch operations
 

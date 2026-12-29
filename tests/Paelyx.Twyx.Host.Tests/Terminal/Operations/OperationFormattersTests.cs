@@ -119,4 +119,30 @@ public class OperationFormattersTests
         narrow.Should().NotContain("archive.zip");
         narrow.Should().Contain("60%");
     }
+
+    [Fact]
+    public void FormatProgress_ShowsClearFilterHintWhenFilterClearSharesCancelKey()
+    {
+        var bindings = TestSettings.DefaultBindings;
+        var progress = new FileOperationProgress(
+            FileOperationKind.Copy,
+            FileOperationPhase.Copying,
+            CurrentItemName: "data.bin",
+            BytesProcessed: 50,
+            TotalBytes: 100,
+            ItemsProcessed: 0,
+            TotalItems: 1,
+            IsIndeterminate: false,
+            CanCancel: true);
+
+        OperationProgressFormatter.FormatProgress(progress, bindings, maxColumns: 100, spinnerTick: 0, showKeyHints: true, isFilterActive: true)
+            .Should().Contain("Esc Clear filter").And.NotContain("Esc Cancel");
+        OperationProgressFormatter.FormatProgress(progress, bindings, maxColumns: 100, spinnerTick: 0, showKeyHints: true, isFilterActive: false)
+            .Should().Contain("Esc Cancel").And.NotContain("Clear filter");
+
+        var rebound = TestSettings.WithKeybindings("""{ "filterClear": "F10" }""", out var warning);
+        warning.Should().BeNull();
+        OperationProgressFormatter.FormatProgress(progress, rebound, maxColumns: 100, spinnerTick: 0, showKeyHints: true, isFilterActive: true)
+            .Should().Contain("Esc Cancel").And.NotContain("Clear filter");
+    }
 }

@@ -804,6 +804,109 @@ public class MainWindowTests : IDisposable
         CompareFrame(dirty);
     }
 
+    [Fact]
+    public async Task Draw_FilterBarContextDimmingZeroMatchesAndIndependentPanesMatchFullRedraw()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"C:\files"] = new([
+                new("src", true),
+                new("Report.md", false),
+                new("other.txt", false)
+            ]),
+            [@"C:\files\src"] = new([
+                new("Report.cs", false),
+                new("MyReport.cs", false)
+            ])
+        };
+
+        using var session = new NavigationSession(@"C:\files", (path, _) => fs[path]);
+        var noHints = TestSettings.Default with { ShowKeyHints = false };
+        using var window = new MainWindow(session, TerminalTheme.Default, noHints) { App = _app };
+        using var reference = new MainWindow(session, TerminalTheme.Default, noHints) { App = _app };
+
+        var driver = _app.Driver!;
+        driver.SetScreenSize(80, 12);
+        foreach (var w in new[] { window, reference })
+        {
+            w.Frame = driver.Screen;
+            w.Layout();
+        }
+
+        await session.StartAsync(_posted.Enqueue, window.NavigationChanged);
+        while (_posted.Count > 0)
+            _posted.Dequeue()();
+
+        // Expand src and mark it BEFORE filtering so hidden mark count stays visible!
+        await session.ExecuteAsync(Expand);
+        while (_posted.Count > 0)
+            _posted.Dequeue()();
+        await session.ExecuteAsync(ToggleMark);
+
+        void VerifyParity()
+        {
+            var buffer = Buffer;
+            var actual = buffer.Contents!;
+            window.SetClipToScreen();
+            window.Draw();
+
+            buffer.ClearContents();
+            reference.SetNeedsDraw();
+            reference.SetClipToScreen();
+            reference.Draw();
+            var expected = buffer.Contents!;
+            buffer.Contents = actual;
+
+            for (var y = 0; y < buffer.Rows; y++)
+                for (var x = 0; x < buffer.Cols; x++)
+                    (actual[y, x].Grapheme, actual[y, x].Attribute)
+                        .Should().Be((expected[y, x].Grapheme, expected[y, x].Attribute), $"Cell ({x}, {y})");
+        }
+
+        VerifyParity();
+
+        // Type "rep" -> left pane shows Filter: rep · 2, dimmed src context, Report.cs, Report.md, and M1 H1 / marked badge
+        session.AppendFilterText("rep");
+        VerifyParity();
+
+        var leftText = string.Join("\n", Enumerable.Range(0, Buffer.Rows)
+            .Select(y => string.Concat(Enumerable.Range(0, 40).Select(x => Buffer.Contents![y, x].Grapheme))));
+        leftText.Should().Contain("Filter: rep · 2");
+        leftText.Should().Contain("M1 H1");
+
+        // Context row "src\" (y=3: x=1 is '*', x=2..3 is '▾ ', x=4 is 's') uses dimmed ContextDirectory attribute
+        Buffer.Contents![3, 2].Attribute.Should().Be(TerminalTheme.Default.ContextText);
+        Buffer.Contents![3, 4].Attribute.Should().Be(TerminalTheme.Default.ContextDirectory);
+
+        // Edit query to zero matches without cursor moving from match (cursor becomes null)
+        session.AppendFilterText("zzz");
+        VerifyParity();
+        var zeroText = string.Join("\n", Enumerable.Range(0, Buffer.Rows)
+            .Select(y => string.Concat(Enumerable.Range(0, 40).Select(x => Buffer.Contents![y, x].Grapheme))));
+        zeroText.Should().Contain("Filter: repzzz · 0").And.Contain("No matches");
+
+        // Switch pane and set a different filter on the right pane
+        await session.ExecuteAsync(SwitchPane);
+        session.AppendFilterText("oth");
+        VerifyParity();
+
+        // Narrow window clips long query keeping the end
+        session.AppendFilterText("er_long_filter_query_tail");
+        driver.SetScreenSize(44, 12);
+        foreach (var w in new[] { window, reference })
+        {
+            w.Frame = driver.Screen;
+            w.Layout();
+        }
+        VerifyParity();
+        var narrowRight = string.Concat(Enumerable.Range(22, 22).Select(x => Buffer.Contents![2, x].Grapheme));
+        narrowRight.Should().Contain("tail");
+
+        // Clear right filter and verify parity
+        session.ClearFilter();
+        VerifyParity();
+    }
+
     private void CompareFrame(params Rectangle[] dirty)
     {
         var buffer = Buffer;

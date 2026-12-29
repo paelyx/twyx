@@ -58,9 +58,42 @@ internal static class DirectoryPaneFormatter
     {
         { LoadingPath: not null } => "Loading…",
         { ReadError: { } error } => ErrorMessage(error),
+        { IsFilterActive: true, FilterMatchCount: 0 } => "No matches",
         { EntryCount: 0 } => "Directory is empty",
         _ => null
     };
+
+    public static string FormatFilterBar(string query, int matchCount, int width, bool includeNoMatchesLabel = false)
+    {
+        if (width <= 0)
+            return "";
+
+        var countText = matchCount == 0 && includeNoMatchesLabel
+            ? "No matches"
+            : matchCount.ToString(CultureInfo.InvariantCulture);
+        var suffix = $" · {countText}";
+        const string prefix = "Filter: ";
+
+        var full = prefix + query + suffix;
+        if (TerminalText.MeasureColumns(full) <= width)
+            return full;
+
+        var suffixCols = TerminalText.MeasureColumns(suffix);
+        var prefixCols = TerminalText.MeasureColumns(prefix);
+        var queryBudget = width - prefixCols - suffixCols;
+        if (queryBudget >= 3)
+            return prefix + TerminalText.Clip(query, queryBudget, keepEnd: true) + suffix;
+
+        const string compactPrefix = "Filter:";
+        var compactQueryBudget = width - TerminalText.MeasureColumns(compactPrefix) - suffixCols;
+        if (compactQueryBudget >= 2)
+            return compactPrefix + TerminalText.Clip(query, compactQueryBudget, keepEnd: true) + suffix;
+
+        if (width > suffixCols + 1)
+            return TerminalText.Clip(query, width - suffixCols, keepEnd: true) + suffix;
+
+        return TerminalText.Clip(full, width, keepEnd: true);
+    }
 
     public static string FormatType(DirectoryEntry entry) =>
         EntryExtension.Get(entry.Name, entry.IsDirectory);

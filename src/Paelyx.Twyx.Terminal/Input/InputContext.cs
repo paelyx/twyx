@@ -10,6 +10,7 @@ public enum InputContext
     DialogTextField = 1 << 3,
     DialogList = 1 << 4,
     GoToPath = 1 << 5,
+    Filter = 1 << 6,
     AllDialogs = DialogButton | DialogTextField | DialogList | GoToPath,
-    All = Pane | DriveSelector | AllDialogs
+    All = Pane | Filter | DriveSelector | AllDialogs
 }

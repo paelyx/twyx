@@ -81,6 +81,7 @@ public class SettingsLoaderTests : IDisposable
 
         minimal.Warning.Should().BeNull();
         minimal.ShowKeyHints.Should().Be(embedded.ShowKeyHints);
+        minimal.TypeToFilter.Should().Be(embedded.TypeToFilter);
         minimal.Colors.Should().Be(embedded.Colors);
         foreach (var descriptor in KeyActionCatalog.All)
         {
@@ -352,6 +353,45 @@ public class SettingsLoaderTests : IDisposable
         loaded.Warning.Should().NotBeNull();
         loaded.Warning!.UsedDefaults.Should().BeTrue();
         loaded.Warning.Reason.Should().Contain(SettingsLoader.ConfigDirEnvironmentVariable);
+    }
+
+    [Fact]
+    public void Parse_SupportsTypeToFilterSettingAndValidatesTypeIndependently()
+    {
+        var disabled = SettingsLoader.Parse("""
+            {
+              "schemaVersion": 1,
+              "ui": { "typeToFilter": false }
+            }
+            """, @"C:\cfg\settings.json");
+        disabled.Warning.Should().BeNull();
+        disabled.TypeToFilter.Should().BeFalse();
+        disabled.ShowKeyHints.Should().BeTrue();
+
+        var inherited = SettingsLoader.Parse("""
+            {
+              "schemaVersion": 1,
+              "ui": { "showKeyHints": false }
+            }
+            """, @"C:\cfg\settings.json");
+        inherited.Warning.Should().BeNull();
+        inherited.TypeToFilter.Should().BeTrue();
+        inherited.ShowKeyHints.Should().BeFalse();
+
+        var invalid = SettingsLoader.Parse("""
+            {
+              "schemaVersion": 1,
+              "keybindings": { "copy": "F9" },
+              "ui": { "typeToFilter": "yes" },
+              "colors": { "directory": "#80C8FF" }
+            }
+            """, @"C:\cfg\settings.json");
+        invalid.Warning.Should().NotBeNull();
+        invalid.Warning!.UsedDefaults.Should().BeFalse();
+        invalid.Warning.Reason.Should().Contain("ui.typeToFilter");
+        invalid.TypeToFilter.Should().BeTrue();
+        invalid.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("F9");
+        invalid.Colors.Directory.Should().Be(new RgbColor(0x80, 0xC8, 0xFF));
     }
 
     public void Dispose()

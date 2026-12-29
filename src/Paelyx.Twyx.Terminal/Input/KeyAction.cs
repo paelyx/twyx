@@ -31,6 +31,10 @@ public enum KeyAction
     MarkAll,
     ClearMarks,
 
+    // Quick filter
+    FilterBackspace,
+    FilterClear,
+
     // File operations
     GoToPath,
     Rename,

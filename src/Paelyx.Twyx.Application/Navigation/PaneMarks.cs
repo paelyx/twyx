@@ -313,6 +313,35 @@ internal sealed class PaneMarks
         return true;
     }
 
+    public IReadOnlySet<long>? CollectHiddenMarkIdsInProjection(
+        int matchCount,
+        IEnumerable<(string FullPath, bool IsDirectory)> visibleEligible)
+    {
+        if (_byExactPath.Count == 0)
+            return null;
+
+        var hiddenIds = new HashSet<long>(Count);
+        foreach (var mark in _byExactPath.Values)
+            hiddenIds.Add(mark.Id);
+
+        if (matchCount <= 0)
+            return hiddenIds;
+
+        foreach (var (fullPath, isDirectory) in visibleEligible)
+        {
+            var normalized = PathComparison.Normalize(fullPath);
+            if (_byExactPath.TryGetValue(normalized, out var mark) && mark.IsDirectory == isDirectory)
+            {
+                hiddenIds.Remove(mark.Id);
+                if (hiddenIds.Count == 0)
+                    return null;
+            }
+        }
+
+        hiddenIds.TrimExcess();
+        return hiddenIds;
+    }
+
     public IReadOnlySet<long>? CollectHiddenMarkIdsInTree(DirectoryTree? tree)
     {
         var hiddenIds = new HashSet<long>(Count);

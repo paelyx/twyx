@@ -51,8 +51,9 @@ internal static class SettingsParser
         TerminalSettings? defaults,
         bool strictEmbedded)
     {
-        var fallbackDefaults = defaults ?? new TerminalSettings(CommandKeyBindings.Empty, ShowKeyHints: true, Colors: ColorPalette.Default);
+        var fallbackDefaults = defaults ?? new TerminalSettings(CommandKeyBindings.Empty, ShowKeyHints: true, Colors: ColorPalette.Default, TypeToFilter: true);
         var showKeyHints = fallbackDefaults.ShowKeyHints;
+        var typeToFilter = fallbackDefaults.TypeToFilter;
         var colors = fallbackDefaults.Colors;
         Dictionary<string, KeybindingOverride>? rawKeybindings = null;
         var hasKeybindings = false;
@@ -95,7 +96,8 @@ internal static class SettingsParser
                     case "ui":
                         hasUi = true;
                         var candidateShowHints = showKeyHints;
-                        if (!TryReadUiSection(property.Value, ref candidateShowHints, out var uiError))
+                        var candidateTypeToFilter = typeToFilter;
+                        if (!TryReadUiSection(property.Value, ref candidateShowHints, ref candidateTypeToFilter, out var uiError))
                         {
                             if (strictEmbedded)
                                 return Fallback(path, uiError!, fallbackDefaults);
@@ -105,6 +107,7 @@ internal static class SettingsParser
                         else
                         {
                             showKeyHints = candidateShowHints;
+                            typeToFilter = candidateTypeToFilter;
                         }
                         break;
 
@@ -184,7 +187,7 @@ internal static class SettingsParser
             ? new SettingsWarning(path, string.Join("\n", warnings), UsedDefaults: false)
             : null;
 
-        return new TerminalSettings(bindings, showKeyHints, warning, colors);
+        return new TerminalSettings(bindings, showKeyHints, warning, colors, typeToFilter);
     }
 
     public static TerminalSettings Fallback(string path, string reason, TerminalSettings defaults) =>
@@ -282,6 +285,7 @@ internal static class SettingsParser
     private static bool TryReadUiSection(
         JsonElement value,
         ref bool showKeyHints,
+        ref bool typeToFilter,
         [NotNullWhen(false)] out string? error)
     {
         if (value.ValueKind != JsonValueKind.Object)
@@ -301,6 +305,16 @@ internal static class SettingsParser
                 }
 
                 showKeyHints = uiProp.Value.GetBoolean();
+            }
+            else if (uiProp.Name == "typeToFilter")
+            {
+                if (uiProp.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                {
+                    error = "Property 'ui.typeToFilter' must be a boolean.";
+                    return false;
+                }
+
+                typeToFilter = uiProp.Value.GetBoolean();
             }
             else
             {

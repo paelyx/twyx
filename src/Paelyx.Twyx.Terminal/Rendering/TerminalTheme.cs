@@ -29,6 +29,7 @@ internal sealed record TerminalTheme(
     Attribute Size)
 {
     private const int HiddenDimPercent = 85;
+    private const int ContextDimPercent = 55;
     private static readonly Color BackgroundColor = new(0x18, 0x16, 0x16);
     private static readonly Attribute DefaultText = new(new Color(0xDC, 0xD6, 0xC9), BackgroundColor);
     private static readonly Attribute DefaultFrame = new(new Color(0x4B, 0x47, 0x45), BackgroundColor);
@@ -37,6 +38,11 @@ internal sealed record TerminalTheme(
 
     public Attribute HintKey => new(new Color(0xE5, 0xD5, 0x9A), Text.Background);
     public Attribute HintLabel => new(new Color(0xAD, 0xA7, 0x9D), Text.Background);
+    public Attribute ContextText => new(new Color(0x6E, 0x6A, 0x63), Text.Background);
+    public Attribute ContextDirectory => new(new Color(
+        (byte)((Directory.Foreground.R * ContextDimPercent + 50) / 100),
+        (byte)((Directory.Foreground.G * ContextDimPercent + 50) / 100),
+        (byte)((Directory.Foreground.B * ContextDimPercent + 50) / 100)), Text.Background);
     public Attribute ActiveDrive => new(Text.Background, Cursor.Background);
     public Attribute InactiveDrive => new(Text.Background, new Color(0x8F, 0x82, 0x60));
 

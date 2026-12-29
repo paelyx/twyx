@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.Text;
+using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
 
 namespace Paelyx.Twyx.Terminal.Input;
@@ -10,16 +13,26 @@ internal static class MainWindowInputResolver
         IReadOnlySet<FileCommand> availableCommands,
         bool hasCoordinator,
         bool isSelectingDrive,
-        bool canSelectDrive)
+        bool canSelectDrive,
+        bool isFilterActive = false,
+        bool typeToFilter = false)
     {
         var context = isSelectingDrive && canSelectDrive
             ? InputContext.DriveSelector
-            : InputContext.Pane;
+            : isFilterActive
+                ? InputContext.Filter
+                : InputContext.Pane;
 
         if (!bindings.TryGetAction(context, key, out var action))
-            return context == InputContext.DriveSelector
-                ? new(MainWindowResolutionKind.Swallowed)
-                : new(MainWindowResolutionKind.Unhandled);
+        {
+            if (context == InputContext.DriveSelector)
+                return new(MainWindowResolutionKind.Swallowed);
+
+            if ((typeToFilter || isFilterActive) && TryExtractFilterText(key, out var text))
+                return new(MainWindowResolutionKind.FilterText, FilterText: text);
+
+            return new(MainWindowResolutionKind.Unhandled);
+        }
 
         var descriptor = KeyActionCatalog.GetDescriptor(action);
         if (action == KeyAction.Quit)
@@ -27,6 +40,12 @@ internal static class MainWindowInputResolver
 
         if (action == KeyAction.ShowKeybindings)
             return new(MainWindowResolutionKind.ShowKeybindings);
+
+        if (action == KeyAction.FilterBackspace)
+            return new(MainWindowResolutionKind.FilterBackspace);
+
+        if (action == KeyAction.FilterClear)
+            return new(MainWindowResolutionKind.FilterClear);
 
         if (descriptor.DriveSide is { } side)
             return canSelectDrive
@@ -52,11 +71,67 @@ internal static class MainWindowInputResolver
         if (descriptor.NavigationCommand is { } command)
             return new(MainWindowResolutionKind.Navigation, Navigation: command);
 
-        if (descriptor.FileCommand is { } fileCommand &&
-            (fileCommand == FileCommand.GoToPath || hasCoordinator) &&
-            (fileCommand == FileCommand.CancelOperation || availableCommands.Contains(fileCommand)))
-            return new(MainWindowResolutionKind.FileCommand, FileCommand: fileCommand);
+        if (descriptor.FileCommand is { } fileCommand)
+        {
+            if ((fileCommand == FileCommand.GoToPath || hasCoordinator) &&
+                (fileCommand == FileCommand.CancelOperation || availableCommands.Contains(fileCommand)))
+                return new(MainWindowResolutionKind.FileCommand, FileCommand: fileCommand);
+
+            return new(MainWindowResolutionKind.Swallowed);
+        }
 
         return new(MainWindowResolutionKind.Unhandled);
+    }
+
+    internal static bool TryExtractFilterText(Key key, out string text)
+    {
+        text = "";
+        if (key is not AltGrKey)
+        {
+            if (key.IsCtrl || key.IsAlt)
+                return false;
+
+            var rawKey = key.KeyCode & ~(KeyCode.CtrlMask | KeyCode.AltMask | KeyCode.ShiftMask);
+            if (IsNonTextKey(rawKey))
+                return false;
+        }
+
+        var candidate = !string.IsNullOrEmpty(key.AssociatedText) ? key.AssociatedText : key.AsGrapheme;
+        if (string.IsNullOrEmpty(candidate) || !IsPrintableText(candidate))
+            return false;
+
+        text = candidate;
+        return true;
+    }
+
+    private static bool IsNonTextKey(KeyCode key)
+    {
+        var code = (uint)key;
+        if (key is KeyCode.Null or KeyCode.Esc or KeyCode.Tab or KeyCode.Enter or KeyCode.Backspace or
+            KeyCode.Delete or KeyCode.Insert or KeyCode.Home or KeyCode.End or KeyCode.PageUp or KeyCode.PageDown or
+            KeyCode.CursorUp or KeyCode.CursorDown or KeyCode.CursorLeft or KeyCode.CursorRight or
+            KeyCode.Clear or KeyCode.PrintScreen or KeyCode.MaxCodePoint)
+            return true;
+
+        return code is >= (uint)KeyCode.F1 and <= (uint)KeyCode.F24;
+    }
+
+    private static bool IsPrintableText(string candidate)
+    {
+        var span = candidate.AsSpan();
+        var seenAny = false;
+        while (!span.IsEmpty)
+        {
+            if (Rune.DecodeFromUtf16(span, out var rune, out var consumed) != OperationStatus.Done || consumed <= 0)
+                return false;
+
+            if (Rune.IsControl(rune))
+                return false;
+
+            seenAny = true;
+            span = span[consumed..];
+        }
+
+        return seenAny;
     }
 }

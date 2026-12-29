@@ -26,8 +26,10 @@ internal sealed class MainWindow : Runnable
     private bool _footerDirty;
     private InputContext _lastHintsContext = InputContext.None;
     private bool _selectingDrive;
+    private bool _activeFilter;
 
     internal event Action? DriveSelectionChanged;
+    internal event Action? FilterStateChanged;
     internal string? FooterText { get; private set; }
     internal bool IsDriveBarVisible => PaneLayout.Create(Viewport, _settings.ShowKeyHints).ShowDriveBar;
 
@@ -72,6 +74,12 @@ internal sealed class MainWindow : Runnable
         {
             _selectingDrive = _navigation.DriveBar.IsSelecting;
             DriveSelectionChanged?.Invoke();
+        }
+
+        if (_activeFilter != _navigation.Active.IsFilterActive)
+        {
+            _activeFilter = _navigation.Active.IsFilterActive;
+            FilterStateChanged?.Invoke();
         }
 
         _panesDirty = true;

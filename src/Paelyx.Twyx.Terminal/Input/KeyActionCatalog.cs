@@ -12,6 +12,7 @@ public static class KeyActionCatalog
     public static IReadOnlyList<InputContext> LeafContexts { get; } =
     [
         InputContext.Pane,
+        InputContext.Filter,
         InputContext.DriveSelector,
         InputContext.DialogButton,
         InputContext.DialogTextField,
@@ -48,6 +49,7 @@ public static class KeyActionCatalog
     public static string GetContextDisplayName(InputContext context) => context switch
     {
         InputContext.Pane => "Pane",
+        InputContext.Filter => "Filter",
         InputContext.DriveSelector => "Drive selector",
         InputContext.DialogButton => "Dialog buttons",
         InputContext.DialogTextField => "Dialog text field",
@@ -103,51 +105,55 @@ public static class KeyActionCatalog
 
     private static KeyActionDescriptor[] BuildCatalog()
     {
-        var list = new List<KeyActionDescriptor>(89)
+        const InputContext PaneOrFilter = InputContext.Pane | InputContext.Filter;
+
+        var list = new List<KeyActionDescriptor>(91)
         {
             // General
             new(KeyAction.ShowKeybindings, "showKeybindings", "Show keyboard shortcuts", InputContext.All, KeyHelpGroup.General, HintLabel: "Help", HintCompactLabel: "Help", HintShortLabel: "Help"),
-            new(KeyAction.Quit, "quit", "Quit Twyx", InputContext.Pane | InputContext.DriveSelector, KeyHelpGroup.General),
+            new(KeyAction.Quit, "quit", "Quit Twyx", PaneOrFilter | InputContext.DriveSelector, KeyHelpGroup.General),
 
             // Pane navigation
-            new(KeyAction.MoveUp, "moveUp", "Move cursor up", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Up),
-            new(KeyAction.MoveDown, "moveDown", "Move cursor down", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Down),
-            new(KeyAction.MoveHome, "moveHome", "Jump to first item", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Home),
-            new(KeyAction.MoveEnd, "moveEnd", "Jump to last item", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.End),
-            new(KeyAction.PageUp, "pageUp", "Move one page up", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.PageUp),
-            new(KeyAction.PageDown, "pageDown", "Move one page down", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.PageDown),
-            new(KeyAction.SwitchPane, "switchPane", "Switch active pane", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SwitchPane),
-            new(KeyAction.Open, "open", "Open folder", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Open),
+            new(KeyAction.MoveUp, "moveUp", "Move cursor up", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Up),
+            new(KeyAction.MoveDown, "moveDown", "Move cursor down", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Down),
+            new(KeyAction.MoveHome, "moveHome", "Jump to first item", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Home),
+            new(KeyAction.MoveEnd, "moveEnd", "Jump to last item", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.End),
+            new(KeyAction.PageUp, "pageUp", "Move one page up", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.PageUp),
+            new(KeyAction.PageDown, "pageDown", "Move one page down", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.PageDown),
+            new(KeyAction.SwitchPane, "switchPane", "Switch active pane", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SwitchPane),
+            new(KeyAction.Open, "open", "Open folder", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Open),
             new(KeyAction.Parent, "parent", "Go to parent folder", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Parent),
-            new(KeyAction.Expand, "expand", "Expand folder branch", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Expand),
-            new(KeyAction.Collapse, "collapse", "Collapse folder branch", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Collapse),
-            new(KeyAction.BranchUp, "branchUp", "Jump to previous branch", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.BranchUp),
-            new(KeyAction.BranchDown, "branchDown", "Jump to next branch", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.BranchDown),
-            new(KeyAction.Refresh, "refresh", "Refresh pane or retry", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Refresh),
-            new(KeyAction.SortByName, "sortByName", "Sort by name", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortByName, HintLabel: "Sort name", HintCompactLabel: "Name", HintShortLabel: "Name"),
-            new(KeyAction.SortByType, "sortByType", "Sort by type", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortByType, HintLabel: "Sort type", HintCompactLabel: "Type", HintShortLabel: "Type"),
-            new(KeyAction.SortByDate, "sortByDate", "Sort by date", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortByDate, HintLabel: "Sort date", HintCompactLabel: "Date", HintShortLabel: "Date"),
-            new(KeyAction.SortBySize, "sortBySize", "Sort by size", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortBySize, HintLabel: "Sort size", HintCompactLabel: "Size", HintShortLabel: "Size"),
+            new(KeyAction.Expand, "expand", "Expand folder branch", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Expand),
+            new(KeyAction.Collapse, "collapse", "Collapse folder branch", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Collapse),
+            new(KeyAction.BranchUp, "branchUp", "Jump to previous branch", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.BranchUp),
+            new(KeyAction.BranchDown, "branchDown", "Jump to next branch", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.BranchDown),
+            new(KeyAction.Refresh, "refresh", "Refresh pane or retry", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Refresh),
+            new(KeyAction.SortByName, "sortByName", "Sort by name", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortByName, HintLabel: "Sort name", HintCompactLabel: "Name", HintShortLabel: "Name"),
+            new(KeyAction.SortByType, "sortByType", "Sort by type", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortByType, HintLabel: "Sort type", HintCompactLabel: "Type", HintShortLabel: "Type"),
+            new(KeyAction.SortByDate, "sortByDate", "Sort by date", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortByDate, HintLabel: "Sort date", HintCompactLabel: "Date", HintShortLabel: "Date"),
+            new(KeyAction.SortBySize, "sortBySize", "Sort by size", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SortBySize, HintLabel: "Sort size", HintCompactLabel: "Size", HintShortLabel: "Size"),
             new(KeyAction.ToggleMark, "toggleMark", "Toggle mark on focused item", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ToggleMark, HintLabel: "Mark", HintCompactLabel: "Mark", HintShortLabel: "Mk"),
-            new(KeyAction.ToggleMarkAndAdvance, "toggleMarkAndAdvance", "Toggle mark and move to next item", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ToggleMarkAndAdvance, HintLabel: "Mark down", HintCompactLabel: "Mark↓", HintShortLabel: "Mk↓"),
-            new(KeyAction.ToggleMarkAndRetreat, "toggleMarkAndRetreat", "Toggle mark and move to previous item", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ToggleMarkAndRetreat, HintLabel: "Mark up", HintCompactLabel: "Mark↑", HintShortLabel: "Mk↑"),
-            new(KeyAction.MarkAll, "markAll", "Mark all visible items", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.MarkAll),
-            new(KeyAction.ClearMarks, "clearMarks", "Clear all marks", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ClearMarks),
+            new(KeyAction.ToggleMarkAndAdvance, "toggleMarkAndAdvance", "Toggle mark and move to next item", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ToggleMarkAndAdvance, HintLabel: "Mark down", HintCompactLabel: "Mark↓", HintShortLabel: "Mk↓"),
+            new(KeyAction.ToggleMarkAndRetreat, "toggleMarkAndRetreat", "Toggle mark and move to previous item", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ToggleMarkAndRetreat, HintLabel: "Mark up", HintCompactLabel: "Mark↑", HintShortLabel: "Mk↑"),
+            new(KeyAction.MarkAll, "markAll", "Mark all visible items", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.MarkAll),
+            new(KeyAction.ClearMarks, "clearMarks", "Clear all marks", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ClearMarks),
+            new(KeyAction.FilterBackspace, "filterBackspace", "Delete last filter character", InputContext.Filter, KeyHelpGroup.Navigation),
+            new(KeyAction.FilterClear, "filterClear", "Clear active filter", InputContext.Filter, KeyHelpGroup.Navigation),
 
             // File operations (preserve all 9 existing action IDs)
-            new(KeyAction.GoToPath, "goToPath", "Go to path", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.GoToPath, HintLabel: "Go to path", HintCompactLabel: "Path", HintShortLabel: "Path"),
-            new(KeyAction.Rename, "rename", "Rename selected item", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Rename, HintLabel: "Rename", HintCompactLabel: "Rename", HintShortLabel: "Ren"),
-            new(KeyAction.Copy, "copy", "Copy marked items or selected item", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Copy, HintLabel: "Copy", HintCompactLabel: "Copy", HintShortLabel: "Cp"),
-            new(KeyAction.Move, "move", "Move marked items or selected item", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Move, HintLabel: "Move", HintCompactLabel: "Move", HintShortLabel: "Mv"),
-            new(KeyAction.NewFolder, "newFolder", "Create new folder", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.NewFolder, HintLabel: "New folder", HintCompactLabel: "Folder", HintShortLabel: "Folder"),
-            new(KeyAction.Recycle, "recycle", "Move marked items or selected item to Recycle Bin", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Recycle, HintLabel: "Recycle", HintCompactLabel: "Recycle", HintShortLabel: "Rec"),
-            new(KeyAction.DeletePermanently, "deletePermanently", "Delete marked items or selected item permanently", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.DeletePermanently, HintLabel: "Delete", HintCompactLabel: "Delete", HintShortLabel: "Del"),
-            new(KeyAction.NewFile, "newFile", "Create new file", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.NewFile, HintLabel: "New file", HintCompactLabel: "File", HintShortLabel: "File"),
+            new(KeyAction.GoToPath, "goToPath", "Go to path", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.GoToPath, HintLabel: "Go to path", HintCompactLabel: "Path", HintShortLabel: "Path"),
+            new(KeyAction.Rename, "rename", "Rename selected item", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Rename, HintLabel: "Rename", HintCompactLabel: "Rename", HintShortLabel: "Ren"),
+            new(KeyAction.Copy, "copy", "Copy marked items or selected item", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Copy, HintLabel: "Copy", HintCompactLabel: "Copy", HintShortLabel: "Cp"),
+            new(KeyAction.Move, "move", "Move marked items or selected item", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Move, HintLabel: "Move", HintCompactLabel: "Move", HintShortLabel: "Mv"),
+            new(KeyAction.NewFolder, "newFolder", "Create new folder", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.NewFolder, HintLabel: "New folder", HintCompactLabel: "Folder", HintShortLabel: "Folder"),
+            new(KeyAction.Recycle, "recycle", "Move marked items or selected item to Recycle Bin", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Recycle, HintLabel: "Recycle", HintCompactLabel: "Recycle", HintShortLabel: "Rec"),
+            new(KeyAction.DeletePermanently, "deletePermanently", "Delete marked items or selected item permanently", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.DeletePermanently, HintLabel: "Delete", HintCompactLabel: "Delete", HintShortLabel: "Del"),
+            new(KeyAction.NewFile, "newFile", "Create new file", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.NewFile, HintLabel: "New file", HintCompactLabel: "File", HintShortLabel: "File"),
             new(KeyAction.CancelOperation, "cancelOperation", "Cancel active file operation", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.CancelOperation),
 
             // Drive selector
-            new(KeyAction.SelectLeftDrive, "selectLeftDrive", "Select left pane drive", InputContext.Pane | InputContext.DriveSelector, KeyHelpGroup.DriveSelector, DriveSide: PaneSide.Left),
-            new(KeyAction.SelectRightDrive, "selectRightDrive", "Select right pane drive", InputContext.Pane | InputContext.DriveSelector, KeyHelpGroup.DriveSelector, DriveSide: PaneSide.Right),
+            new(KeyAction.SelectLeftDrive, "selectLeftDrive", "Select left pane drive", PaneOrFilter | InputContext.DriveSelector, KeyHelpGroup.DriveSelector, DriveSide: PaneSide.Left),
+            new(KeyAction.SelectRightDrive, "selectRightDrive", "Select right pane drive", PaneOrFilter | InputContext.DriveSelector, KeyHelpGroup.DriveSelector, DriveSide: PaneSide.Right),
             new(KeyAction.DrivePrevious, "drivePrevious", "Highlight previous drive", InputContext.DriveSelector, KeyHelpGroup.DriveSelector),
             new(KeyAction.DriveNext, "driveNext", "Highlight next drive", InputContext.DriveSelector, KeyHelpGroup.DriveSelector),
             new(KeyAction.DriveConfirm, "driveConfirm", "Open highlighted drive", InputContext.DriveSelector, KeyHelpGroup.DriveSelector),

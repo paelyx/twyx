@@ -1,0 +1,530 @@
+using FluentAssertions;
+using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Application.Navigation.Refresh;
+using Paelyx.Twyx.Application.Operations;
+using Paelyx.Twyx.Application.Paths;
+using Xunit;
+using static Paelyx.Twyx.Application.Navigation.NavigationCommand;
+
+namespace Paelyx.Twyx.Host.Tests.Application.Navigation;
+
+public sealed class PaneFilterTests
+{
+    private const string RootPath = @"C:\Work";
+
+    [Fact]
+    public async Task AcceptanceScenario_FiltersExpandedBranchesPreservesOriginAndOpensMatchingFolder()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [RootPath] = new([
+                new("archive", true),
+                new("docs", true),
+                new("src", true),
+                new("tests", true),
+                new("Report.md", false)
+            ]),
+            [Path.Combine(RootPath, "archive")] = new([new("Report.old", false)]),
+            [Path.Combine(RootPath, "docs")] = new([new("readme.md", false)]),
+            [Path.Combine(RootPath, "src")] = new([new("MyReport.cs", false), new("Report.cs", false)]),
+            [Path.Combine(RootPath, "tests")] = new([new("Report.cs", false)])
+        };
+
+        var readCalls = 0;
+        var probeCalls = 0;
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(
+            RootPath,
+            (path, _) =>
+            {
+                readCalls++;
+                return fs[path];
+            },
+            probe: (path, _) =>
+            {
+                probeCalls++;
+                return new PathProbeResult(PathTarget.Directory, path);
+            });
+        session.Resize(4); // 1 [..]/filter row + 3 entries so src\MyReport.cs scrolls Top > 0
+
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        var pane = session.Left;
+
+        // Expand archive and collapse it again (must stay excluded!)
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        await session.ExecuteAsync(Collapse);
+
+        // Expand src and tests
+        await MoveToPathAsync(session, Path.Combine(RootPath, "src"));
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        await MoveToPathAsync(session, Path.Combine(RootPath, "tests"));
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+
+        // Position cursor on src\MyReport.cs and remember Top
+        await MoveToPathAsync(session, Path.Combine(RootPath, "src", "MyReport.cs"));
+        var savedTop = pane.Top;
+        savedTop.Should().BePositive();
+        pane.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(RootPath, "src", "MyReport.cs"));
+
+        readCalls = 0;
+        probeCalls = 0;
+
+        // Type "rep" character by character
+        session.AppendFilterText("r").Should().BeTrue();
+        session.AppendFilterText("e").Should().BeTrue();
+        session.AppendFilterText("p").Should().BeTrue();
+
+        pane.IsFilterActive.Should().BeTrue();
+        pane.FilterQuery.Should().Be("rep");
+        pane.FilterMatchCount.Should().Be(3);
+        pane.HasParent.Should().BeFalse();
+        pane.IsParentSelected.Should().BeFalse();
+
+        // Rows: src (context), src/Report.cs, tests (context), tests/Report.cs, Report.md
+        var rows = Enumerable.Range(0, pane.EntryCount)
+            .Select(i => (pane.EntryAt(i).FullPath, Eligible: pane.IsEntryEligible(i), Context: pane.IsContextEntry(i)))
+            .ToArray();
+        rows.Should().Equal(
+            (Path.Combine(RootPath, "src"), false, true),
+            (Path.Combine(RootPath, "src", "Report.cs"), true, false),
+            (Path.Combine(RootPath, "tests"), false, true),
+            (Path.Combine(RootPath, "tests", "Report.cs"), true, false),
+            (Path.Combine(RootPath, "Report.md"), true, false));
+
+        // Cursor starts on first eligible match (src/Report.cs), move down to second Report.cs (tests/Report.cs)
+        pane.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(RootPath, "src", "Report.cs"));
+        await session.ExecuteAsync(Down);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(RootPath, "tests", "Report.cs"));
+
+        // Verify copy preview targets second Report.cs when no marks exist
+        var (singlePlan, batchPlan) = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy);
+        batchPlan.Should().BeNull();
+        singlePlan.Should().NotBeNull();
+        singlePlan!.SourcePath.Should().Be(Path.Combine(RootPath, "tests", "Report.cs"));
+
+        // Clear filter: returns to src/MyReport.cs with exact previous Top
+        session.ClearFilter().Should().BeTrue();
+        pane.IsFilterActive.Should().BeFalse();
+        pane.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(RootPath, "src", "MyReport.cs"));
+        pane.Top.Should().Be(savedTop);
+
+        // Zero I/O during filtering, movement, and clearing
+        readCalls.Should().Be(0);
+        probeCalls.Should().Be(0);
+
+        // Separately type directory prefix and open it with Enter (clears filter on success)
+        session.AppendFilterText("doc").Should().BeTrue();
+        pane.FilterMatchCount.Should().Be(1);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(RootPath, "docs"));
+        await session.ExecuteAsync(Open);
+        Drain(posted);
+
+        pane.Path.Should().Be(Path.Combine(RootPath, "docs"));
+        pane.IsFilterActive.Should().BeFalse();
+        pane.FilterQuery.Should().BeEmpty();
+        readCalls.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Filter_SharedMultiLevelAncestorsAndMatchingParentHideNonMatchingChildren()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [RootPath] = new([new("reports", true), new("root", true)]),
+            [Path.Combine(RootPath, "reports")] = new([new("notes.txt", false), new("sub", true)]),
+            [Path.Combine(RootPath, "reports", "sub")] = new([new("report-final.txt", false), new("other.txt", false)]),
+            [Path.Combine(RootPath, "root")] = new([new("a", true)]),
+            [Path.Combine(RootPath, "root", "a")] = new([new("rep1.txt", false), new("rep2.txt", false), new("b", true)]),
+            [Path.Combine(RootPath, "root", "a", "b")] = new([new("rep3.txt", false)])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(RootPath, (path, _) => fs[path]);
+        session.Resize(20);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        foreach (var path in new[]
+        {
+            Path.Combine(RootPath, "reports"),
+            Path.Combine(RootPath, "reports", "sub"),
+            Path.Combine(RootPath, "root"),
+            Path.Combine(RootPath, "root", "a"),
+            Path.Combine(RootPath, "root", "a", "b")
+        })
+        {
+            await MoveToPathAsync(session, path);
+            await session.ExecuteAsync(Expand);
+            Drain(posted);
+        }
+
+        session.AppendFilterText("rep");
+        var pane = session.Left;
+        pane.FilterMatchCount.Should().Be(5);
+
+        var rows = Enumerable.Range(0, pane.EntryCount)
+            .Select(i => (pane.EntryAt(i).Entry.Name, pane.EntryAt(i).Depth, Eligible: pane.IsEntryEligible(i)))
+            .ToArray();
+        rows.Should().Equal(
+            ("reports", 0, true),          // matching parent stays eligible
+            ("sub", 1, false),             // intermediate context ancestor
+            ("report-final.txt", 2, true), // matching grandchild (no duplicate reports!)
+            ("root", 0, false),            // shared ancestor emitted once
+            ("a", 1, false),               // shared ancestor emitted once
+            ("b", 2, false),               // folder b sorts before files rep1.txt/rep2.txt
+            ("rep3.txt", 3, true),
+            ("rep1.txt", 2, true),
+            ("rep2.txt", 2, true));
+    }
+
+    [Fact]
+    public async Task Filter_MatchesLiteralPrefixWithSpacesPunctuationAndExtensionOnly()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [RootPath] = new([
+                new("my file.txt", false),
+                new("my_file.txt", false),
+                new("a*.txt", false),
+                new("ab.txt", false),
+                new("Report.md", false),
+                new("MyReport.md", false),
+                new("src", true)
+            ]),
+            [Path.Combine(RootPath, "src")] = new([new("item.cs", false)])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(RootPath, (path, _) => fs[path]);
+        session.Resize(20);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+        await MoveToPathAsync(session, Path.Combine(RootPath, "src"));
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+
+        var pane = session.Left;
+
+        // Literal space
+        session.AppendFilterText("my ");
+        Names(pane).Should().Equal("my file.txt");
+
+        // Literal wildcard asterisk
+        session.ClearFilter();
+        session.AppendFilterText("a*");
+        Names(pane).Should().Equal("a*.txt");
+
+        // Prefix including extension, case-insensitive
+        session.ClearFilter();
+        session.AppendFilterText("REPORT.M");
+        Names(pane).Should().Equal("Report.md");
+
+        // Path query does NOT match child name
+        session.ClearFilter();
+        session.AppendFilterText(@"src\");
+        pane.FilterMatchCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Filter_IsIndependentPerPaneAcrossTabAndHandlesNavigationAndResize()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [RootPath] = new([
+                new("alpha-1.txt", false),
+                new("alpha-2.txt", false),
+                new("beta-1.txt", false),
+                new("beta-2.txt", false),
+                new("beta-3.txt", false),
+                new("beta-4.txt", false),
+                new("gamma.txt", false)
+            ])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(RootPath, (path, _) => fs[path]);
+        session.Resize(3); // 1 filter row + 2 visible entries
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        session.AppendFilterText("alpha");
+        await session.ExecuteAsync(Down);
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("alpha-2.txt");
+
+        await session.ExecuteAsync(SwitchPane);
+        session.Right.IsFilterActive.Should().BeFalse();
+        session.AppendFilterText("beta");
+        await session.ExecuteAsync(End);
+        session.Right.SelectedEntry!.Value.Entry.Name.Should().Be("beta-4.txt");
+
+        await session.ExecuteAsync(Home);
+        session.Right.SelectedEntry!.Value.Entry.Name.Should().Be("beta-1.txt");
+
+        await session.ExecuteAsync(PageDown);
+        session.Right.SelectedEntry!.Value.Entry.Name.Should().Be("beta-3.txt");
+
+        await session.ExecuteAsync(PageUp);
+        session.Right.SelectedEntry!.Value.Entry.Name.Should().Be("beta-1.txt");
+
+        session.Resize(2); // 1 filter row + 1 visible entry
+        session.Right.Cursor.Should().Be(0);
+
+        // Switching back preserves left pane's independent filter and selection
+        await session.ExecuteAsync(SwitchPane);
+        session.Left.FilterQuery.Should().Be("alpha");
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("alpha-2.txt");
+        session.Right.FilterQuery.Should().Be("beta");
+    }
+
+    [Fact]
+    public async Task Filter_ZeroMatchesDisablesCursorAndSingleOperationsAndBackspaceDeletesGraphemes()
+    {
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(
+            RootPath,
+            (_, _) => new DirectoryListing([new("notes.txt", false), new("todo.txt", false)]));
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        var pane = session.Left;
+        await session.ExecuteAsync(Down); // todo.txt
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("todo.txt");
+
+        // Append grapheme cluster (e + combining acute) and emoji surrogate pair
+        session.AppendFilterText("e\u0301");
+        session.AppendFilterText("😀");
+        pane.FilterQuery.Should().Be("e\u0301😀");
+        pane.FilterMatchCount.Should().Be(0);
+        pane.Cursor.Should().BeNull();
+        pane.SelectedEntry.Should().BeNull();
+        pane.IsParentSelected.Should().BeFalse();
+        pane.IsReadyForEntryOperation.Should().BeFalse();
+        FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy).Single.Should().BeNull();
+        FileOperationWorkflow.PlanDeletion(session, FileOperationKind.DeletePermanently, recycleAvailable: true).Single.Should().BeNull();
+
+        // First Backspace removes entire emoji surrogate pair
+        session.DeleteFilterGrapheme().Should().BeTrue();
+        pane.FilterQuery.Should().Be("e\u0301");
+
+        // Second Backspace removes entire combining grapheme cluster and restores todo.txt without navigating up
+        session.DeleteFilterGrapheme().Should().BeTrue();
+        pane.IsFilterActive.Should().BeFalse();
+        pane.Path.Should().Be(RootPath);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("todo.txt");
+    }
+
+    [Fact]
+    public async Task Filter_KeepsTreeExpansionUnchangedAndJumpsOnlyToDirectMatchBranches()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [RootPath] = new([new("alpha", true), new("ctx", true), new("repDir", true)]),
+            [Path.Combine(RootPath, "alpha")] = new([new("rep-a.txt", false)]),
+            [Path.Combine(RootPath, "ctx")] = new([new("rep-c.txt", false)]),
+            [Path.Combine(RootPath, "repDir")] = new([new("rep-d.txt", false)])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(RootPath, (path, _) => fs[path]);
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        foreach (var name in new[] { "alpha", "ctx", "repDir" })
+        {
+            await MoveToPathAsync(session, Path.Combine(RootPath, name));
+            await session.ExecuteAsync(Expand);
+            Drain(posted);
+        }
+
+        await MoveToPathAsync(session, Path.Combine(RootPath, "alpha", "rep-a.txt"));
+        session.AppendFilterText("rep");
+        var pane = session.Left;
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("rep-a.txt");
+
+        // Expand/Collapse are no-ops while filtering
+        var versionBefore = pane.ContentVersion;
+        await session.ExecuteAsync(Collapse);
+        await session.ExecuteAsync(Expand);
+        pane.ContentVersion.Should().Be(versionBefore);
+        pane.FilterMatchCount.Should().Be(4);
+
+        // BranchDown skips non-matching context branch "ctx" and jumps straight to direct-match expanded branch "repDir"
+        await session.ExecuteAsync(BranchDown);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("repDir");
+    }
+
+    [Fact]
+    public async Task Filter_MarksExcludeContextAncestorsCountHiddenMarksAndDoNotMutateBatchSnapshot()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [RootPath] = new([new("src", true), new("Report.md", false), new("other.txt", false)]),
+            [Path.Combine(RootPath, "src")] = new([new("Report.cs", false), new("hidden.cs", false)])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(RootPath, (path, _) => fs[path]);
+        session.Resize(2); // small viewport to prove off-screen matches are marked by Ctrl+A
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        var pane = session.Left;
+        await session.ExecuteAsync(Expand); // expand src
+        Drain(posted);
+
+        // Mark context ancestor "src" BEFORE filtering
+        await session.ExecuteAsync(ToggleMark);
+        pane.MarkCount.Should().Be(1);
+        pane.HiddenMarkCount.Should().Be(0);
+
+        // Filter to "rep": "src" becomes a context ancestor, so its mark is now hidden!
+        session.AppendFilterText("rep");
+        pane.FilterMatchCount.Should().Be(2); // src/Report.cs and Report.md
+        pane.HiddenMarkCount.Should().Be(1);
+
+        var snapshotBefore = pane.CaptureHiddenMarkIds()!;
+        snapshotBefore.Should().ContainSingle();
+
+        // Ctrl+A marks ALL direct matches (including off-screen Report.md) while keeping hidden mark on src
+        await session.ExecuteAsync(MarkAll);
+        pane.MarkCount.Should().Be(3); // src + src/Report.cs + Report.md
+        pane.HiddenMarkCount.Should().Be(1);
+
+        // Shift+Down toggles current match and advances to next direct match; stays on edge
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Report.cs");
+        await session.ExecuteAsync(ToggleMarkAndAdvance);
+        pane.IsMarked(pane.EntryAt(1)).Should().BeFalse(); // src/Report.cs unmarked
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Report.md");
+        await session.ExecuteAsync(ToggleMarkAndRetreat);
+        pane.IsMarked(pane.EntryAt(2)).Should().BeFalse(); // Report.md unmarked
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("Report.cs");
+
+        // Verify previously captured set instance was NOT mutated when marks changed
+        snapshotBefore.Should().ContainSingle();
+
+        // At zero matches with marks remaining, batch planning still succeeds with hidden mark count
+        session.AppendFilterText("zzzz");
+        pane.FilterMatchCount.Should().Be(0);
+        pane.HiddenMarkCount.Should().Be(1);
+        var (single, batch) = FileOperationWorkflow.PlanTransfer(session, FileOperationKind.Copy);
+        single.Should().BeNull();
+        batch.Should().NotBeNull();
+
+        // Clear filter restores visibility of the previously marked "src" directory
+        session.ClearFilter();
+        pane.HiddenMarkCount.Should().Be(0);
+        pane.MarkCount.Should().Be(1);
+
+        // Ctrl+Shift+A clears all marks including hidden ones
+        session.AppendFilterText("zzz");
+        pane.HiddenMarkCount.Should().Be(1);
+        await session.ExecuteAsync(ClearMarks);
+        pane.MarkCount.Should().Be(0);
+        pane.HiddenMarkCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Filter_DoesNotInvalidateBackgroundSortAndTracksRenamesRefreshesAndFailedOpen()
+    {
+        var listing = new DirectoryListing([
+            new("folder", true),
+            new("alpha.txt", false, SizeBytes: 100),
+            new("beta.txt", false, SizeBytes: 500),
+            new("gamma.txt", false, SizeBytes: 200)
+        ]);
+        var failOpen = true;
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(
+            RootPath,
+            (path, _) => path == Path.Combine(RootPath, "folder")
+                ? failOpen
+                    ? DirectoryListing.Failure(DirectoryReadError.AccessDenied)
+                    : new DirectoryListing([new("inside.txt", false)])
+                : listing);
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        var pane = session.Left;
+
+        // Start a background sort, then type into filter before sort applies!
+        var contentVersionBeforeFilter = pane.ContentVersion;
+        var sortTask = session.ExecuteAsync(SortBySize);
+        session.AppendFilterText("a"); // should bump ViewVersion & UserNavigationVersion, NOT ContentVersion!
+        pane.ContentVersion.Should().Be(contentVersionBeforeFilter);
+
+        await sortTask;
+        Drain(posted);
+        pane.Sort.Should().Be(new PaneSort(PaneSortColumn.Size, SortDirection.Descending));
+        pane.IsFilterActive.Should().BeTrue();
+        pane.FilterQuery.Should().Be("a");
+
+        // Failed Open keeps filter query and selected match intact
+        session.ClearFilter();
+        session.AppendFilterText("fol");
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("folder");
+        await session.ExecuteAsync(Open);
+        Drain(posted);
+        pane.OpenError.Should().Be(DirectoryReadError.AccessDenied);
+        pane.IsFilterActive.Should().BeTrue();
+        pane.FilterQuery.Should().Be("fol");
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("folder");
+
+        // Rewrite saved origin path during filtering and remove it to verify fallback on clear
+        session.ClearFilter();
+        await MoveToPathAsync(session, Path.Combine(RootPath, "alpha.txt"));
+        session.AppendFilterText("gam");
+        var rewrites = new PathRewriteIndex([new PathRename(Path.Combine(RootPath, "alpha.txt"), Path.Combine(RootPath, "alpha2.txt"))]);
+        listing = new DirectoryListing([
+            new("folder", true),
+            new("alpha2.txt", false, SizeBytes: 100),
+            new("beta.txt", false, SizeBytes: 500),
+            new("gamma.txt", false, SizeBytes: 200)
+        ]);
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan([RootPath], RenamedPath: rewrites.Renames[0]));
+        Drain(posted);
+        session.ClearFilter();
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("alpha2.txt");
+
+        // Deleting saved origin while filtered falls back to nearest surviving entry
+        await MoveToPathAsync(session, Path.Combine(RootPath, "beta.txt"));
+        session.AppendFilterText("gam");
+        listing = new DirectoryListing([
+            new("folder", true),
+            new("gamma.txt", false, SizeBytes: 200)
+        ]);
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan([RootPath]));
+        Drain(posted);
+        pane.IsFilterActive.Should().BeTrue();
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("gamma.txt");
+        session.ClearFilter();
+        pane.SelectedEntry.Should().NotBeNull();
+    }
+
+    private static string[] Names(DirectoryPane pane) =>
+        Enumerable.Range(0, pane.EntryCount).Select(i => pane.EntryAt(i).Entry.Name).ToArray();
+
+    private static async Task MoveToPathAsync(NavigationSession session, string fullPath)
+    {
+        await session.ExecuteAsync(Home);
+        if (session.Active.IsParentSelected)
+            await session.ExecuteAsync(Down);
+
+        for (var i = 0; i < session.Active.EntryCount + 2; i++)
+        {
+            if (session.Active.SelectedEntry?.FullPath.Equals(fullPath, StringComparison.OrdinalIgnoreCase) == true)
+                return;
+            await session.ExecuteAsync(Down);
+        }
+
+        throw new InvalidOperationException($"Could not locate '{fullPath}' in pane.");
+    }
+
+    private static void Drain(Queue<Action> posted)
+    {
+        while (posted.Count > 0)
+            posted.Dequeue()();
+    }
+}

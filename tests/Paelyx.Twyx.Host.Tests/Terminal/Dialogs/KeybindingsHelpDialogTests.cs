@@ -79,7 +79,7 @@ public class KeybindingsHelpDialogTests
         entries.Where(entry => entry.Action == KeyAction.ShowKeybindings)
             .Select(entry => entry.Text.Trim())
             .Should().SatisfyRespectively(
-                pane => pane.Should().MatchRegex(@"^F8\s+Show keyboard shortcuts \(Pane\)$"),
+                pane => pane.Should().MatchRegex(@"^F8\s+Show keyboard shortcuts \(Pane, Filter\)$"),
                 others => others.Should().MatchRegex(@"^F4, F8\s+Show keyboard shortcuts \(Drive selector, Dialog buttons, Dialog text field, Scrollable list, Go to path\)$"));
 
         MainWindowInputResolver.Resolve(new Key(KeyCode.F4), bindings, AllCommands, true, false, true)
