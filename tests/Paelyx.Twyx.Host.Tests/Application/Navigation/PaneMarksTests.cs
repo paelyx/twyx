@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Navigation.Refresh;
@@ -22,7 +23,7 @@ public class PaneMarksTests
             new("hidden.txt", false, BaseTime, 50, IsHidden: true)
         ]);
         var reads = 0;
-        var posted = new Queue<Action>();
+        var posted = new ConcurrentQueue<Action>();
         using var session = new NavigationSession(@"D:\Work", (_, _) =>
         {
             reads++;
@@ -75,7 +76,7 @@ public class PaneMarksTests
     {
         var listing = new DirectoryListing([new("a.txt", false), new("b.txt", false), new("c.txt", false)]);
         var reads = 0;
-        var posted = new Queue<Action>();
+        var posted = new ConcurrentQueue<Action>();
         using var session = new NavigationSession(@"D:\Work", (_, _) =>
         {
             reads++;
@@ -132,7 +133,7 @@ public class PaneMarksTests
             [@"E:\"] = new([new("other.txt", false)])
         };
         var drives = new DriveListing([new('D', @"D:\"), new('E', @"E:\")]);
-        var posted = new Queue<Action>();
+        var posted = new ConcurrentQueue<Action>();
         using var session = new NavigationSession(@"D:\Work", (p, _) => fs[p], _ => drives);
         session.Resize(10);
         await session.StartAsync(posted.Enqueue, () => { });
@@ -217,7 +218,7 @@ public class PaneMarksTests
     public async Task Marks_HandleCaseDistinctSiblingsWithoutTransferringMarkOnDisappearance()
     {
         var rootListing = new DirectoryListing([new("A", false), new("a", false)]);
-        var posted = new Queue<Action>();
+        var posted = new ConcurrentQueue<Action>();
         using var session = new NavigationSession(@"D:\Case", (_, _) => rootListing);
         session.Resize(10);
         await session.StartAsync(posted.Enqueue, () => { });
@@ -255,7 +256,7 @@ public class PaneMarksTests
             [@"D:\Work\Keep"] = new([new("inside.txt", false)])
         };
         var failRead = false;
-        var posted = new Queue<Action>();
+        var posted = new ConcurrentQueue<Action>();
         using var session = new NavigationSession(@"D:\Work", (p, _) =>
             failRead ? DirectoryListing.Failure(DirectoryReadError.AccessDenied) : fs[p]);
         session.Resize(10);
@@ -333,7 +334,7 @@ public class PaneMarksTests
             new("small.bin", false, BaseTime, 10),
             new("big.bin", false, BaseTime, 500)
         ]);
-        var posted = new Queue<Action>();
+        var posted = new ConcurrentQueue<Action>();
         using var session = new NavigationSession(@"D:\Work", (_, _) => listing);
         session.Resize(10);
         await session.StartAsync(posted.Enqueue, () => { });
@@ -395,7 +396,7 @@ public class PaneMarksTests
             new("D", false)
         ]);
         var reads = 0;
-        var posted = new Queue<Action>();
+        var posted = new ConcurrentQueue<Action>();
         using var session = new NavigationSession(@"D:\Work", (_, _) =>
         {
             reads++;
@@ -449,7 +450,7 @@ public class PaneMarksTests
     [InlineData(@"D:\", false)]
     public async Task ToggleMark_EdgesAndSingleItemListToggleMarkWithoutMovingCursor(string rootPath, bool hasParent)
     {
-        var posted = new Queue<Action>();
+        var posted = new ConcurrentQueue<Action>();
         using var multiSession = new NavigationSession(rootPath, (_, _) => new DirectoryListing([new("A", false), new("B", false)]));
         multiSession.Resize(10);
         await multiSession.StartAsync(posted.Enqueue, () => { });
@@ -508,7 +509,7 @@ public class PaneMarksTests
             new("f.txt", false)
         ]);
         var reads = 0;
-        var posted = new Queue<Action>();
+        var posted = new ConcurrentQueue<Action>();
         using var session = new NavigationSession(@"D:\Work", (_, _) =>
         {
             reads++;
@@ -546,7 +547,7 @@ public class PaneMarksTests
             [@"D:\Work\BranchB"] = new([new("b1.txt", false)])
         };
         var reads = 0;
-        var posted = new Queue<Action>();
+        var posted = new ConcurrentQueue<Action>();
         using var session = new NavigationSession(@"D:\Work", (p, _) =>
         {
             reads++;
@@ -600,7 +601,7 @@ public class PaneMarksTests
     [InlineData(@"D:\WORK", 0)]
     public async Task GoToPath_UsesStoredSpellingToDistinguishRoots(string storedPath, int expectedCount)
     {
-        var posted = new Queue<Action>();
+        var posted = new ConcurrentQueue<Action>();
         using var session = new NavigationSession(@"D:\Work", (_, _) => new DirectoryListing([new("file", false)]),
             probe: (_, _) => new(PathTarget.Directory, storedPath));
         await session.StartAsync(posted.Enqueue, () => { });
@@ -618,7 +619,7 @@ public class PaneMarksTests
     [Fact]
     public async Task Move_RedirectedRootKeepsOnlyMarksKnownBeforeTheMove()
     {
-        var posted = new Queue<Action>();
+        var posted = new ConcurrentQueue<Action>();
         using var session = new NavigationSession(@"D:\Work", (_, _) => new DirectoryListing(
             [new("original", false), new("recent", false)]));
         await session.StartAsync(posted.Enqueue, () => { });
@@ -637,7 +638,7 @@ public class PaneMarksTests
     [Fact]
     public async Task Move_OnlyRetainsMarksInsideFinalPaneRoot()
     {
-        var posted = new Queue<Action>();
+        var posted = new ConcurrentQueue<Action>();
         using var session = new NavigationSession(@"D:\Work", (_, _) => new DirectoryListing(
             [new("inside", false), new("outside", false), new("stay", false)]));
         await session.StartAsync(posted.Enqueue, () => { });
@@ -667,7 +668,7 @@ public class PaneMarksTests
             [@"D:\Work"] = new([new("src", true), new("README.md", false)]),
             [@"D:\Work\src"] = new([new("Program.cs", false)])
         };
-        var posted = new Queue<Action>();
+        var posted = new ConcurrentQueue<Action>();
         using var session = new NavigationSession(@"D:\Work", (p, _) => fs[p]);
         session.Resize(10);
         await session.StartAsync(posted.Enqueue, () => { });
@@ -708,7 +709,7 @@ public class PaneMarksTests
             [rootPath] = new([new("alpha", true), new("Program.cs", false)]),
             [Path.Combine(rootPath, "alpha")] = new([new("Program.cs", false), new("nested.txt", false)])
         };
-        var posted = new Queue<Action>();
+        var posted = new ConcurrentQueue<Action>();
         using var session = new NavigationSession(rootPath, (p, _) => fs[p]);
         session.Resize(10);
         await session.StartAsync(posted.Enqueue, () => { });
@@ -763,9 +764,9 @@ public class PaneMarksTests
         }
     }
 
-    private static void Drain(Queue<Action> posted)
+    private static void Drain(ConcurrentQueue<Action> posted)
     {
-        while (posted.Count > 0)
-            posted.Dequeue()();
+        while (posted.TryDequeue(out var callback))
+            callback();
     }
 }
