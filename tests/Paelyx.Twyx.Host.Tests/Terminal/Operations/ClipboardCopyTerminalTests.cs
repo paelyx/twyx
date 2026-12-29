@@ -381,7 +381,7 @@ public class ClipboardCopyTerminalTests
         // After 3s, the deferred file operation outcome is displayed.
         time.Advance(TimeSpan.FromSeconds(3.1));
         app.TimedEvents?.RunTimers();
-        window.FooterText.Should().Be("Copied doc.txt");
+        window.FooterText.Should().Be("Copied doc2.txt");
 
         // After another 3s, the footer clears.
         time.Advance(TimeSpan.FromSeconds(3.1));
