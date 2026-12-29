@@ -5,6 +5,30 @@ namespace Paelyx.Twyx.Application.Navigation.Refresh;
 
 internal static class RefreshSelectionResolver
 {
+    public static void ResolveOrigin(
+        DirectoryPane pane,
+        OperationRefreshPlan plan,
+        string? refreshedPath,
+        out bool isUnchangedOrigin,
+        out bool keepPositionAfterRemoval,
+        out bool allowRenameTracking)
+    {
+        keepPositionAfterRemoval = false;
+        allowRenameTracking = true;
+        isUnchangedOrigin =
+            plan.OriginAnchor is { } anchor &&
+            ReferenceEquals(anchor.Pane, pane) &&
+            pane.UserNavigationVersion == anchor.UserNavigationVersion;
+
+        if (!isUnchangedOrigin || plan.SelectionKind != RefreshSelectionKind.KeepPositionAfterRemoval)
+            return;
+
+        if (refreshedPath == plan.OriginAnchor!.ParentPath)
+            keepPositionAfterRemoval = true;
+        else
+            allowRenameTracking = false;
+    }
+
     public static (int? Cursor, int Top) Resolve(
         DirectoryPane pane,
         DirectoryTree tree,
@@ -18,12 +42,7 @@ internal static class RefreshSelectionResolver
         if (tree.Count == 0)
             return (null, 0);
 
-        var isUnchangedOrigin =
-            plan.OriginAnchor is { } anchor &&
-            ReferenceEquals(anchor.Pane, pane) &&
-            pane.UserNavigationVersion == anchor.UserNavigationVersion;
-
-        var allowRenameTracking = true;
+        ResolveOrigin(pane, plan, refreshedPath, out var isUnchangedOrigin, out var keepPositionAfterRemoval, out var allowRenameTracking);
         if (isUnchangedOrigin)
         {
             if (plan.SelectionKind == RefreshSelectionKind.SelectName &&
@@ -34,14 +53,8 @@ internal static class RefreshSelectionResolver
                 return (targetRow, oldTop);
             }
 
-            if (plan.SelectionKind == RefreshSelectionKind.KeepPositionAfterRemoval)
-            {
-                if (refreshedPath == plan.OriginAnchor!.ParentPath)
-                    return (Math.Clamp(oldCursor ?? 0, 0, tree.Count - 1), oldTop);
-
-                // Refreshing the destination must not move selection away from the source branch.
-                allowRenameTracking = false;
-            }
+            if (keepPositionAfterRemoval)
+                return (Math.Clamp(oldCursor ?? 0, 0, tree.Count - 1), oldTop);
         }
 
         if (previousEntry is { } current)

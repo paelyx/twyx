@@ -15,7 +15,7 @@ internal static class DirectoryPaneFormatter
     private const int TitlePaddingWidth = 4;
     private const int MinOffsetBeforeHeaders = 10;
 
-    public static PaneHeaderLayout Header(DirectoryPane pane, int width, string? retryKeyText = null)
+    public static PaneHeaderLayout Header(DirectoryPane pane, int width, string? retryKeyText = null, bool filterInHeader = false)
     {
         if (width < MinTitleWidth)
             return PaneHeaderLayout.Empty;
@@ -37,6 +37,22 @@ internal static class DirectoryPaneFormatter
 
             var maxTitleWidth = fitting.Count > 0 ? Math.Max(0, fitting[0].Offset - TitlePaddingWidth) : width - TitlePaddingWidth;
             return new(TerminalText.Clip(rawError, maxTitleWidth), fitting);
+        }
+
+        if (filterInHeader && pane.IsFilterActive)
+        {
+            var filterCandidates = new List<PaneHeaderSegment>();
+            if (pane.MarkCount > 0)
+            {
+                var minOffset = Math.Min(width - TitlePaddingWidth, TerminalText.MeasureColumns("Filter: · 0") + TitlePaddingWidth);
+                TryInsertMarkBadge(filterCandidates, pane.MarkCount, pane.HiddenMarkCount, width, minOffset);
+            }
+
+            var filterMaxWidth = filterCandidates.Count > 0
+                ? Math.Max(0, filterCandidates[0].Offset - TitlePaddingWidth)
+                : width - TitlePaddingWidth;
+            var filterTitle = FormatFilterBar(pane.FilterQuery, pane.FilterMatchCount, filterMaxWidth, includeNoMatchesLabel: true);
+            return new(filterTitle, filterCandidates);
         }
 
         if (pane.MarkCount > 0)

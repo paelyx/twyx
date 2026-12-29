@@ -947,6 +947,151 @@ public class MainWindowTests : IDisposable
         HintsRow().Should().Contain("Space Mark").And.NotContain("Clear filter");
     }
 
+    [Fact]
+    public async Task Draw_HeightFiveShowsSelectedFilteredEntryAndQueryInHeaderAndExpandsSelected()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"C:\files"] = new([new("rep1", true), new("rep2", true)]),
+            [@"C:\files\rep1"] = new([new("one.txt", false)]),
+            [@"C:\files\rep2"] = new([new("two.txt", false)])
+        };
+        using var session = new NavigationSession(@"C:\files", (path, _) => fs[path]);
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = _app };
+        using var reference = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = _app };
+
+        var driver = _app.Driver!;
+        driver.SetScreenSize(80, 5);
+        foreach (var w in new[] { window, reference })
+        {
+            w.Frame = driver.Screen;
+            w.Layout();
+        }
+
+        await session.StartAsync(_posted.Enqueue, window.NavigationChanged);
+        while (_posted.Count > 0)
+            _posted.Dequeue()();
+
+        string RowText(int y, int width = 38)
+        {
+            var contents = Buffer.Contents!;
+            return string.Concat(Enumerable.Range(1, width).Select(x => contents[y, x].Grapheme));
+        }
+
+        void DrawAndVerifyParity()
+        {
+            var buffer = Buffer;
+            var actual = buffer.Contents!;
+            window.SetClipToScreen();
+            window.Draw();
+
+            buffer.ClearContents();
+            reference.SetNeedsDraw();
+            reference.SetClipToScreen();
+            reference.Draw();
+            var expected = buffer.Contents!;
+            buffer.Contents = actual;
+
+            for (var y = 0; y < buffer.Rows; y++)
+                for (var x = 0; x < buffer.Cols; x++)
+                    (actual[y, x].Grapheme, actual[y, x].Attribute)
+                        .Should().Be((expected[y, x].Grapheme, expected[y, x].Attribute), $"Cell ({x}, {y})");
+        }
+
+        // Height 5 with hints: drive bar y=0, top border/header y=1, sole entry row y=2, bottom border y=3, hints y=4
+        session.AppendFilterText("r");
+        DrawAndVerifyParity();
+        RowText(1).Should().Contain("Filter: r · 2");
+        RowText(2).Should().Contain("rep1").And.NotContain("Filter:");
+
+        await session.ExecuteAsync(Down);
+        DrawAndVerifyParity();
+        RowText(1).Should().Contain("Filter: r · 2");
+        RowText(2).Should().Contain("rep2");
+
+        await session.ExecuteAsync(Expand);
+        while (_posted.Count > 0)
+            _posted.Dequeue()();
+        DrawAndVerifyParity();
+        session.Left.IsFilterActive.Should().BeFalse();
+        session.Left.SelectedEntry!.Value.FullPath.Should().Be(@"C:\files\rep2");
+        session.Left.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Expanded);
+        RowText(2).Should().Contain("rep2");
+    }
+
+    [Fact]
+    public async Task Draw_RefreshErrorRetryHintUsesEachPanesActiveInputContext()
+    {
+        var bindings = TestSettings.WithKeybindings("""{ "filterClear": "Ctrl+R" }""", out _);
+        var settings = TestSettings.Default with { KeyBindings = bindings };
+        var failRefresh = false;
+        using var session = new NavigationSession(
+            @"C:\files",
+            (_, _) => failRefresh
+                ? DirectoryListing.Failure(DirectoryReadError.AccessDenied)
+                : new DirectoryListing([new("alpha", true), new("beta.txt", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, settings) { App = _app };
+
+        var driver = _app.Driver!;
+        driver.SetScreenSize(100, 10);
+        window.Frame = driver.Screen;
+        window.Layout();
+
+        await session.StartAsync(_posted.Enqueue, window.NavigationChanged);
+        while (_posted.Count > 0)
+            _posted.Dequeue()();
+
+        failRefresh = true;
+        await session.ExecuteAsync(Refresh);
+        while (_posted.Count > 0)
+            _posted.Dequeue()();
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(Refresh);
+        while (_posted.Count > 0)
+            _posted.Dequeue()();
+
+        // Filter only the right pane: Pane keeps Ctrl+R retry, Filter has no Refresh key
+        session.AppendFilterText("a");
+        window.SetClipToScreen();
+        window.Draw();
+
+        string HeaderText(Rectangle bounds)
+        {
+            var contents = Buffer.Contents!;
+            return string.Concat(Enumerable.Range(bounds.X, bounds.Width).Select(x => contents[bounds.Y, x].Grapheme));
+        }
+
+        var layout = PaneLayout.Create(new Rectangle(0, 0, 100, 10), showKeyHints: true);
+        HeaderText(layout.Left).Should().Contain("Ctrl+R retry");
+        HeaderText(layout.Right).Should().Contain("Access denied").And.NotContain("retry");
+
+        // Switch to left pane, filter it -> retry hint disappears; clear -> retry hint returns
+        await session.ExecuteAsync(SwitchPane);
+        session.AppendFilterText("a").Should().BeTrue();
+        window.SetClipToScreen();
+        window.Draw();
+        HeaderText(layout.Left).Should().Contain("Access denied").And.NotContain("retry");
+
+        session.ClearFilter().Should().BeTrue();
+        window.SetClipToScreen();
+        window.Draw();
+        HeaderText(layout.Left).Should().Contain("Ctrl+R retry");
+
+        // Re-filter and exit via Right (Expand on folder alpha) -> retry hint returns
+        session.AppendFilterText("a").Should().BeTrue();
+        window.SetClipToScreen();
+        window.Draw();
+        HeaderText(layout.Left).Should().Contain("Access denied").And.NotContain("retry");
+
+        await session.ExecuteAsync(Expand);
+        while (_posted.Count > 0)
+            _posted.Dequeue()();
+        window.SetClipToScreen();
+        window.Draw();
+        session.Left.IsFilterActive.Should().BeFalse();
+        HeaderText(layout.Left).Should().Contain("Ctrl+R retry");
+    }
+
     private void CompareFrame(params Rectangle[] dirty)
     {
         var buffer = Buffer;

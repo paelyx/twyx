@@ -4,7 +4,12 @@ using Terminal.Gui.ViewBase;
 
 namespace Paelyx.Twyx.Terminal.Rendering;
 
-internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, TerminalTheme theme, string? retryKeyText = null)
+internal sealed class DirectoryPaneRenderer(
+    View view,
+    DirectoryPane pane,
+    TerminalTheme theme,
+    string? paneRetryKeyText = null,
+    string? filterRetryKeyText = null)
 {
     private const int MinPaneWidth = 2;
     private const int MinTitleWidth = 5;
@@ -29,6 +34,7 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
         bool ParentHighlight,
         bool IsFilterActive,
         bool FilterFocused,
+        bool FilterInHeader,
         string FilterQuery,
         int FilterMatchCount,
         int Top,
@@ -40,7 +46,10 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
             RefreshError != other.RefreshError ||
             Sort != other.Sort ||
             MarkCount != other.MarkCount ||
-            HiddenMarkCount != other.HiddenMarkCount;
+            HiddenMarkCount != other.HiddenMarkCount ||
+            IsFilterActive != other.IsFilterActive ||
+            FilterInHeader != other.FilterInHeader ||
+            (FilterInHeader && (FilterQuery != other.FilterQuery || FilterMatchCount != other.FilterMatchCount));
 
         public bool SameVisibleWindow(Snapshot other) =>
             Top == other.Top &&
@@ -56,8 +65,8 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
         if (bounds.Width < MinPaneWidth)
             return;
 
-        var current = CaptureSnapshot(active);
         var expectedRows = Math.Max(0, bounds.Height - 1);
+        var current = CaptureSnapshot(active, expectedRows);
         var resetRows = full ||
                         current.HasParent != _previous.HasParent ||
                         current.IsFilterActive != _previous.IsFilterActive ||
@@ -69,7 +78,8 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
 
         if (bounds.Width >= MinTitleWidth && (full || current.TitleChanged(_previous)))
         {
-            var header = DirectoryPaneFormatter.Header(pane, bounds.Width, retryKeyText);
+            var retryKeyText = current.IsFilterActive ? filterRetryKeyText : paneRetryKeyText;
+            var header = DirectoryPaneFormatter.Header(pane, bounds.Width, retryKeyText, current.FilterInHeader);
             _canvas.DrawHeader(bounds, header, redrawBorder: !full);
         }
 
@@ -79,7 +89,7 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
         _previous = current;
     }
 
-    private Snapshot CaptureSnapshot(bool active) =>
+    private Snapshot CaptureSnapshot(bool active, int expectedRows) =>
         new(
             pane.VisibleListing,
             pane.ContentVersion,
@@ -96,6 +106,7 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
             active && pane.IsParentSelected,
             pane.IsFilterActive,
             active && pane.IsFilterActive,
+            pane.IsFilterActive && expectedRows == 1,
             pane.FilterQuery,
             pane.FilterMatchCount,
             pane.Top,
@@ -110,7 +121,12 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
 
         if (current.IsFilterActive && _canvas.RowCapacity == 1)
         {
-            DrawFilterBar(bounds, current, includeNoMatchesLabel: true);
+            if (current.FilterMatchCount > 0 && current.Listing is { Error: null } && pane.Cursor is int cursorIndex)
+                DrawEntry(bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, cursorIndex, row: 0, selected: current.FilterFocused);
+            else if (DirectoryPaneFormatter.Status(pane) is { } status)
+                _canvas.DrawRow(bounds, row: 0, TerminalText.Clip(status, bounds.Width - 1), highlighted: false);
+            else
+                _canvas.ClearRowsFrom(bounds, 0);
             return;
         }
 

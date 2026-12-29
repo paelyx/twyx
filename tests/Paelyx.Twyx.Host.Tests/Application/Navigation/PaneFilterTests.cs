@@ -676,6 +676,117 @@ public sealed class PaneFilterTests
     }
 
     [Fact]
+    public async Task Filter_HiddenMarkCountAfterMarkAllReusesTreeVisibilityAndKeepsSnapshotsImmutable()
+    {
+        var entries = new DirectoryEntry[10_000];
+        for (var i = 0; i < entries.Length - 1; i++)
+            entries[i] = new($"report-{i:D6}.txt", false);
+        entries[^1] = new("z.txt", false);
+
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(RootPath, (_, _) => new DirectoryListing([.. entries]));
+        session.Resize(20);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        var pane = session.Left;
+        await session.ExecuteAsync(MarkAll);
+        pane.MarkCount.Should().Be(entries.Length);
+        pane.HiddenMarkCount.Should().Be(0);
+
+        // Warm up tree visibility cache and filter cache
+        session.AppendFilterText("r");
+        pane.HiddenMarkCount.Should().Be(1);
+        var snapshotBefore = pane.CaptureHiddenMarkIds()!;
+        snapshotBefore.Should().ContainSingle();
+
+        // Typing another character must NOT rebuild tree mark dictionaries or allocate per mark
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        session.AppendFilterText("e");
+        var hidden = pane.HiddenMarkCount;
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        hidden.Should().Be(1);
+        allocated.Should().BeLessThan(50_000);
+
+        // Narrowing query hides all marks without mutating the previously captured BatchSelection set
+        session.AppendFilterText("zzz");
+        pane.HiddenMarkCount.Should().Be(entries.Length);
+        snapshotBefore.Should().ContainSingle();
+        pane.CaptureHiddenMarkIds()!.Should().HaveCount(entries.Length);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Filter_EscFromParentDuringPendingOpenRestoresParentOnFailure(bool failOpen)
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [RootPath] = new([new("folder", true), new("a.txt", false)]),
+            [Path.Combine(RootPath, "folder")] = failOpen
+                ? DirectoryListing.Failure(DirectoryReadError.AccessDenied)
+                : new DirectoryListing([new("inside.txt", false)])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(RootPath, (path, _) => fs[path]);
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        var pane = session.Left;
+        await session.ExecuteAsync(Home);
+        pane.IsParentSelected.Should().BeTrue();
+        pane.Cursor.Should().BeNull();
+
+        session.AppendFilterText("f");
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("folder");
+
+        var openTask = session.ExecuteAsync(Open);
+        pane.LoadingPath.Should().Be(Path.Combine(RootPath, "folder"));
+
+        var bindings = TestSettings.DefaultBindings;
+        var commands = new HashSet<FileCommand> { FileCommand.CancelOperation };
+        var dispatched = new List<FileCommand>();
+
+        void PressEsc() => TerminalApp.HandleMainWindowKeyDown(
+            new Key(KeyCode.Esc),
+            bindings,
+            commands,
+            hasCoordinator: true,
+            onQuit: () => throw new InvalidOperationException(),
+            onNavigation: _ => throw new InvalidOperationException(),
+            onFileCommand: dispatched.Add,
+            isFilterActive: pane.IsFilterActive,
+            typeToFilter: true,
+            onFilterClear: () => session.ClearFilter());
+
+        // 1st Esc clears filter immediately; 2nd Esc cancels operation
+        PressEsc();
+        pane.IsFilterActive.Should().BeFalse();
+        dispatched.Should().BeEmpty();
+        PressEsc();
+        dispatched.Should().Equal(FileCommand.CancelOperation);
+
+        await openTask;
+        Drain(posted);
+
+        if (failOpen)
+        {
+            pane.Path.Should().Be(RootPath);
+            pane.OpenError.Should().Be(DirectoryReadError.AccessDenied);
+            pane.IsParentSelected.Should().BeTrue();
+            pane.Cursor.Should().BeNull();
+        }
+        else
+        {
+            pane.Path.Should().Be(Path.Combine(RootPath, "folder"));
+            pane.IsParentSelected.Should().BeFalse();
+            pane.SelectedEntry!.Value.Entry.Name.Should().Be("inside.txt");
+        }
+    }
+
+    [Fact]
     public async Task Filter_ExpandOnCollapsedFolderClearsFilterExpandsInFullTreeAndPreservesState()
     {
         var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
@@ -717,9 +828,8 @@ public sealed class PaneFilterTests
         // Apply non-default sort (Name descending), wait for completion, mark Report.md, expand src and tests
         await session.ExecuteAsync(SortByName);
         Drain(posted);
-        await session.ExecuteAsync(SortByName);
-        Drain(posted);
-        var expectedSort = pane.Sort;
+        var expectedSort = new PaneSort(PaneSortColumn.Name, SortDirection.Descending);
+        pane.Sort.Should().Be(expectedSort);
 
         await MoveToPathAsync(session, Path.Combine(RootPath, "Report.md"));
         await session.ExecuteAsync(ToggleMark);
@@ -758,6 +868,12 @@ public sealed class PaneFilterTests
         allPaths.Should().Contain(Path.Combine(RootPath, "archive", "Report.old"));
         allPaths.Should().Contain(Path.Combine(RootPath, "src", "MyReport.cs"));
         allPaths.Should().Contain(Path.Combine(RootPath, "tests", "Report.cs"));
+        var topLevelDirs = Enumerable.Range(0, pane.EntryCount)
+            .Select(pane.EntryAt)
+            .Where(e => e.Depth == 0 && e.Entry.IsDirectory)
+            .Select(e => e.Entry.Name)
+            .ToArray();
+        topLevelDirs.Should().Equal("tests", "src", "docs", "archive");
         readCounts[Path.Combine(RootPath, "archive")].Should().Be(1);
 
         // Sibling pane state is untouched

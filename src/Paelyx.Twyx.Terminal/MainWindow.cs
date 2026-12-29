@@ -43,12 +43,15 @@ internal sealed class MainWindow : Runnable
         _theme = theme;
         _settings = settings;
         _availableCommands = availableCommands ?? new HashSet<FileCommand>();
-        var retryKeyText = _settings.ShowKeyHints
+        var paneRetryKeyText = _settings.ShowKeyHints
             ? _settings.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Refresh)?.Format()
             : null;
+        var filterRetryKeyText = _settings.ShowKeyHints
+            ? _settings.KeyBindings.GetPrimaryGesture(InputContext.Filter, KeyAction.Refresh)?.Format()
+            : null;
         _driveBar = new DriveBarRenderer(this, theme);
-        _left = new DirectoryPaneRenderer(this, navigation.Left, theme, retryKeyText);
-        _right = new DirectoryPaneRenderer(this, navigation.Right, theme, retryKeyText);
+        _left = new DirectoryPaneRenderer(this, navigation.Left, theme, paneRetryKeyText, filterRetryKeyText);
+        _right = new DirectoryPaneRenderer(this, navigation.Right, theme, paneRetryKeyText, filterRetryKeyText);
         ViewportChanged += (_, _) =>
         {
             var layout = PaneLayout.Create(Viewport, _settings.ShowKeyHints);
