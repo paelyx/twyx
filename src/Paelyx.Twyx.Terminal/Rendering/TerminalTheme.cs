@@ -35,10 +35,10 @@ internal sealed record TerminalTheme(
     private static readonly Attribute DefaultTitle = new(new Color(0xC8, 0xBD, 0xA9), BackgroundColor);
     private static readonly Attribute DefaultCursor = new(new Color(0x10, 0x13, 0x1A), new Color(0xF4, 0xE3, 0xA1));
 
-    public Attribute HintKey { get; } = new(new Color(0xE5, 0xD5, 0x9A), BackgroundColor);
-    public Attribute HintLabel { get; } = new(new Color(0xAD, 0xA7, 0x9D), BackgroundColor);
+    public Attribute HintKey => new(new Color(0xE5, 0xD5, 0x9A), Text.Background);
+    public Attribute HintLabel => new(new Color(0xAD, 0xA7, 0x9D), Text.Background);
     public Attribute ActiveDrive => new(Text.Background, Cursor.Background);
-    public Attribute InactiveDrive { get; } = new(BackgroundColor, new Color(0x8F, 0x82, 0x60));
+    public Attribute InactiveDrive => new(Text.Background, new Color(0x8F, 0x82, 0x60));
 
     public Attribute Accent => new(Cursor.Background, Text.Background);
 

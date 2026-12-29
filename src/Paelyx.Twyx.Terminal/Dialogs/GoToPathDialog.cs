@@ -15,8 +15,6 @@ internal sealed class GoToPathDialog : TwyxDialog
 {
     private readonly PathNavigation _navigation;
     private readonly Label[] _rows;
-    private readonly Scheme _selectedScheme = new() { Normal = TerminalTheme.Default.Cursor };
-    private readonly Scheme _normalScheme = new() { Normal = DialogTheme.Text };
     private readonly Label _message;
     private readonly Label _help;
     private bool _closed;
@@ -45,13 +43,13 @@ internal sealed class GoToPathDialog : TwyxDialog
         ConfigureTextField(InputField);
         Add(InputField);
         _message = AddLine(2);
-        _message.SetScheme(new Scheme { Normal = DialogTheme.Title });
+        _message.SetScheme(DialogTheme.Caption);
         _rows = new Label[rows];
         for (var i = 0; i < rows; i++)
             _rows[i] = AddLine(3 + i);
 
         _help = AddLine(rows + 3);
-        _help.SetScheme(new Scheme { Normal = DialogTheme.Muted });
+        _help.SetScheme(DialogTheme.Help);
         UpdateHelp();
 
         InputField.KeyDown += (_, key) =>
@@ -220,7 +218,7 @@ internal sealed class GoToPathDialog : TwyxDialog
         {
             var index = _top + i;
             var selected = index == _selected && index < _matches.Length;
-            _rows[i].SetScheme(selected ? _selectedScheme : _normalScheme);
+            _rows[i].SetScheme(selected ? DialogTheme.SelectedMatch : DialogTheme.Match);
             _rows[i].Text = index < _matches.Length ? TerminalText.Clip(_matches[index], InnerWidth) : "";
         }
 

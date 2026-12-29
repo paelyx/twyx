@@ -3,10 +3,12 @@ using Paelyx.Twyx.Host.Tests.Infrastructure;
 using Paelyx.Twyx.Terminal.Dialogs;
 using Paelyx.Twyx.Terminal.Rendering;
 using Terminal.Gui.App;
+using Terminal.Gui.Drawing;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
 using Terminal.Gui.Views;
 using Xunit;
+using Attribute = Terminal.Gui.Drawing.Attribute;
 using GuiApplication = Terminal.Gui.App.Application;
 
 namespace Paelyx.Twyx.Host.Tests.Terminal.Dialogs;
@@ -81,6 +83,32 @@ public class NameDialogsTests
         });
 
         app.Run(dialog);
+    }
+
+    [Fact]
+    public void NewFolderDialog_HoverKeepsButtonTextReadableAndLeavesFocusInTheField()
+    {
+        using var app = CreateApp();
+        using var dialog = new NewFolderDialog(@"D:\Work", TestSettings.Default);
+
+        app.Invoke(() =>
+        {
+            CheckHover(dialog.Buttons[0], DialogTheme.Primary);
+            CheckHover(dialog.Buttons[1], DialogTheme.Title);
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+        app.Run(dialog);
+
+        void CheckHover(Button button, Attribute colors)
+        {
+            var frame = button.FrameToScreen();
+            app.Mouse.RaiseMouseEvent(new Mouse { ScreenPosition = frame.Location, Flags = MouseFlags.PositionReport });
+            app.LayoutAndDraw(true);
+
+            var cells = app.Driver!.GetOutputBuffer().Contents!;
+            cells[frame.Top, frame.Left + 2].Attribute.Should().Be(colors with { Style = TextStyle.Italic });
+            dialog.MostFocused.Should().Be(dialog.InputField);
+        }
     }
 
     [Fact]

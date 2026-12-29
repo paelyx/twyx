@@ -794,6 +794,12 @@ public class BatchCoordinatorTests
             }
             var list = Review(dialog);
             list.Source!.Count.Should().Be(64);
+            dialog.SubViews.OfType<Button>().Where(button => button.Text is "Prev" or "Next")
+                .Should().HaveCount(2).And.AllSatisfy(button =>
+                {
+                    button.GetScheme().Focus.Should().Be(DialogTheme.ButtonFocus);
+                    button.GetScheme().Highlight.Should().Be(Cancel(dialog).GetScheme().Highlight);
+                });
             Cancel(dialog).SetFocus();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));

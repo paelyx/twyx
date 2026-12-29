@@ -111,7 +111,7 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
     private void DrawFrame(int x, int y, int width)
     {
         // Reverse the three-quarter block to put a quarter-cell stroke against the first drive.
-        view.SetAttribute(theme.Cursor);
+        view.SetAttribute(theme.ActiveDrive);
         view.AddRune(x - 1, y, new('▊'));
         view.SetAttribute(theme.Accent);
         view.AddRune(x + width, y, new('▎'));

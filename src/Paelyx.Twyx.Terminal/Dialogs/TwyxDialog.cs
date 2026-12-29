@@ -49,18 +49,8 @@ internal abstract class TwyxDialog : Dialog
         // Remove built-in Dialog/Runnable Enter/Space bindings so all dialog actions come solely from Settings.KeyBindings.
         KeyBindings.Clear();
 
-        var theme = TerminalTheme.Default;
-        SetScheme(new Scheme
-        {
-            Normal = DialogTheme.Text,
-            HotNormal = DialogTheme.Muted,
-            Focus = theme.Cursor,
-            HotFocus = theme.Cursor,
-            Active = theme.Cursor,
-            Editable = theme.Text,
-            Highlight = theme.Cursor
-        });
-        Border.GetOrCreateView().SetScheme(new Scheme { Normal = DialogTheme.Title, Focus = DialogTheme.Title });
+        SetScheme(DialogTheme.Window);
+        Border.GetOrCreateView().SetScheme(DialogTheme.Border);
         _frameFill = new FillPair(new SolidFill(DialogTheme.Frame.Foreground), new SolidFill(DialogTheme.Frame.Background));
     }
 
@@ -86,7 +76,7 @@ internal abstract class TwyxDialog : Dialog
     protected int AddField(string caption, int row, View value)
     {
         var label = new Label { X = 1, Y = row, Text = caption };
-        label.SetScheme(new Scheme { Normal = DialogTheme.Title });
+        label.SetScheme(DialogTheme.Caption);
         value.X = caption.Length + 2;
         value.Y = row;
         value.Width = Dim.Fill(1);
@@ -96,8 +86,7 @@ internal abstract class TwyxDialog : Dialog
 
     protected void ConfigureTextField(TextField input)
     {
-        var theme = TerminalTheme.Default;
-        input.SetScheme(GetScheme() with { Normal = theme.Text, Focus = theme.Text, ReadOnly = theme.Text });
+        input.SetScheme(DialogTheme.Input);
         // Keep native text editing keys, but remove built-in Enter->Accept so submit uses Settings.KeyBindings.
         input.KeyBindings.Remove(Key.Enter);
         input.KeyDown += HandleFocusedControlKeyDown;
@@ -145,7 +134,7 @@ internal abstract class TwyxDialog : Dialog
     protected ListView CreateScrollableList(IReadOnlyList<string> lines)
     {
         var list = new DialogListView(HandleListViewKeyDown) { CanFocus = true };
-        list.SetScheme(GetScheme() with { Active = DialogTheme.Text });
+        list.SetScheme(DialogTheme.List);
         list.SetSource(new ObservableCollection<string>(lines));
         return list;
     }
@@ -162,25 +151,42 @@ internal abstract class TwyxDialog : Dialog
         foreach (var button in new[] { previous, next })
         {
             button.Y = row;
-            button.KeyBindings.Clear();
-            button.ShadowStyle = ShadowStyles.None;
+            ConfigureButton(button);
             Add(button);
         }
     }
 
-    protected void AddActionButton(Button button, TextField? submitField = null)
+    private static void ConfigureButton(Button button)
     {
         // Remove built-in Enter/Space bindings so button activation uses Settings.KeyBindings.
         button.KeyBindings.Clear();
 
         // None keeps the spacing below and between buttons that MessageOverhead accounts for.
         button.ShadowStyle = ShadowStyles.None;
+        button.SetScheme(DialogTheme.Button);
+    }
+
+    protected void AddActionButton(Button button, TextField? submitField = null)
+    {
+        ConfigureButton(button);
         AddButton(button);
         ClearAncestorKeyBindings(button);
 
-        DialogTheme.StyleButton(button, submitField);
         button.IsDefault = false;
         DefaultAcceptView = Buttons[0];
+
+        if (submitField is null)
+            return;
+
+        // Show what submitting the field will do without changing the default command.
+        UpdateStyle();
+        submitField.HasFocusChanged += (_, _) => UpdateStyle();
+
+        void UpdateStyle()
+        {
+            button.SetScheme(submitField.HasFocus ? DialogTheme.PrimaryButton : DialogTheme.Button);
+            button.SetNeedsDraw();
+        }
     }
 
     private void ClearAncestorKeyBindings(View view)
@@ -209,10 +215,7 @@ internal abstract class TwyxDialog : Dialog
         }
         else
         {
-            var list = new DialogListView(HandleListViewKeyDown) { CanFocus = true };
-            list.SetScheme(GetScheme() with { Active = DialogTheme.Text });
-            list.SetSource(new ObservableCollection<string>(wrappedLines));
-            message = list;
+            message = CreateScrollableList(wrappedLines);
         }
 
         message.X = 1;

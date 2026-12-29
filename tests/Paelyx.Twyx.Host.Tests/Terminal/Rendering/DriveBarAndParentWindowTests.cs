@@ -213,7 +213,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         void AssertFramedMessage(string message)
         {
             DrawAndCompare();
-            AssertTextAndAttr(cells, 0, 1, "▊", theme.Cursor);
+            AssertTextAndAttr(cells, 0, 1, "▊", theme.ActiveDrive);
             AssertTextAndAttr(cells, 0, 2, message, theme.DriveFrame);
             AssertTextAndAttr(cells, 0, 2 + message.Length, "▎", theme.Accent);
         }
@@ -234,7 +234,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         DrawAndCompare();
         var cells = Buffer.Contents!;
         var theme = TerminalTheme.Default;
-        AssertTextAndAttr(cells, 0, 0, "▊", theme.Cursor);
+        AssertTextAndAttr(cells, 0, 0, "▊", theme.ActiveDrive);
         AssertTextAndAttr(cells, 0, 1, "J:   K:  ", theme.DriveFrame);
         AssertTextAndAttr(cells, 0, 10, "‹L:›", theme.ActiveDrive);
         AssertTextAndAttr(cells, 0, 14, "▎", theme.Accent);
@@ -304,8 +304,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         await _session.BeginDriveSelectionAsync(PaneSide.Left);
         Drain();
         DrawAndCompare();
-        AssertTextAndAttr(cells, 0, 1, "▊", theme.Cursor);
-        AssertTextAndAttr(cells, 0, 2, "‹C:›", theme.ActiveDrive);
+        AssertTextAndAttr(cells, 0, 1, "▊‹C:›", theme.ActiveDrive);
         AssertTextAndAttr(cells, 0, 6, "  D:   E: ", theme.DriveFrame);
         AssertTextAndAttr(cells, 0, 16, "▎", theme.Accent);
         AssertTextAndAttr(cells, 0, 17, " ", theme.Text);

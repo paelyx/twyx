@@ -95,6 +95,18 @@ public class EntryColorClassifierTests
     }
 
     [Fact]
+    public void TerminalTheme_HintsAndDriveLabelsFollowThePaneBackground()
+    {
+        var background = new Color(0x20, 0x24, 0x28);
+        var theme = TerminalTheme.Default with { Text = TerminalTheme.Default.Text with { Background = background } };
+
+        theme.HintKey.Background.Should().Be(background);
+        theme.HintLabel.Background.Should().Be(background);
+        theme.ActiveDrive.Foreground.Should().Be(background);
+        theme.InactiveDrive.Foreground.Should().Be(background);
+    }
+
+    [Fact]
     public void TerminalTheme_DimsHiddenEntriesOnceBy85PercentAndKeepsColumnsAndServiceTextSeparate()
     {
         var theme = TerminalTheme.Default;

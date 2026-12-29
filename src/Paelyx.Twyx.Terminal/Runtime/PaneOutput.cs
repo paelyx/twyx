@@ -5,11 +5,19 @@ using Terminal.Gui.Drivers;
 
 namespace Paelyx.Twyx.Terminal.Runtime;
 
-internal sealed class PaneOutput(TerminalTheme theme) : AnsiOutput
+internal sealed class PaneOutput(TerminalTheme theme) : AnsiOutput, IOutput
 {
+    private static readonly string KittyKeyboardRequest = EscSeqUtils.CSI_EnableKittyKeyboardFlags(EscSeqUtils.KittyKeyboardRequestedFlags);
+    private static readonly string NativeKeyboardMode = EscSeqUtils.CSI_EnableKittyKeyboardFlags(KittyKeyboardFlags.None);
     private readonly byte[] _lineColor = CreateLineColor(theme);
     private readonly ScreenChanges _changes = new();
     private int _pendingDriveStyleChanges;
+
+    // ReadConsoleInputW already provides key transitions. With Kitty event reporting,
+    // ConPTY can turn an arrow release into another press. Keep the push paired with
+    // Terminal.Gui's pop on exit so the shell gets its previous keyboard mode back.
+    void IOutput.Write(ReadOnlySpan<char> text) =>
+        base.Write(text.SequenceEqual(KittyKeyboardRequest) ? NativeKeyboardMode : text);
 
     private static byte[] CreateLineColor(TerminalTheme theme)
     {

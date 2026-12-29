@@ -190,13 +190,17 @@ public class TerminalLoopTests
     }
 
     [Fact]
-    public void Pump_PublishesEachBatchBeforeWakingAndPreservesCombinedRepeats()
+    public void Pump_PublishesEachBatchBeforeWakingAndPreservesRepeatsWithoutDispatchingReleases()
     {
         using var cancel = new CancellationTokenSource();
         using var ready = new AutoResetEvent(true);
-        var batches = new Queue<InputRecord[]>([[KeyDown(VK.DOWN, repeats: 2)], [KeyDown(VK.UP), KeyDown(VK.DOWN)]]);
+        var release = KeyDown(VK.DOWN);
+        release.KeyEvent.bKeyDown = false;
+        var batches = new Queue<InputRecord[]>([[KeyDown(VK.DOWN, repeats: 2), release], [KeyDown(VK.UP), KeyDown(VK.DOWN)]]);
         var queue = new ConcurrentQueue<InputRecord>();
-        var processor = new WindowsComponentFactory().CreateInputProcessor(queue, new SystemTimeProvider());
+        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }, TerminalTheme.Default));
+        using var output = factory.CreateOutput();
+        var processor = factory.CreateInputProcessor(queue, new SystemTimeProvider());
         var bindings = TestSettings.DefaultBindings;
         var emptyCommands = new HashSet<FileCommand>();
         var commands = new List<NavigationCommand?>();
@@ -270,6 +274,19 @@ public class TerminalLoopTests
     }
 
     [Fact]
+    public void ConsoleOutput_KeepsWindowsKeyEventsAndBalancesKeyboardModeOnExit()
+    {
+        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }, TerminalTheme.Default));
+        using var output = factory.CreateOutput();
+
+        output.Write(EscSeqUtils.CSI_EnableKittyKeyboardFlags(EscSeqUtils.KittyKeyboardRequestedFlags));
+        output.Write(EscSeqUtils.CSI_DisableKittyKeyboardFlags);
+
+        output.GetLastOutput().Should().Be(
+            EscSeqUtils.CSI_EnableKittyKeyboardFlags(KittyKeyboardFlags.None) + EscSeqUtils.CSI_DisableKittyKeyboardFlags);
+    }
+
+    [Fact]
     public void Write_ChangesOnlyTheRequiredColorsAndRestoresBothAfterTheCursor()
     {
         using var output = HeadlessTerminal.Create(() => new PaneOutput(TerminalTheme.Default));
@@ -319,7 +336,7 @@ public class TerminalLoopTests
         var buffer = new OutputBufferImpl();
         buffer.SetSize(6, 1);
         var theme = TerminalTheme.Default;
-        buffer.CurrentAttribute = theme.Cursor;
+        buffer.CurrentAttribute = theme.ActiveDrive;
         buffer.AddStr("▊");
         buffer.CurrentAttribute = theme.DriveFrame;
         buffer.AddStr(" D: ");
