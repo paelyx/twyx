@@ -160,7 +160,91 @@ public class FavoritesIntegrationTests
         saveResult.Succeeded.Should().BeFalse();
         saveResult.Error.Should().Be(FavoriteError.IoError);
         File.ReadAllBytes(path).Should().Equal(validBytes);
-        Directory.GetFiles(temp.RootPath).Should().Equal(path);
+        Directory.GetFiles(temp.RootPath).Should().BeEquivalentTo(path, path + ".lock");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Save_OverlappingWritesViaRegularAndExtendedPathsPreventLostUpdates(bool extendedFirst)
+    {
+        using var temp = new TempTestDirectory();
+        var regularPath = Path.Combine(temp.RootPath, JsonFavoritesStore.DefaultFileName);
+        var extendedPath = @"\\?\" + Path.GetFullPath(regularPath);
+        var pathA = extendedFirst ? extendedPath : regularPath;
+        var pathB = extendedFirst ? regularPath : extendedPath;
+
+        var folder = Directory.CreateDirectory(Path.Combine(temp.RootPath, "work")).FullName;
+        var seed = new JsonFavoritesStore(regularPath).Save([new Favorite("Initial", folder)], expectedVersion: null);
+        seed.Succeeded.Should().BeTrue();
+
+        using var enteredReplace = new ManualResetEventSlim();
+        using var releaseReplace = new ManualResetEventSlim();
+        var storeA = new JsonFavoritesStore(
+            pathA,
+            replaceExistingFile: (src, dst) =>
+            {
+                enteredReplace.Set();
+                releaseReplace.Wait(TimeSpan.FromSeconds(5));
+                File.Replace(src, dst, destinationBackupFileName: null, ignoreMetadataErrors: true);
+            });
+        var storeB = new JsonFavoritesStore(pathB);
+
+        var loadedA = storeA.Load();
+        var loadedB = storeB.Load();
+        loadedA.Version.Should().Be(loadedB.Version);
+
+        var taskA = Task.Run(() => storeA.Save([new Favorite("RenameA", folder)], loadedA.Version));
+        enteredReplace.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+        // While A holds the lock file across version check and replace, B on the alternate path spelling must block.
+        var taskB = Task.Run(() => storeB.Save([new Favorite("RenameB", folder)], loadedB.Version));
+        await Task.Delay(150);
+        taskB.IsCompleted.Should().BeFalse();
+
+        releaseReplace.Set();
+        var resultA = await taskA.WaitAsync(TimeSpan.FromSeconds(5));
+        var resultB = await taskB.WaitAsync(TimeSpan.FromSeconds(5));
+
+        resultA.Succeeded.Should().BeTrue();
+        resultB.Succeeded.Should().BeFalse();
+        resultB.Error.Should().Be(FavoriteError.Conflict);
+        new JsonFavoritesStore(regularPath).Load().Favorites.Should().Equal(new Favorite("RenameA", folder));
+    }
+
+    [Fact]
+    public async Task Runners_AddRevalidatesStaleCacheAfterExternalDeleteAndPreservesRealDuplicate()
+    {
+        using var temp = new TempTestDirectory();
+        var path = Path.Combine(temp.RootPath, JsonFavoritesStore.DefaultFileName);
+        var folder = Directory.CreateDirectory(Path.Combine(temp.RootPath, "work")).FullName;
+
+        using var sessionA = new FavoritesRunner(new JsonFavoritesStore(path), a => a());
+        using var sessionB = new FavoritesRunner(new JsonFavoritesStore(path), a => a());
+
+        // Seed [folder] via A, rename to custom name, then verify duplicate preserves custom name without overwriting.
+        (await RunAsync(cb => sessionA.EnqueueAdd(folder, cb))).Changed.Should().BeTrue();
+        (await RunAsync(cb => sessionA.EnqueueRename(folder, "Custom", cb))).Changed.Should().BeTrue();
+        var beforeDup = File.ReadAllBytes(path);
+        var realDup = await RunAsync(cb => sessionA.EnqueueAdd(folder, cb));
+        realDup.Error.Should().Be(FavoriteError.AlreadyExists);
+        realDup.Entry.Should().Be(new Favorite("Custom", folder));
+        File.ReadAllBytes(path).Should().Equal(beforeDup);
+
+        // Session B deletes the entry; session A's next Add must revalidate instead of returning AlreadyExists.
+        (await RunAsync(cb => sessionB.EnqueueLoad(true, cb))).Favorites.Should().Equal(new Favorite("Custom", folder));
+        (await RunAsync(cb => sessionB.EnqueueRemove(folder, cb))).Changed.Should().BeTrue();
+        new JsonFavoritesStore(path).Load().Favorites.Should().BeEmpty();
+
+        var readded = await RunAsync(cb => sessionA.EnqueueAdd(folder, cb));
+        readded.Error.Should().BeNull();
+        readded.Changed.Should().BeTrue();
+        readded.Favorites.Should().Equal(new Favorite("work", folder));
+
+        // Simulate restart: the re-added entry must actually be on disk.
+        var restarted = new JsonFavoritesStore(path).Load();
+        restarted.Error.Should().BeNull();
+        restarted.Favorites.Should().Equal(new Favorite("work", folder));
     }
 
     [Fact]

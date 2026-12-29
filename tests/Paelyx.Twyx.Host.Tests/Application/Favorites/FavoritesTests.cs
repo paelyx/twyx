@@ -262,7 +262,7 @@ public class FavoritesTests
                 posted.Take(cts.Token)();
         }
 
-        store.LoadCalls.Should().Be(1);
+        store.LoadCalls.Should().Be(2);
         store.SaveCalls.Should().Be(2);
         outcomes.Select(o => (o.Kind, o.Changed, o.Error)).Should().Equal(
             (FavoriteMutationKind.Add, true, (FavoriteError?)null),
@@ -284,7 +284,7 @@ public class FavoritesTests
         // DetachUi blocks UI callbacks while Dispose waits for accepted write to finish.
         using var gate = new ManualResetEventSlim();
         using var started = new ManualResetEventSlim();
-        store.NextSaveResult = FavoriteStoreSaveResult.Success;
+        store.NextSaveResult = new FavoriteStoreSaveResult();
         store.OnSave = () =>
         {
             started.Set();
@@ -360,7 +360,7 @@ public class FavoritesTests
         conflict.Favorites.Should().Equal(new Favorite("left", @"C:\left"));
 
         // After conflict, the runner invalidates its cached snapshot so the next load refreshes from disk.
-        store.NextSaveResult = FavoriteStoreSaveResult.Success;
+        store.NextSaveResult = new FavoriteStoreSaveResult();
         var reloadDone = new TaskCompletionSource<FavoriteMutationOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
         runner.EnqueueLoad(forceReload: false, reloadDone.SetResult);
         var reloaded = await reloadDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -375,7 +375,7 @@ public class FavoritesTests
         public string Version { get; set; } = "v0";
         public string? LastExpectedVersion { get; private set; }
         public FavoriteStoreLoadResult? NextLoadResult { get; set; }
-        public FavoriteStoreSaveResult NextSaveResult { get; set; } = FavoriteStoreSaveResult.Success;
+        public FavoriteStoreSaveResult NextSaveResult { get; set; } = new();
         public Action? OnSave { get; set; }
 
         public FavoriteStoreLoadResult Load()

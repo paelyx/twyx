@@ -119,8 +119,8 @@ internal sealed class FavoritesDialog : TwyxDialog
 
         _list.ValueChanged += (_, _) =>
         {
-            if (!_isRenaming)
-                UpdateSelectionDetails();
+            if (!_isRenaming && UpdateSelectionDetails())
+                UpdateHelp();
         };
         _detailList.HasFocusChanged += (_, _) =>
         {
@@ -144,7 +144,7 @@ internal sealed class FavoritesDialog : TwyxDialog
                 ApplyScreenSize(driver.Screen);
 
             _list.SetFocus();
-            StartLoad(forceReload: false);
+            StartLoad(forceReload: true);
         };
     }
 
@@ -373,6 +373,13 @@ internal sealed class FavoritesDialog : TwyxDialog
 
         if (_list.SelectedItem is not int index || index < 0 || index >= _favorites.Length)
             return;
+
+        if (Settings.KeyBindings.GetGestures(InputContext.DialogTextField, KeyAction.DialogCancel).Count == 0)
+        {
+            _statusLabel.Text = "Cannot rename: bind dialogCancel in Dialog text field (settings.json).";
+            SetNeedsDraw();
+            return;
+        }
 
         var entry = _favorites[index];
         _isRenaming = true;
@@ -736,8 +743,9 @@ internal sealed class FavoritesDialog : TwyxDialog
         return $"{clippedName}{pad}{gutter}{clippedPath}";
     }
 
-    private void UpdateSelectionDetails()
+    private bool UpdateSelectionDetails()
     {
+        var previousOverflow = _detailOverflow;
         if (GetSelectedFavorite() is not { } selected)
         {
             FullPathPreview = null;
@@ -754,7 +762,7 @@ internal sealed class FavoritesDialog : TwyxDialog
 
             if (_detailList.HasFocus && !_isRenaming)
                 _list.SetFocus();
-            return;
+            return _detailOverflow != previousOverflow;
         }
 
         var contentHeight = Viewport.Height > 0 ? Viewport.Height : Math.Max(1, Frame.Height - 2);
@@ -776,7 +784,7 @@ internal sealed class FavoritesDialog : TwyxDialog
             _detailList.SetSource(new ObservableCollection<string>());
             if (_detailList.HasFocus && !_isRenaming)
                 _list.SetFocus();
-            return;
+            return _detailOverflow != previousOverflow;
         }
 
         var wrapWidth = Math.Max(1, _listWidth);
@@ -811,6 +819,7 @@ internal sealed class FavoritesDialog : TwyxDialog
         _detailList.CanFocus = _detailOverflow && !_isRenaming;
         if (!_detailOverflow && _detailList.HasFocus && !_isRenaming)
             _list.SetFocus();
+        return _detailOverflow != previousOverflow;
     }
 
     private void UpdateEmptyState()
@@ -864,7 +873,8 @@ internal sealed class FavoritesDialog : TwyxDialog
         var parts = new List<string>(6);
         if (_isRenaming)
         {
-            AddHint(parts, bindings, InputContext.DialogTextField, KeyAction.DialogSubmit, "Save");
+            if (!_reloadRequired)
+                AddHint(parts, bindings, InputContext.DialogTextField, KeyAction.DialogSubmit, "Save");
             AddHint(parts, bindings, InputContext.DialogTextField, KeyAction.DialogCancel, "Cancel");
             AddHint(parts, bindings, InputContext.DialogTextField, KeyAction.ShowKeybindings, "Help");
         }

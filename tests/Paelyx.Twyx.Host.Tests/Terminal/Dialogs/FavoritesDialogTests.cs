@@ -256,6 +256,7 @@ public class FavoritesDialogTests
             views.IsRenaming.Should().BeTrue();
             views.RenameField.Text.Should().Be("MyDraft");
             views.StatusLabel.Text.Should().ContainAll("Esc", "Enter");
+            views.HelpLabel.Text.Should().NotContain("Save").And.Contain("Cancel");
 
             // Resubmitting Enter after conflict must not overwrite the external changes.
             var callsAfterConflict = store.SaveCalls;
@@ -328,6 +329,132 @@ public class FavoritesDialogTests
             views.RenameField.HasFocus.Should().BeTrue();
 
             Press(app, KeyCode.Esc);
+            Press(app, KeyCode.Esc);
+        });
+    }
+
+    [Fact]
+    public async Task BeginRename_BlocksWhenDialogCancelUnusableInTextFieldAndSupportsRemappedCancelOnConflict()
+    {
+        var store = new MemoryFavoritesStore([new Favorite("Initial", @"C:\One")]);
+        using var posted = new BlockingCollection<Action>();
+        using var session = await StartSessionAsync(posted);
+        using var runner = new FavoritesRunner(store, posted.Add);
+
+        // "D" works in FavoritesList, but is reserved for typing inside DialogTextField -> F2 must refuse to enter editor.
+        var listOnlyCancelSettings = SettingsLoader.Parse("""
+            { "schemaVersion": 1, "keybindings": { "dialogCancel": "D" } }
+            """, @"C:\cfg\settings.json");
+        FavoritesDialog.CanClose(listOnlyCancelSettings.KeyBindings).Should().BeTrue();
+
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(76, 12);
+        using var blockedDialog = new FavoritesDialog(session, runner, listOnlyCancelSettings, 72, 8);
+        var blockedViews = new DialogViews(blockedDialog);
+        RunDialog(app, blockedDialog, () =>
+        {
+            DrainUntil(posted, () => blockedViews.FavoritesList.Source?.Count == 1);
+            Press(app, KeyCode.F2);
+            blockedViews.IsRenaming.Should().BeFalse();
+            blockedViews.FavoritesList.HasFocus.Should().BeTrue();
+            blockedViews.StatusLabel.Text.Should().ContainAll("dialogCancel", "settings.json");
+            Press(app, KeyCode.D);
+        });
+
+        // Properly remapped F12 works in both FavoritesList and DialogTextField across Conflict and reload.
+        var remappedSettings = SettingsLoader.Parse("""
+            { "schemaVersion": 1, "keybindings": { "dialogCancel": "F12" } }
+            """, @"C:\cfg\settings.json");
+        store.NextSaveError = new(FavoriteError.Conflict, "Modified elsewhere");
+        using var remappedDialog = new FavoritesDialog(session, runner, remappedSettings, 72, 8);
+        var remappedViews = new DialogViews(remappedDialog);
+        RunDialog(app, remappedDialog, () =>
+        {
+            DrainUntil(posted, () => remappedViews.FavoritesList.Source?.Count == 1);
+            Press(app, KeyCode.F2);
+            remappedViews.IsRenaming.Should().BeTrue();
+            remappedViews.RenameField.Text = "Draft";
+            store.Items = [new Favorite("Updated", @"C:\One"), new Favorite("Second", @"C:\Two")];
+            Press(app, KeyCode.Enter);
+            DrainUntil(posted, () => !remappedViews.RenameField.ReadOnly && remappedViews.StatusLabel.Text.Contains("reload", StringComparison.OrdinalIgnoreCase));
+            remappedViews.HelpLabel.Text.Should().NotContain("Save").And.Contain("F12 Cancel");
+            remappedViews.StatusLabel.Text.Should().ContainAll("F12", "Enter");
+
+            Press(app, KeyCode.F12);
+            remappedViews.IsRenaming.Should().BeFalse();
+            store.NextSaveError = null;
+            Press(app, KeyCode.Enter);
+            DrainUntil(posted, () => remappedViews.FavoritesList.Source?.Count == 2);
+            Press(app, KeyCode.F12);
+        });
+    }
+
+    [Theory]
+    [InlineData(null, "Tab Scroll")]
+    [InlineData("F8", "F8 Scroll")]
+    public async Task SelectionChange_UpdatesScrollHintWithoutFocusChange(string? nextControlOverride, string expectedHint)
+    {
+        var shortPath = @"C:\Short";
+        var longPath = @"C:\Root\" + string.Join('\\', Enumerable.Range(1, 24).Select(i => $"VeryLongSegment{i:00}"));
+        var store = new MemoryFavoritesStore([
+            new Favorite("Short", shortPath),
+            new Favorite("Long", longPath)
+        ]);
+        using var posted = new BlockingCollection<Action>();
+        using var session = await StartSessionAsync(posted);
+        using var runner = new FavoritesRunner(store, posted.Add);
+
+        var settings = nextControlOverride is null
+            ? TestSettings.Default
+            : SettingsLoader.Parse($$"""{ "schemaVersion": 1, "keybindings": { "dialogNextControl": "{{nextControlOverride}}" } }""", @"C:\cfg\settings.json");
+
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(110, 14);
+        using var dialog = new FavoritesDialog(session, runner, settings, 84, 10);
+        var views = new DialogViews(dialog);
+
+        RunDialog(app, dialog, () =>
+        {
+            DrainUntil(posted, () => views.FavoritesList.Source?.Count == 2);
+            views.FavoritesList.HasFocus.Should().BeTrue();
+            views.HelpLabel.Text.Should().NotContain("Scroll");
+
+            Press(app, KeyCode.CursorDown);
+            views.FavoritesList.HasFocus.Should().BeTrue();
+            views.HelpLabel.Text.Should().Contain(expectedHint);
+
+            Press(app, KeyCode.CursorUp);
+            views.FavoritesList.HasFocus.Should().BeTrue();
+            views.HelpLabel.Text.Should().NotContain("Scroll");
+
+            Press(app, KeyCode.Esc);
+        });
+    }
+
+    [Fact]
+    public async Task ReopeningDialog_ReloadsFreshItemsAfterExternalChange()
+    {
+        var store = new MemoryFavoritesStore([new Favorite("One", @"C:\One")]);
+        using var posted = new BlockingCollection<Action>();
+        using var session = await StartSessionAsync(posted);
+        using var runner = new FavoritesRunner(store, posted.Add);
+
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(76, 12);
+        using var first = new FavoritesDialog(session, runner, TestSettings.Default, 72, 8);
+        var firstViews = new DialogViews(first);
+        RunDialog(app, first, () =>
+        {
+            DrainUntil(posted, () => firstViews.FavoritesList.Source?.Count == 1);
+            Press(app, KeyCode.Esc);
+        });
+
+        store.Items = [new Favorite("One", @"C:\One"), new Favorite("Two", @"C:\Two")];
+        using var second = new FavoritesDialog(session, runner, TestSettings.Default, 72, 8);
+        var secondViews = new DialogViews(second);
+        RunDialog(app, second, () =>
+        {
+            DrainUntil(posted, () => secondViews.FavoritesList.Source?.Count == 2);
             Press(app, KeyCode.Esc);
         });
     }
@@ -595,21 +722,48 @@ public class FavoritesDialogTests
         return session;
     }
 
-    private static void RunDialog(IApplication app, FavoritesDialog dialog, Action body)
+    private static void RunDialog(IApplication app, FavoritesDialog dialog, Action body, TimeSpan? timeout = null)
     {
+        Exception? bodyError = null;
+        var bodyFinished = false;
+        var closeTimeout = app.AddTimeout(timeout ?? TimeSpan.FromSeconds(5), () =>
+        {
+            bodyError ??= new TimeoutException("Timed out waiting for dialog to close on its own.");
+            if (dialog.IsRunning)
+                app.RequestStop(dialog);
+            return false;
+        });
+
         app.Invoke(() =>
         {
             try
             {
                 body();
+                bodyFinished = true;
             }
-            finally
+            catch (Exception ex)
             {
+                bodyError = ex;
                 if (dialog.IsRunning)
                     app.RequestStop(dialog);
             }
         });
-        app.Run(dialog);
+
+        try
+        {
+            app.Run(dialog);
+        }
+        finally
+        {
+            if (closeTimeout is not null)
+                app.RemoveTimeout(closeTimeout);
+        }
+
+        if (bodyError is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(bodyError).Throw();
+
+        bodyFinished.Should().BeTrue();
+        dialog.IsRunning.Should().BeFalse();
     }
 
     private static void DrainUntil(BlockingCollection<Action> posted, Func<bool> condition, TimeSpan? timeout = null)

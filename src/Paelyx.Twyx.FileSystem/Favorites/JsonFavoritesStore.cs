@@ -13,6 +13,9 @@ public sealed class JsonFavoritesStore : IFavoritesStore
     public const int SupportedSchemaVersion = 1;
     private const string AbsentVersion = "absent";
     private const string ConflictDetail = "Favorites file was modified by another session. Reload and try again.";
+    private const int HResultSharingViolation = unchecked((int)0x80070020);
+    private const int HResultLockViolation = unchecked((int)0x80070021);
+    private const int LockRetryDelayMs = 15;
     private static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -29,7 +32,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
     };
 
     private readonly string _path;
-    private readonly string _mutexName;
+    private readonly string _lockPath;
     private readonly Func<string, bool> _fileExists;
     private readonly Action<string> _createDirectory;
     private readonly Func<string, byte[]> _readAllBytes;
@@ -55,7 +58,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = path;
-        _mutexName = BuildMutexName(path);
+        _lockPath = path + ".lock";
         _fileExists = fileExists ?? File.Exists;
         _createDirectory = createDirectory ?? (dir => Directory.CreateDirectory(dir));
         _readAllBytes = readAllBytes ?? File.ReadAllBytes;
@@ -67,24 +70,44 @@ public sealed class JsonFavoritesStore : IFavoritesStore
 
     public FavoriteStoreLoadResult Load()
     {
-        if (!TryAcquireLock(out var mutex, out var lockError, out var lockDetail))
-            return new(null, lockError, lockDetail);
-
-        try
+        var deadline = Environment.TickCount64 + (long)LockTimeout.TotalMilliseconds;
+        while (true)
         {
-            var (bytes, missing, readError, readDetail) = TryReadBytes();
-            if (missing)
-                return new([], null, Version: AbsentVersion);
-            if (readError is not null)
-                return new(null, readError, readDetail);
+            if (!TryAcquireLock(createIfMissing: false, deadline, out var lockStream, out var lockError, out var lockDetail))
+                return new(null, lockError, lockDetail);
 
-            var version = ComputeVersion(bytes!);
-            var parsed = Parse(bytes!);
-            return parsed with { Version = version };
-        }
-        finally
-        {
-            ReleaseLock(mutex);
+            try
+            {
+                var (bytes, missing, readError, readDetail, isLockContention) = TryReadBytes();
+                if (isLockContention && lockStream is null)
+                {
+                    var remainingMs = deadline - Environment.TickCount64;
+                    if (remainingMs > 0)
+                    {
+                        Thread.Sleep((int)Math.Min(LockRetryDelayMs, remainingMs));
+                        continue;
+                    }
+                }
+
+                if (missing)
+                {
+                    if (lockStream is null && _fileExists(_lockPath) && Environment.TickCount64 < deadline)
+                        continue;
+
+                    return new([], null, Version: AbsentVersion);
+                }
+
+                if (readError is not null)
+                    return new(null, readError, readDetail);
+
+                var version = ComputeVersion(bytes!);
+                var parsed = Parse(bytes!);
+                return parsed with { Version = version };
+            }
+            finally
+            {
+                lockStream?.Dispose();
+            }
         }
     }
 
@@ -102,7 +125,23 @@ public sealed class JsonFavoritesStore : IFavoritesStore
             return new(FavoriteError.IoError, $"Failed to serialize favorites ({ex.Message}).");
         }
 
-        if (!TryAcquireLock(out var mutex, out var lockError, out var lockDetail))
+        try
+        {
+            var directory = Path.GetDirectoryName(_path);
+            if (!string.IsNullOrEmpty(directory))
+                _createDirectory(directory);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return new(FavoriteError.AccessDenied, "Access denied while saving favorites file.");
+        }
+        catch (Exception ex) when (ex is IOException or NotSupportedException or ArgumentException or PathTooLongException)
+        {
+            return new(FavoriteError.IoError, FormatIoError("save", ex));
+        }
+
+        var deadline = Environment.TickCount64 + (long)LockTimeout.TotalMilliseconds;
+        if (!TryAcquireLock(createIfMissing: true, deadline, out var lockStream, out var lockError, out var lockDetail))
             return new(lockError, lockDetail);
 
         string? tempPath = null;
@@ -111,7 +150,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
             bool targetExisted;
             if (expectedVersion is not null)
             {
-                var (currentBytes, missing, readError, readDetail) = TryReadBytes();
+                var (currentBytes, missing, readError, readDetail, _) = TryReadBytes();
                 if (readError is not null)
                     return new(readError, readDetail);
 
@@ -127,10 +166,6 @@ public sealed class JsonFavoritesStore : IFavoritesStore
             }
 
             tempPath = CreateTempPath(_path);
-            var directory = Path.GetDirectoryName(_path);
-            if (!string.IsNullOrEmpty(directory))
-                _createDirectory(directory);
-
             _writeTempFile(tempPath, payload);
 
             if (targetExisted)
@@ -178,98 +213,92 @@ public sealed class JsonFavoritesStore : IFavoritesStore
             if (tempPath is not null)
                 TryDeleteQuietly(tempPath);
 
-            ReleaseLock(mutex);
+            lockStream?.Dispose();
         }
     }
 
-    private (byte[]? Bytes, bool Missing, FavoriteError? Error, string? Detail) TryReadBytes()
+    private (byte[]? Bytes, bool Missing, FavoriteError? Error, string? Detail, bool IsLockContention) TryReadBytes()
     {
         try
         {
-            return (_readAllBytes(_path), false, null, null);
+            return (_readAllBytes(_path), false, null, null, false);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            return (null, true, null, null);
+            return (null, true, null, null, false);
         }
         catch (UnauthorizedAccessException)
         {
-            return (null, false, FavoriteError.AccessDenied, "Access denied while reading favorites file.");
+            return (null, false, FavoriteError.AccessDenied, "Access denied while reading favorites file.", false);
         }
-        catch (Exception ex) when (ex is IOException or NotSupportedException or ArgumentException or PathTooLongException)
+        catch (IOException ex)
         {
-            return (null, false, FavoriteError.IoError, FormatIoError("read", ex));
+            return (null, false, FavoriteError.IoError, FormatIoError("read", ex), IsLockContention(ex));
+        }
+        catch (Exception ex) when (ex is NotSupportedException or ArgumentException or PathTooLongException)
+        {
+            return (null, false, FavoriteError.IoError, FormatIoError("read", ex), false);
         }
     }
 
-    private bool TryAcquireLock(out Mutex? mutex, out FavoriteError? error, out string? detail)
+    private bool TryAcquireLock(
+        bool createIfMissing,
+        long deadline,
+        out FileStream? lockStream,
+        out FavoriteError? error,
+        out string? detail)
     {
-        mutex = null;
-        try
+        var mode = createIfMissing ? FileMode.OpenOrCreate : FileMode.Open;
+        var access = createIfMissing ? FileAccess.ReadWrite : FileAccess.Read;
+
+        while (true)
         {
-            mutex = new Mutex(initiallyOwned: false, _mutexName);
-            bool acquired;
             try
             {
-                acquired = mutex.WaitOne(LockTimeout);
+                lockStream = new FileStream(_lockPath, mode, access, FileShare.None);
+                error = null;
+                detail = null;
+                return true;
             }
-            catch (AbandonedMutexException)
+            catch (Exception ex) when (!createIfMissing && ex is FileNotFoundException or DirectoryNotFoundException)
             {
-                acquired = true;
+                lockStream = null;
+                error = null;
+                detail = null;
+                return true;
             }
+            catch (IOException ex) when (IsLockContention(ex))
+            {
+                var remainingMs = deadline - Environment.TickCount64;
+                if (remainingMs <= 0)
+                {
+                    lockStream = null;
+                    error = FavoriteError.IoError;
+                    detail = "Favorites file is locked by another process.";
+                    return false;
+                }
 
-            if (!acquired)
+                Thread.Sleep((int)Math.Min(LockRetryDelayMs, remainingMs));
+            }
+            catch (UnauthorizedAccessException)
             {
-                mutex.Dispose();
-                mutex = null;
-                error = FavoriteError.IoError;
-                detail = "Favorites file is locked by another process.";
+                lockStream = null;
+                error = FavoriteError.AccessDenied;
+                detail = "Access denied while locking favorites file.";
                 return false;
             }
-
-            error = null;
-            detail = null;
-            return true;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            mutex?.Dispose();
-            mutex = null;
-            error = FavoriteError.AccessDenied;
-            detail = "Access denied while locking favorites file.";
-            return false;
-        }
-        catch (Exception ex) when (ex is IOException or WaitHandleCannotBeOpenedException or NotSupportedException or ArgumentException)
-        {
-            mutex?.Dispose();
-            mutex = null;
-            error = FavoriteError.IoError;
-            detail = FormatIoError("lock", ex);
-            return false;
+            catch (Exception ex) when (ex is IOException or NotSupportedException or ArgumentException or PathTooLongException)
+            {
+                lockStream = null;
+                error = FavoriteError.IoError;
+                detail = FormatIoError("lock", ex);
+                return false;
+            }
         }
     }
 
-    private static void ReleaseLock(Mutex? mutex)
-    {
-        if (mutex is null)
-            return;
-
-        try
-        {
-            mutex.ReleaseMutex();
-        }
-        finally
-        {
-            mutex.Dispose();
-        }
-    }
-
-    private static string BuildMutexName(string path)
-    {
-        var fullPath = Path.GetFullPath(path).ToUpperInvariant();
-        var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(fullPath)));
-        return $"Local\\Paelyx.Twyx.Favorites.{digest}";
-    }
+    private static bool IsLockContention(IOException ex) =>
+        ex.HResult is HResultSharingViolation or HResultLockViolation;
 
     private static string ComputeVersion(byte[] bytes) =>
         Convert.ToHexStringLower(SHA256.HashData(bytes));

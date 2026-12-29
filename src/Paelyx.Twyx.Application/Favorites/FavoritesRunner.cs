@@ -98,7 +98,18 @@ public sealed class FavoritesRunner(
 
                 var addResult = FavoriteListState.Add(_favorites, canonicalPath);
                 if (!addResult.Changed)
-                    return addResult;
+                {
+                    if (addResult.Error != FavoriteError.AlreadyExists)
+                        return addResult;
+
+                    // Revalidate before reporting a duplicate in case another session deleted the entry.
+                    if (LoadFromStore(FavoriteMutationKind.Add) is { Error: not null } refreshFailure)
+                        return refreshFailure;
+
+                    addResult = FavoriteListState.Add(_favorites, canonicalPath);
+                    if (!addResult.Changed)
+                        return addResult;
+                }
 
                 return PersistMutation(addResult);
 
