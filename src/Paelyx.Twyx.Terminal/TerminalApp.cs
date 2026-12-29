@@ -1,3 +1,4 @@
+using Paelyx.Twyx.Application.Favorites;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Navigation.Loading;
 using Paelyx.Twyx.Application.Operations;
@@ -32,13 +33,19 @@ public static class TerminalApp
         TerminalSettings settings,
         IFileOperations? operations = null,
         IRecycleBin? recycleBin = null,
-        IClipboardWriter? clipboard = null)
+        IClipboardWriter? clipboard = null,
+        IFavoritesStore? favoritesStore = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
         var availableCommands = ResolveAvailableCommands(operations, recycleBin);
         if (session.SupportsGoToPath)
             availableCommands.Add(FileCommand.GoToPath);
+        if (favoritesStore is not null)
+        {
+            availableCommands.Add(FileCommand.ShowFavorites);
+            availableCommands.Add(FileCommand.AddFavorite);
+        }
         availableCommands.Add(FileCommand.CopyFullPath);
         availableCommands.Add(FileCommand.CopyName);
 
@@ -69,6 +76,9 @@ public static class TerminalApp
                         ClipboardMessageFormatter.FormatOutcome(outcome),
                         protect: outcome.Result != ClipboardWriteResult.Success);
             });
+        using var favoritesRunner = favoritesStore is not null
+            ? new FavoritesRunner(favoritesStore, action => wakeup.Post(app, action))
+            : null;
         using var coordinator = operations is not null
             ? new OperationCoordinator(app, session, window, settings, operations, recycleBin, action => wakeup.Post(app, action), footerStatus, availableCommands, modals)
             : null;
@@ -96,6 +106,10 @@ public static class TerminalApp
                 {
                     if (fileCommand == FileCommand.GoToPath)
                         RunModal(() => GoToPathDialog.Show(app, session, settings, availableCommands));
+                    else if (fileCommand == FileCommand.ShowFavorites && favoritesRunner is not null)
+                        RunModal(() => FavoritesDialog.Show(app, session, favoritesRunner, settings, availableCommands));
+                    else if (fileCommand == FileCommand.AddFavorite)
+                        TriggerAddFavorite();
                     else if (fileCommand == FileCommand.CopyFullPath)
                         TriggerClipboardCopy(ClipboardCopyKind.FullPath);
                     else if (fileCommand == FileCommand.CopyName)
@@ -131,10 +145,30 @@ public static class TerminalApp
             finally
             {
                 closed = true;
+                favoritesRunner?.DetachUi();
             }
         }
 
         return;
+
+        void TriggerAddFavorite()
+        {
+            if (closed || favoritesRunner is null)
+                return;
+
+            if (FavoriteTargetResolver.CaptureTarget(session) is not { } targetPath)
+                return;
+
+            favoritesRunner.EnqueueAdd(targetPath, outcome =>
+            {
+                if (!closed)
+                {
+                    footerStatus.ShowTransient(
+                        FavoritesMessageFormatter.FormatAddOutcome(outcome),
+                        protect: outcome.Error is not null && outcome.Error != FavoriteError.AlreadyExists);
+                }
+            });
+        }
 
         void RunModal(Action show)
         {

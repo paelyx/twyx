@@ -38,12 +38,18 @@ public sealed class PathNavigation : IDisposable
         RunAsync(delay, token => Suggest(Unquote(input), token), result => show(result.Prefix, result.Names),
             onFailure: () => show("", []), slot: _suggestionSlot);
 
-    public Task SubmitAsync(string input, Action<PathNavigationError?> completed)
+    public Task SubmitAsync(string input, Action<PathNavigationError?> completed) =>
+        SubmitCoreAsync(input, directoryOnly: false, completed);
+
+    public Task SubmitDirectoryAsync(string input, Action<PathNavigationError?> completed) =>
+        SubmitCoreAsync(input, directoryOnly: true, completed);
+
+    private Task SubmitCoreAsync(string input, bool directoryOnly, Action<PathNavigationError?> completed)
     {
-        var path = Unquote(input);
+        var path = directoryOnly ? input : Unquote(input);
         var sort = _pane.Sort;
         var version = _operationRefreshVersion();
-        return RunAsync(TimeSpan.Zero, token => Prepare(path, sort, token), result =>
+        return RunAsync(TimeSpan.Zero, token => Prepare(path, sort, directoryOnly, token), result =>
         {
             if (!_isCurrent() || _pane.Sort != sort || (!Path.IsPathRooted(path) && _pane.Path != BasePath))
             {
@@ -54,7 +60,7 @@ public sealed class PathNavigation : IDisposable
             // Operation refreshes update the old tree. Recheck before replacing it with a stale snapshot.
             if (_operationRefreshVersion() != version)
             {
-                _ = SubmitAsync(input, completed);
+                _ = SubmitCoreAsync(input, directoryOnly, completed);
                 return;
             }
 
@@ -124,8 +130,11 @@ public sealed class PathNavigation : IDisposable
         return (prefix, matches.ToArray());
     }
 
-    private PreparedPath Prepare(string input, PaneSort sort, CancellationToken token)
+    private PreparedPath Prepare(string input, PaneSort sort, bool directoryOnly, CancellationToken token)
     {
+        if (directoryOnly && (string.IsNullOrWhiteSpace(input) || !Path.IsPathFullyQualified(input.Replace('/', '\\'))))
+            return new(PathNavigationError.InvalidPath);
+
         var path = Resolve(input);
         if (path is null)
             return new(PathNavigationError.InvalidPath);
@@ -137,6 +146,8 @@ public sealed class PathNavigation : IDisposable
         switch (target)
         {
             case PathTarget.File:
+                if (directoryOnly)
+                    return new(PathNavigationError.NotADirectory);
                 if (Path.EndsInDirectorySeparator(input) || PathComparison.GetParentPath(path) is not { } parent)
                     return new(PathNavigationError.InvalidPath);
                 file = PathComparison.GetEntryName(path);

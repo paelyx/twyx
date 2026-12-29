@@ -17,7 +17,8 @@ public static class KeyActionCatalog
         InputContext.DialogButton,
         InputContext.DialogTextField,
         InputContext.DialogList,
-        InputContext.GoToPath
+        InputContext.GoToPath,
+        InputContext.FavoritesList
     ];
 
     public static IReadOnlyList<KeyHelpGroup> HelpGroups { get; } =
@@ -28,6 +29,7 @@ public static class KeyActionCatalog
         KeyHelpGroup.DriveSelector,
         KeyHelpGroup.Dialogs,
         KeyHelpGroup.GoToPath,
+        KeyHelpGroup.Favorites,
         KeyHelpGroup.ScrollableLists
     ];
 
@@ -55,6 +57,7 @@ public static class KeyActionCatalog
         InputContext.DialogTextField => "Dialog text field",
         InputContext.DialogList => "Scrollable list",
         InputContext.GoToPath => "Go to path",
+        InputContext.FavoritesList => "Favorites list",
         _ => context.ToString()
     };
 
@@ -66,6 +69,7 @@ public static class KeyActionCatalog
         KeyHelpGroup.DriveSelector => "Drive Selector",
         KeyHelpGroup.Dialogs => "Dialogs",
         KeyHelpGroup.GoToPath => "Go to Path",
+        KeyHelpGroup.Favorites => "Favorites",
         KeyHelpGroup.ScrollableLists => "Scrollable Lists & Help",
         _ => group.ToString()
     };
@@ -143,6 +147,8 @@ public static class KeyActionCatalog
 
             // File operations (preserve all 9 existing action IDs)
             new(KeyAction.GoToPath, "goToPath", "Go to path", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.GoToPath, HintLabel: "Go to path", HintCompactLabel: "Path", HintShortLabel: "Path"),
+            new(KeyAction.ShowFavorites, "showFavorites", "Open favorite folders", PaneOrFilter, KeyHelpGroup.Favorites, FileCommand: FileCommand.ShowFavorites, HintLabel: "Favorites", HintCompactLabel: "Fav", HintShortLabel: "Fav"),
+            new(KeyAction.AddFavorite, "addFavorite", "Add folder to favorites", PaneOrFilter, KeyHelpGroup.Favorites, FileCommand: FileCommand.AddFavorite, HintLabel: "Add fav", HintCompactLabel: "Fav+", HintShortLabel: "Fv+"),
             new(KeyAction.Rename, "rename", "Rename selected item", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Rename, HintLabel: "Rename", HintCompactLabel: "Rename", HintShortLabel: "Ren"),
             new(KeyAction.Copy, "copy", "Copy marked items or selected item", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Copy, HintLabel: "Copy", HintCompactLabel: "Copy", HintShortLabel: "Cp"),
             new(KeyAction.Move, "move", "Move marked items or selected item", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Move, HintLabel: "Move", HintCompactLabel: "Move", HintShortLabel: "Mv"),
@@ -185,7 +191,7 @@ public static class KeyActionCatalog
             new(KeyAction.DialogNextButton, "dialogNextButton", "Next dialog button", InputContext.DialogButton, KeyHelpGroup.Dialogs),
             new(KeyAction.DialogActivate, "dialogActivate", "Activate focused button", InputContext.DialogButton, KeyHelpGroup.Dialogs),
             new(KeyAction.DialogSubmit, "dialogSubmit", "Submit dialog text field", InputContext.DialogTextField, KeyHelpGroup.Dialogs),
-            new(KeyAction.ShowFullPath, "showFullPath", "Show full path preview", InputContext.DialogTextField | InputContext.DialogButton | InputContext.DialogList, KeyHelpGroup.Dialogs),
+            new(KeyAction.ShowFullPath, "showFullPath", "Show full path preview", InputContext.DialogTextField | InputContext.DialogButton | InputContext.DialogList | InputContext.FavoritesList, KeyHelpGroup.Dialogs),
             new(KeyAction.DialogCancel, "dialogCancel", "Cancel or close dialog", InputContext.AllDialogs, KeyHelpGroup.Dialogs),
 
             // Go to path
@@ -196,13 +202,18 @@ public static class KeyActionCatalog
             new(KeyAction.GoToPathComplete, "goToPathComplete", "Complete selected folder", InputContext.GoToPath, KeyHelpGroup.GoToPath),
             new(KeyAction.GoToPathSubmit, "goToPathSubmit", "Go to entered path", InputContext.GoToPath, KeyHelpGroup.GoToPath),
 
+            // Favorites list
+            new(KeyAction.OpenFavorite, "openFavorite", "Open selected favorite folder", InputContext.FavoritesList, KeyHelpGroup.Favorites),
+            new(KeyAction.RenameFavorite, "renameFavorite", "Rename selected favorite", InputContext.FavoritesList, KeyHelpGroup.Favorites),
+            new(KeyAction.RemoveFavorite, "removeFavorite", "Remove selected favorite", InputContext.FavoritesList, KeyHelpGroup.Favorites),
+
             // Scrollable lists (messages & help)
-            new(KeyAction.ListUp, "listUp", "Scroll list up", InputContext.DialogList, KeyHelpGroup.ScrollableLists),
-            new(KeyAction.ListDown, "listDown", "Scroll list down", InputContext.DialogList, KeyHelpGroup.ScrollableLists),
-            new(KeyAction.ListPageUp, "listPageUp", "Scroll list one page up", InputContext.DialogList, KeyHelpGroup.ScrollableLists),
-            new(KeyAction.ListPageDown, "listPageDown", "Scroll list one page down", InputContext.DialogList, KeyHelpGroup.ScrollableLists),
-            new(KeyAction.ListHome, "listHome", "Scroll to top of list", InputContext.DialogList, KeyHelpGroup.ScrollableLists),
-            new(KeyAction.ListEnd, "listEnd", "Scroll to bottom of list", InputContext.DialogList, KeyHelpGroup.ScrollableLists),
+            new(KeyAction.ListUp, "listUp", "Scroll list up", InputContext.DialogList | InputContext.FavoritesList, KeyHelpGroup.ScrollableLists),
+            new(KeyAction.ListDown, "listDown", "Scroll list down", InputContext.DialogList | InputContext.FavoritesList, KeyHelpGroup.ScrollableLists),
+            new(KeyAction.ListPageUp, "listPageUp", "Scroll list one page up", InputContext.DialogList | InputContext.FavoritesList, KeyHelpGroup.ScrollableLists),
+            new(KeyAction.ListPageDown, "listPageDown", "Scroll list one page down", InputContext.DialogList | InputContext.FavoritesList, KeyHelpGroup.ScrollableLists),
+            new(KeyAction.ListHome, "listHome", "Scroll to top of list", InputContext.DialogList | InputContext.FavoritesList, KeyHelpGroup.ScrollableLists),
+            new(KeyAction.ListEnd, "listEnd", "Scroll to bottom of list", InputContext.DialogList | InputContext.FavoritesList, KeyHelpGroup.ScrollableLists),
             new(KeyAction.ListClose, "listClose", "Close dialog from list", InputContext.DialogList, KeyHelpGroup.ScrollableLists)
         ]);
 

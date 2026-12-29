@@ -1,0 +1,195 @@
+using System.Text;
+using System.Text.Json;
+using FluentAssertions;
+using Paelyx.Twyx.Application.Favorites;
+using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.FileSystem.Favorites;
+using Paelyx.Twyx.FileSystem.Navigation;
+using Paelyx.Twyx.Host.Settings;
+using Paelyx.Twyx.IntegrationTests.Infrastructure;
+using Xunit;
+
+namespace Paelyx.Twyx.IntegrationTests.Favorites;
+
+public class FavoritesIntegrationTests
+{
+    [Fact]
+    public void Store_MissingFileDoesNotCreateAndRoundTripsAcrossRestartWithoutTouchingDiskFolders()
+    {
+        using var temp = new TempTestDirectory();
+        var configDir = Path.Combine(temp.RootPath, "config");
+        var favoritesPath = Path.Combine(configDir, JsonFavoritesStore.DefaultFileName);
+        var folderA = Directory.CreateDirectory(Path.Combine(temp.RootPath, "a", "temp")).FullName;
+        var folderB = Directory.CreateDirectory(Path.Combine(temp.RootPath, "b", "temp")).FullName;
+        var notePath = Path.Combine(folderA, "note.txt");
+        File.WriteAllText(notePath, "keep me");
+
+        var firstStore = new JsonFavoritesStore(favoritesPath);
+        var initialLoad = firstStore.Load();
+        initialLoad.Error.Should().BeNull();
+        initialLoad.Favorites.Should().BeEmpty();
+        File.Exists(favoritesPath).Should().BeFalse();
+
+        // Add two folders sharing the same default name, rename first to Cyrillic with colon, then remove second.
+        var list = FavoriteListState.Add([], folderA).Favorites;
+        list = FavoriteListState.Add(list, folderB).Favorites;
+        list = FavoriteListState.Rename(list, folderA, "Проект: Временные файлы").Favorites;
+        firstStore.Save(list).Succeeded.Should().BeTrue();
+
+        // Verify JSON schema on disk.
+        using (var doc = JsonDocument.Parse(File.ReadAllText(favoritesPath, Encoding.UTF8)))
+        {
+            doc.RootElement.GetProperty("schemaVersion").GetInt32().Should().Be(1);
+            var arr = doc.RootElement.GetProperty("favorites");
+            arr.GetArrayLength().Should().Be(2);
+            arr[0].GetProperty("name").GetString().Should().Be("Проект: Временные файлы");
+            arr[0].GetProperty("path").GetString().Should().Be(folderA);
+            arr[1].GetProperty("name").GetString().Should().Be("temp");
+            arr[1].GetProperty("path").GetString().Should().Be(folderB);
+        }
+
+        // Simulate restart with a brand new store instance.
+        var restartedStore = new JsonFavoritesStore(favoritesPath);
+        var reloaded = restartedStore.Load();
+        reloaded.Error.Should().BeNull();
+        reloaded.Favorites.Should().Equal(
+            new Favorite("Проект: Временные файлы", folderA),
+            new Favorite("temp", folderB));
+
+        var afterRemove = FavoriteListState.Remove(reloaded.Favorites!, folderA);
+        restartedStore.Save(afterRemove.Favorites).Succeeded.Should().BeTrue();
+
+        // Original folders and files remain completely intact.
+        Directory.Exists(folderA).Should().BeTrue();
+        Directory.Exists(folderB).Should().BeTrue();
+        File.ReadAllText(notePath).Should().Be("keep me");
+    }
+
+    [Fact]
+    public void ConfigResolution_FollowsPrecedenceSurvivesBrokenSettingsAndResetLeavesFavoritesUntouched()
+    {
+        using var temp = new TempTestDirectory();
+        var appDir = Directory.CreateDirectory(Path.Combine(temp.RootPath, "app")).FullName;
+        var overrideDir = Directory.CreateDirectory(Path.Combine(temp.RootPath, "override")).FullName;
+        var appDataDir = Directory.CreateDirectory(Path.Combine(temp.RootPath, "appdata")).FullName;
+
+        // 1. Portable marker takes precedence over invalid TWYX_CONFIG_DIR.
+        File.WriteAllText(Path.Combine(appDir, "portable"), "");
+        File.WriteAllText(Path.Combine(appDir, "settings.json"), "{ broken settings");
+        var portableEnv = SettingsPathEnvironment.ForTest(appDir, "relative\\bad", appDataDir);
+        var portableLoaded = SettingsLoader.LoadWithConfigDirectory(portableEnv);
+        portableLoaded.ConfigDirectory.Should().Be(appDir);
+        portableLoaded.PathError.Should().BeNull();
+        portableLoaded.Settings.Warning.Should().NotBeNull();
+
+        // Even with broken settings.json, favorites.json beside it works normally.
+        var portableFavPath = Path.Combine(appDir, JsonFavoritesStore.DefaultFileName);
+        var favStore = new JsonFavoritesStore(portableFavPath);
+        favStore.Save([new Favorite("Portable", appDir)]).Succeeded.Should().BeTrue();
+        var favBytesBefore = File.ReadAllBytes(portableFavPath);
+
+        // --reset-keybindings must not open or modify favorites.json.
+        File.WriteAllText(Path.Combine(appDir, "settings.json"), """{ "schemaVersion": 1, "keybindings": { "copy": "F9" } }""");
+        var reset = KeybindingsResetter.Reset(portableEnv);
+        reset.Succeeded.Should().BeTrue();
+        File.ReadAllBytes(portableFavPath).Should().Equal(favBytesBefore);
+
+        // 2. Without portable marker, TWYX_CONFIG_DIR selects override directory.
+        File.Delete(Path.Combine(appDir, "portable"));
+        var overrideEnv = SettingsPathEnvironment.ForTest(appDir, overrideDir, appDataDir);
+        SettingsLoader.LoadWithConfigDirectory(overrideEnv).ConfigDirectory.Should().Be(overrideDir);
+
+        // 3. Without marker or override, %APPDATA%\Paelyx\Twyx is used.
+        var profileEnv = SettingsPathEnvironment.ForTest(appDir, null, appDataDir);
+        SettingsLoader.LoadWithConfigDirectory(profileEnv).ConfigDirectory
+            .Should().Be(Path.Combine(appDataDir, "Paelyx", "Twyx"));
+
+        // 4. Invalid TWYX_CONFIG_DIR yields PathError without falling back to profile.
+        var badEnv = SettingsPathEnvironment.ForTest(appDir, "relative\\path", appDataDir);
+        var badLoaded = SettingsLoader.LoadWithConfigDirectory(badEnv);
+        badLoaded.ConfigDirectory.Should().BeNull();
+        badLoaded.PathError.Should().Contain("TWYX_CONFIG_DIR");
+        new UnavailableFavoritesStore(badLoaded.PathError!).Load().Error.Should().Be(FavoriteError.PathResolutionFailed);
+    }
+
+    [Theory]
+    [InlineData("{ broken json", FavoriteError.CorruptData)]
+    [InlineData("""{ "schemaVersion": 2, "favorites": [] }""", FavoriteError.UnsupportedSchemaVersion)]
+    [InlineData("""{ "schemaVersion": 1, "favorites": [], "favorites": [] }""", FavoriteError.CorruptData)]
+    [InlineData("""{ "schemaVersion": 1, "favorites": [{ "name": "   ", "path": "C:\\temp" }] }""", FavoriteError.CorruptData)]
+    [InlineData("""{ "schemaVersion": 1, "favorites": [{ "name": "ok", "path": "relative\\path" }] }""", FavoriteError.CorruptData)]
+    public void Store_RejectsCorruptOrUnsupportedFileAndPreservesOriginalBytes(string json, FavoriteError expectedError)
+    {
+        using var temp = new TempTestDirectory();
+        var path = Path.Combine(temp.RootPath, JsonFavoritesStore.DefaultFileName);
+        var originalBytes = Encoding.UTF8.GetBytes(json);
+        File.WriteAllBytes(path, originalBytes);
+
+        var store = new JsonFavoritesStore(path);
+        var result = store.Load();
+
+        result.Error.Should().Be(expectedError);
+        result.Favorites.Should().BeNull();
+        File.ReadAllBytes(path).Should().Equal(originalBytes);
+        Directory.GetFiles(temp.RootPath).Should().Equal(path);
+    }
+
+    [Fact]
+    public void Store_InvalidUtf8AndReplaceFailurePreserveOriginalFileAndCleanTemp()
+    {
+        using var temp = new TempTestDirectory();
+        var path = Path.Combine(temp.RootPath, JsonFavoritesStore.DefaultFileName);
+        byte[] badUtf8 = [0x7B, 0xFF, 0xFE, 0x7D];
+        File.WriteAllBytes(path, badUtf8);
+
+        var invalidResult = new JsonFavoritesStore(path).Load();
+        invalidResult.Error.Should().Be(FavoriteError.CorruptData);
+        File.ReadAllBytes(path).Should().Equal(badUtf8);
+
+        var validStore = new JsonFavoritesStore(path);
+        var original = new[] { new Favorite("Initial", temp.RootPath) };
+        validStore.Save(original).Succeeded.Should().BeTrue();
+        var validBytes = File.ReadAllBytes(path);
+
+        var failingStore = new JsonFavoritesStore(
+            path,
+            replaceExistingFile: (_, _) => throw new IOException("Simulated replace failure"));
+        var saveResult = failingStore.Save([new Favorite("Updated", temp.RootPath)]);
+        saveResult.Succeeded.Should().BeFalse();
+        saveResult.Error.Should().Be(FavoriteError.IoError);
+        File.ReadAllBytes(path).Should().Equal(validBytes);
+        Directory.GetFiles(temp.RootPath).Should().Equal(path);
+    }
+
+    [Fact]
+    public async Task SubmitDirectory_WithRealFileSystemOpensFolderAndRejectsFileAndMissingPath()
+    {
+        using var temp = new TempTestDirectory();
+        var start = Directory.CreateDirectory(Path.Combine(temp.RootPath, "start")).FullName;
+        var targetDir = Directory.CreateDirectory(Path.Combine(temp.RootPath, "target")).FullName;
+        File.WriteAllText(Path.Combine(targetDir, "hello.txt"), "data");
+        var filePath = Path.Combine(temp.RootPath, "not-a-dir.txt");
+        File.WriteAllText(filePath, "data");
+        var missingPath = Path.Combine(temp.RootPath, "missing");
+
+        using var session = new NavigationSession(start, DirectoryReader.Read, probe: DirectoryReader.Probe);
+        await session.StartAsync(action => action(), () => { });
+        using var navigation = session.TryBeginGoToPath()!;
+
+        PathNavigationError? fileErr = null;
+        await navigation.SubmitDirectoryAsync(filePath, e => fileErr = e);
+        fileErr.Should().Be(PathNavigationError.NotADirectory);
+        session.Active.Path.Should().Be(start);
+
+        PathNavigationError? missingErr = null;
+        await navigation.SubmitDirectoryAsync(missingPath, e => missingErr = e);
+        missingErr.Should().Be(PathNavigationError.NotFound);
+        session.Active.Path.Should().Be(start);
+
+        PathNavigationError? okErr = null;
+        await navigation.SubmitDirectoryAsync(targetDir, e => okErr = e);
+        okErr.Should().BeNull();
+        session.Active.Path.Should().Be(targetDir);
+        session.Active.SelectedEntry!.Value.Entry.Name.Should().Be("hello.txt");
+    }
+}

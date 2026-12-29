@@ -110,15 +110,13 @@ public class TerminalAppTests
     [InlineData(KeyCode.Q, KeyCode.Null)]
     [InlineData((KeyCode)'й', (KeyCode)'q')]
     [InlineData(KeyCode.T | KeyCode.CtrlMask, KeyCode.Null)]
-    [InlineData(KeyCode.D | KeyCode.CtrlMask, KeyCode.Null)]
-    [InlineData(KeyCode.D | KeyCode.CtrlMask | KeyCode.ShiftMask, KeyCode.Null)]
     [InlineData(KeyCode.S | KeyCode.CtrlMask, KeyCode.Null)]
     [InlineData(KeyCode.N | KeyCode.CtrlMask | KeyCode.ShiftMask, KeyCode.Null)]
     [InlineData(KeyCode.N | KeyCode.CtrlMask | KeyCode.AltMask, KeyCode.Null)]
     [InlineData(KeyCode.N | KeyCode.AltMask | KeyCode.ShiftMask, KeyCode.Null)]
     [InlineData(KeyCode.Q | KeyCode.CtrlMask | KeyCode.ShiftMask, KeyCode.Null)]
     [InlineData(KeyCode.Q | KeyCode.CtrlMask | KeyCode.AltMask, KeyCode.Null)]
-    public void HandleMainWindowKeyDown_IgnoresFormerShortcutsUnboundCtrlDAndExtraModifiers(KeyCode code, KeyCode baseLayout)
+    public void HandleMainWindowKeyDown_IgnoresFormerShortcutsAndExtraModifiers(KeyCode code, KeyCode baseLayout)
     {
         var key = new Key(code) { BaseLayoutKeyCode = baseLayout };
         var (quitCount, helpCount, navs, files) = Dispatch(key, TestSettings.DefaultBindings);
@@ -437,5 +435,50 @@ public class TerminalAppTests
             onShowKeybindings: () => helpCount++);
 
         return (quitCount, helpCount, navs, files);
+    }
+
+    [Theory]
+    [InlineData(KeyCode.D | KeyCode.CtrlMask, KeyCode.Null, false, FileCommand.ShowFavorites)]
+    [InlineData((KeyCode)'в' | KeyCode.CtrlMask, (KeyCode)'d', false, FileCommand.ShowFavorites)]
+    [InlineData(KeyCode.D | KeyCode.CtrlMask | KeyCode.ShiftMask, KeyCode.Null, false, FileCommand.AddFavorite)]
+    [InlineData((KeyCode)'в' | KeyCode.CtrlMask | KeyCode.ShiftMask, (KeyCode)'d', true, FileCommand.AddFavorite)]
+    public void HandleMainWindowKeyDown_FavoritesWorkAcrossEnRuWithoutCoordinatorAndRespectDriveSelector(
+        KeyCode code,
+        KeyCode baseLayout,
+        bool filterActive,
+        FileCommand expected)
+    {
+        var available = new HashSet<FileCommand> { FileCommand.ShowFavorites, FileCommand.AddFavorite };
+        var key = new Key(code) { BaseLayoutKeyCode = baseLayout };
+        var files = new List<FileCommand>();
+
+        TerminalApp.HandleMainWindowKeyDown(
+            key,
+            TestSettings.DefaultBindings,
+            available,
+            hasCoordinator: false,
+            () => throw new InvalidOperationException(),
+            _ => throw new InvalidOperationException(),
+            files.Add,
+            isSelectingDrive: false,
+            isFilterActive: filterActive);
+
+        key.Handled.Should().BeTrue();
+        files.Should().Equal(expected);
+
+        var driveKey = new Key(code) { BaseLayoutKeyCode = baseLayout };
+        var driveFiles = new List<FileCommand>();
+        TerminalApp.HandleMainWindowKeyDown(
+            driveKey,
+            TestSettings.DefaultBindings,
+            available,
+            hasCoordinator: false,
+            () => throw new InvalidOperationException(),
+            _ => throw new InvalidOperationException(),
+            driveFiles.Add,
+            isSelectingDrive: true);
+
+        driveKey.Handled.Should().BeTrue();
+        driveFiles.Should().BeEmpty();
     }
 }

@@ -28,7 +28,9 @@ internal static class KeyHintsFormatter
         KeyAction.SortByName,
         KeyAction.SortByType,
         KeyAction.SortByDate,
-        KeyAction.SortBySize
+        KeyAction.SortBySize,
+        KeyAction.ShowFavorites,
+        KeyAction.AddFavorite
     ];
 
     private static readonly KeyAction[] PrimaryFilterActions =
@@ -55,7 +57,9 @@ internal static class KeyHintsFormatter
         KeyAction.SortByName,
         KeyAction.SortByType,
         KeyAction.SortByDate,
-        KeyAction.SortBySize
+        KeyAction.SortBySize,
+        KeyAction.ShowFavorites,
+        KeyAction.AddFavorite
     ];
 
     public static KeyHint[] Format(

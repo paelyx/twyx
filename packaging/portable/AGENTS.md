@@ -159,6 +159,8 @@ Reusing `Ctrl+N` to create a file in a pane and scroll down in a dialog list wor
 | `Ctrl+A` | `markAll` | Mark eligible entries in the current view, including off-screen matches |
 | `Ctrl+Shift+A` | `clearMarks` | Clear all marks in this pane, including hidden marks |
 | `Ctrl+L` | `goToPath` | Enter a folder path or locate a file without launching it |
+| `Ctrl+D` | `showFavorites` | Open the shared favorite folders list |
+| `Ctrl+Shift+D` | `addFavorite` | Add the folder under cursor (or focused file's parent, or current dir on `[..]` / empty) to favorites |
 | `F2` | `rename` | Rename the focused item |
 | `F5` | `copy` | Copy to the other pane's directory by default |
 | `F6` | `move` | Move to the other pane's directory by default |
@@ -226,6 +228,17 @@ This field uses its own commands alongside `dialogCancel` and `showKeybindings`.
 | `PageDown` | `goToPathPageDown` | Move down a page of matches |
 | `Tab` | `goToPathComplete` | Complete the highlighted folder and append a backslash |
 | `Enter` | `goToPathSubmit` | Use the path in the field |
+
+### Favorites list
+
+The Favorites dialog uses `favorites.json` beside `settings.json` (same path resolution, untouched by `--reset-keybindings`).
+It shares list scrolling (`listUp`–`listEnd`), `showFullPath`, `dialogCancel` and `showKeybindings`. Inline renaming uses `DialogTextField` (`dialogSubmit`, `dialogCancel`, `showKeybindings`).
+
+| Default | Action ID | Effect |
+| --- | --- | --- |
+| `Enter` | `openFavorite` | Open the selected favorite folder in the active pane (or retry after load error) |
+| `F2` | `renameFavorite` | Rename the selected favorite inline without affecting disk |
+| `Del` | `removeFavorite` | Remove the selected bookmark without affecting disk |
 
 ### Scrollable dialog lists and help
 
