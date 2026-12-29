@@ -106,7 +106,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         Drain();
         DrawAndCompare(
             new Rectangle(layout.Left.X + 1, 0, 4, 1),
-            Framed(layout.RightDriveBounds),
+            layout.RightDriveBounds,
             new Rectangle(layout.Left.X, 3, layout.Left.Width, 1),
             new Rectangle(0, layout.HintsRowY, layout.ViewportWidth, 1));
         AssertTextAndAttr(cells, 0, layout.Right.X + 1, "‹C:›", theme.ActiveDrive);
@@ -115,21 +115,21 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
 
         // Move right -> [C:] loses highlight on Right, ‹D:› highlighted; ONLY Right drive bar is dirty!
         _session.MoveDriveSelection(1);
-        DrawAndCompare(Framed(layout.RightDriveBounds));
-        AssertTextAndAttr(cells, 0, layout.Right.X + 1, "[C:]", theme.DriveFrame);
-        cells[0, layout.Right.X + 5].Attribute.Should().Be(theme.DriveFrame);
+        DrawAndCompare(layout.RightDriveBounds);
+        AssertTextAndAttr(cells, 0, layout.Right.X + 1, "[C:]", theme.Text);
+        cells[0, layout.Right.X + 5].Attribute.Should().Be(theme.Text);
         AssertTextAndAttr(cells, 0, layout.Right.X + 6, "‹D:›", theme.ActiveDrive);
         AssertTextAndAttr(cells, 0, layout.Left.X + 1, "[C:]", theme.InactiveDrive);
 
         // Move back left -> single ‹C:›
         _session.MoveDriveSelection(-1);
-        DrawAndCompare(Framed(layout.RightDriveBounds));
+        DrawAndCompare(layout.RightDriveBounds);
         AssertTextAndAttr(cells, 0, layout.Right.X + 1, "‹C:›", theme.ActiveDrive);
 
         // Esc restores [C:] highlight, Left file cursor, and pane hints
         _session.CancelDriveSelection();
         DrawAndCompare(
-            Framed(layout.RightDriveBounds),
+            layout.RightDriveBounds,
             new Rectangle(layout.Left.X + 1, 0, 4, 1),
             new Rectangle(layout.Left.X, 3, layout.Left.Width, 1),
             new Rectangle(0, layout.HintsRowY, layout.ViewportWidth, 1));
@@ -187,7 +187,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
     }
 
     [Fact]
-    public async Task DriveBar_FramesLoadingEmptyAndClippedFailureMessagesUntilCancelled()
+    public async Task DriveBar_ShowsPlainLoadingEmptyAndClippedFailureMessages()
     {
         Resize(30, 10);
         _drives = DriveListing.Empty;
@@ -196,31 +196,28 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         var cells = Buffer.Contents!;
         var theme = TerminalTheme.Default;
         // The drive listing is queued but has not reached the UI yet.
-        AssertFramedMessage("Loading…");
+        AssertMessage("Loading…");
         Drain();
-        AssertFramedMessage("No drives");
+        AssertMessage("No drives");
 
         _drives = DriveListing.Failure;
         await _session.BeginDriveSelectionAsync(PaneSide.Left);
         Drain();
-        AssertFramedMessage("Could not l…");
+        AssertMessage("Could not l…");
 
         _session.CancelDriveSelection();
-        DrawAndCompare();
-        AssertTextAndAttr(cells, 0, 2, "Could not l…", theme.Text);
-        ReadRowText(cells, 0, 0, 30).Should().NotContainAny("▊", "▎");
+        AssertMessage("Could not l…");
 
-        void AssertFramedMessage(string message)
+        void AssertMessage(string message)
         {
             DrawAndCompare();
-            AssertTextAndAttr(cells, 0, 1, "▊", theme.ActiveDrive);
-            AssertTextAndAttr(cells, 0, 2, message, theme.DriveFrame);
-            AssertTextAndAttr(cells, 0, 2 + message.Length, "▎", theme.Accent);
+            AssertTextAndAttr(cells, 0, 1, $" {message}", theme.Text);
+            ReadRowText(cells, 0, 14, 1).Should().Be(" ");
         }
     }
 
     [Fact]
-    public async Task DriveBar_ScrolledFrameKeepsTheDividerWhenTheOtherPaneFinishesOpeningADrive()
+    public async Task DriveBar_ScrolledSelectionKeepsTheDividerWhenTheOtherPaneFinishesOpeningADrive()
     {
         Resize(30, 10);
         _drives = new([.. Enumerable.Range('C', 10).Select(c => new DriveEntry((char)c, $"{(char)c}:\\"))]);
@@ -234,15 +231,15 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         DrawAndCompare();
         var cells = Buffer.Contents!;
         var theme = TerminalTheme.Default;
-        AssertTextAndAttr(cells, 0, 0, "▊", theme.ActiveDrive);
-        AssertTextAndAttr(cells, 0, 1, "J:   K:  ", theme.DriveFrame);
+        ReadRowText(cells, 0, 0, 1).Should().Be(" ");
+        AssertTextAndAttr(cells, 0, 1, "J:   K:  ", theme.Text);
         AssertTextAndAttr(cells, 0, 10, "‹L:›", theme.ActiveDrive);
-        AssertTextAndAttr(cells, 0, 14, "▎", theme.Accent);
+        ReadRowText(cells, 0, 14, 1).Should().Be(" ");
         AssertTextAndAttr(cells, 0, 15, "[C:]", theme.InactiveDrive);
 
         Drain();
         DrawAndCompare();
-        AssertTextAndAttr(cells, 0, 14, "▎", theme.Accent);
+        ReadRowText(cells, 0, 14, 1).Should().Be(" ");
         AssertTextAndAttr(cells, 0, 20, "[D:]", theme.InactiveDrive);
     }
 
@@ -278,7 +275,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         await _session.BeginDriveSelectionAsync(PaneSide.Left);
         Drain();
         DrawAndCompare(
-            Framed(layout.LeftDriveBounds),
+            layout.LeftDriveBounds,
             new Rectangle(layout.Left.X, 3, layout.Left.Width, 1),
             new Rectangle(0, layout.HintsRowY, layout.ViewportWidth, 1));
         AssertTextAndAttr(cells, 0, layout.Left.X + 1, "‹C:›", theme.ActiveDrive);
@@ -286,13 +283,13 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         // Switch directly from Left drive bar to Right drive bar: only both drive bars become dirty
         await _session.BeginDriveSelectionAsync(PaneSide.Right);
         Drain();
-        DrawAndCompare(Framed(layout.LeftDriveBounds), Framed(layout.RightDriveBounds));
+        DrawAndCompare(layout.LeftDriveBounds, layout.RightDriveBounds);
         AssertTextAndAttr(cells, 0, layout.Left.X + 1, "[C:]", theme.InactiveDrive);
         AssertTextAndAttr(cells, 0, layout.Right.X + 1, "‹C:›", theme.ActiveDrive);
     }
 
     [Fact]
-    public async Task DriveBar_FrameHugsTheDriveTokensAndLeavesTheHeaderInPlace()
+    public async Task DriveBar_HighlightsOnlyTheSelectedDriveAndLeavesTheHeaderInPlace()
     {
         Resize(80, 12);
         await StartAndWaitForDrivesAsync();
@@ -304,29 +301,28 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         await _session.BeginDriveSelectionAsync(PaneSide.Left);
         Drain();
         DrawAndCompare();
-        AssertTextAndAttr(cells, 0, 1, "▊‹C:›", theme.ActiveDrive);
-        AssertTextAndAttr(cells, 0, 6, "  D:   E: ", theme.DriveFrame);
-        AssertTextAndAttr(cells, 0, 16, "▎", theme.Accent);
-        AssertTextAndAttr(cells, 0, 17, " ", theme.Text);
+        AssertTextAndAttr(cells, 0, 1, " ", theme.Text);
+        AssertTextAndAttr(cells, 0, 2, "‹C:›", theme.ActiveDrive);
+        AssertTextAndAttr(cells, 0, 6, "  D:   E:  ", theme.Text);
         ReadRowText(cells, 1, 0, 80).Should().Be(header);
 
         _session.MoveDriveSelection(1);
         _session.MoveDriveSelection(1);
         DrawAndCompare();
-        AssertTextAndAttr(cells, 0, 2, "[C:]  D:  ", theme.DriveFrame);
+        AssertTextAndAttr(cells, 0, 2, "[C:]  D:  ", theme.Text);
         AssertTextAndAttr(cells, 0, 12, "‹E:›", theme.ActiveDrive);
-        AssertTextAndAttr(cells, 0, 16, "▎", theme.Accent);
+        AssertTextAndAttr(cells, 0, 16, " ", theme.Text);
 
         _drives = new([new('C', @"C:\")]);
         await _session.BeginDriveSelectionAsync(PaneSide.Left);
         Drain();
         DrawAndCompare();
-        ReadRowText(cells, 0, 1, 38).Should().Be("▊‹C:›▎".PadRight(38));
+        ReadRowText(cells, 0, 1, 38).Should().Be(" ‹C:›".PadRight(38));
         ReadRowText(cells, 1, 0, 80).Should().Be(header);
     }
 
     [Fact]
-    public async Task DriveBar_OnlyTheFocusedSelectorUsesTheSharedDividerWhenNarrow()
+    public async Task DriveBar_NarrowSelectorsKeepTheSharedDividerClear()
     {
         Resize(6, 8);
         await StartAndWaitForDrivesAsync();
@@ -337,15 +333,17 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         await _session.BeginDriveSelectionAsync(PaneSide.Right);
         Drain();
         DrawAndCompare();
-        ReadRowText(cells, 0, 0, 6).Should().Be(" C▊C:▎");
+        ReadRowText(cells, 0, 0, 6).Should().Be(" C C: ");
         _session.MoveDriveSelection(1);
         DrawAndCompare();
-        ReadRowText(cells, 0, 0, 6).Should().Be(" C▊D:▎");
+        ReadRowText(cells, 0, 0, 6).Should().Be(" C D: ");
+        AssertTextAndAttr(cells, 0, 3, "D:", TerminalTheme.Default.ActiveDrive);
 
         await _session.BeginDriveSelectionAsync(PaneSide.Left);
         Drain();
         DrawAndCompare();
-        ReadRowText(cells, 0, 0, 6).Should().Be("▊C▎C: ");
+        ReadRowText(cells, 0, 0, 6).Should().Be(" C C: ");
+        AssertTextAndAttr(cells, 0, 1, "C", TerminalTheme.Default.ActiveDrive);
         AssertTextAndAttr(cells, 1, 0, "┌─┬──┐", TerminalTheme.Default.Frame);
 
         _session.CancelDriveSelection();
@@ -369,14 +367,14 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         await _session.BeginDriveSelectionAsync(PaneSide.Left);
         Drain();
         DrawAndCompare(
-            Framed(layout.LeftDriveBounds),
+            layout.LeftDriveBounds,
             new Rectangle(layout.Left.X, 2, layout.Left.Width, 1),
             new Rectangle(0, layout.HintsRowY, layout.ViewportWidth, 1));
         AssertTextAndAttr(cells, 2, layout.Left.X + 1, "[..]", theme.Directory);
 
         _session.CancelDriveSelection();
         DrawAndCompare(
-            Framed(layout.LeftDriveBounds),
+            layout.LeftDriveBounds,
             new Rectangle(layout.Left.X, 2, layout.Left.Width, 1),
             new Rectangle(0, layout.HintsRowY, layout.ViewportWidth, 1));
         AssertTextAndAttr(cells, 2, layout.Left.X + 1, "[..]", theme.Cursor);
@@ -567,24 +565,24 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
 
         // Jump directly to position 9 (K:) -> scrolls right, current [D:] and selected ‹K:› stay accurate
         _session.SelectDriveByPosition(9);
-        DrawAndCompare(Framed(layout.RightDriveBounds));
+        DrawAndCompare(layout.RightDriveBounds);
         ReadRowText(cells, 0, layout.Right.X, layout.Right.Width).Should().Contain("‹K:›");
         var kIndex = ReadRowText(cells, 0, layout.Right.X, layout.Right.Width).IndexOf("‹K:›", StringComparison.Ordinal);
         AssertTextAndAttr(cells, 0, layout.Right.X + kIndex, "‹K:›", theme.ActiveDrive);
 
         // Jump directly back to position 1 (C:) -> scrolls back to start of full list (not relative to visible slice)
         _session.SelectDriveByPosition(1);
-        DrawAndCompare(Framed(layout.RightDriveBounds));
+        DrawAndCompare(layout.RightDriveBounds);
         ReadRowText(cells, 0, layout.Right.X, layout.Right.Width).Should().Contain("‹C:›").And.Contain("[D:]");
         var cIndex = ReadRowText(cells, 0, layout.Right.X, layout.Right.Width).IndexOf("‹C:›", StringComparison.Ordinal);
         var dIndex = ReadRowText(cells, 0, layout.Right.X, layout.Right.Width).IndexOf("[D:]", StringComparison.Ordinal);
         AssertTextAndAttr(cells, 0, layout.Right.X + cIndex, "‹C:›", theme.ActiveDrive);
-        AssertTextAndAttr(cells, 0, layout.Right.X + dIndex, "[D:]", theme.DriveFrame);
+        AssertTextAndAttr(cells, 0, layout.Right.X + dIndex, "[D:]", theme.Text);
 
         // Switch selector side directly to Left: only both drive bars become dirty
         await _session.BeginDriveSelectionAsync(PaneSide.Left);
         Drain();
-        DrawAndCompare(Framed(layout.LeftDriveBounds), Framed(layout.RightDriveBounds));
+        DrawAndCompare(layout.LeftDriveBounds, layout.RightDriveBounds);
         ReadRowText(cells, 0, layout.Left.X, layout.Left.Width).Should().Contain("‹C:›");
     }
 
@@ -624,8 +622,6 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
 
         Drain();
     }
-
-    private static Rectangle Framed(Rectangle bar) => Rectangle.Inflate(bar, 1, 0);
 
     private void DrawAndCompare(params Rectangle[] dirty)
     {
