@@ -430,48 +430,59 @@ public sealed class DriveSelectionTests
             (_, _) => new DirectoryListing([]),
             _ =>
             {
-                gate.Task.Wait(TimeSpan.FromSeconds(5));
+                if (!gate.Task.Wait(TimeSpan.FromSeconds(5)))
+                    throw new TimeoutException("Timed out waiting for test drive read gate.");
                 return current;
             });
         session.Resize(10);
 
-        // Before StartAsync
-        session.SelectDriveByPosition(1);
-        redraws.Should().Be(0);
+        try
+        {
+            // Before StartAsync
+            session.SelectDriveByPosition(1);
+            redraws.Should().Be(0);
 
-        await session.StartAsync(posted.Add, () => redraws++);
-        Drain(posted);
+            await session.StartAsync(posted.Add, () => redraws++);
+            Drain(posted);
 
-        // While initial drive list is still unloaded
-        await session.BeginDriveSelectionAsync(PaneSide.Left);
-        var redrawsWhileUnloaded = redraws;
-        session.SelectDriveByPosition(1);
-        session.DriveBar.SelectedLetter.Should().BeNull();
-        redraws.Should().Be(redrawsWhileUnloaded);
+            // While initial drive list is still unloaded
+            var initialDriveRefresh = session.BeginDriveSelectionAsync(PaneSide.Left);
+            session.DriveBar.HasLoaded.Should().BeFalse();
+            var redrawsWhileUnloaded = redraws;
+            session.SelectDriveByPosition(1);
+            session.DriveBar.SelectedLetter.Should().BeNull();
+            redraws.Should().Be(redrawsWhileUnloaded);
 
-        // Empty list loaded
-        gate.SetResult();
-        DrainUntil(posted, () => session.DriveBar.HasLoaded);
-        var redrawsEmpty = redraws;
-        session.SelectDriveByPosition(1);
-        session.DriveBar.SelectedLetter.Should().BeNull();
-        redraws.Should().Be(redrawsEmpty);
+            // Empty list loaded
+            gate.SetResult();
+            await initialDriveRefresh;
+            DrainUntil(posted, () => session.DriveBar.HasLoaded);
+            var redrawsEmpty = redraws;
+            session.SelectDriveByPosition(1);
+            session.DriveBar.SelectedLetter.Should().BeNull();
+            redraws.Should().Be(redrawsEmpty);
 
-        // Failed list loaded
-        current = DriveListing.Failure;
-        await session.BeginDriveSelectionAsync(PaneSide.Left);
-        Drain(posted);
-        var redrawsFailed = redraws;
-        session.SelectDriveByPosition(1);
-        session.DriveBar.Drives.Failed.Should().BeTrue();
-        session.DriveBar.SelectedLetter.Should().BeNull();
-        redraws.Should().Be(redrawsFailed);
+            // Failed list loaded
+            current = DriveListing.Failure;
+            await session.BeginDriveSelectionAsync(PaneSide.Left);
+            Drain(posted);
+            var redrawsFailed = redraws;
+            session.SelectDriveByPosition(1);
+            session.DriveBar.Drives.Failed.Should().BeTrue();
+            session.DriveBar.SelectedLetter.Should().BeNull();
+            redraws.Should().Be(redrawsFailed);
 
-        // Disposed session ignores call without throwing or notifying
-        session.Dispose();
-        var redrawsDisposed = redraws;
-        session.Invoking(s => s.SelectDriveByPosition(1)).Should().NotThrow();
-        redraws.Should().Be(redrawsDisposed);
+            // Disposed session ignores call without throwing or notifying
+            session.Dispose();
+            var redrawsDisposed = redraws;
+            session.Invoking(s => s.SelectDriveByPosition(1)).Should().NotThrow();
+            redraws.Should().Be(redrawsDisposed);
+        }
+        finally
+        {
+            gate.TrySetResult();
+            session.Dispose();
+        }
     }
 
     [Fact]
@@ -486,45 +497,60 @@ public sealed class DriveSelectionTests
             (_, _) => new DirectoryListing([]),
             _ =>
             {
-                if (blockNext)
-                    gate.Task.Wait(TimeSpan.FromSeconds(5));
+                if (blockNext && !Volatile.Read(ref gate).Task.Wait(TimeSpan.FromSeconds(5)))
+                    throw new TimeoutException("Timed out waiting for test drive refresh gate.");
                 return current;
             });
         session.Resize(10);
 
         await StartAndWaitForDrivesAsync(session, posted, () => { });
 
-        // Start refresh that will add E between D and F (normalized order: C, D, E, F)
-        blockNext = true;
-        current = new DriveListing([new('C', @"C:\"), new('D', @"D:\"), new('E', @"E:\"), new('F', @"F:\")]);
-        var refresh1 = session.BeginDriveSelectionAsync(PaneSide.Left);
+        try
+        {
+            // Start refresh that adds E and G (normalized order: C, D, E, F, G)
+            blockNext = true;
+            current = new DriveListing([new('C', @"C:\"), new('D', @"D:\"), new('E', @"E:\"), new('F', @"F:\"), new('G', @"G:\")]);
+            var refresh1 = session.BeginDriveSelectionAsync(PaneSide.Left);
 
-        // Position 3 selects F from the currently available list; 4 is unavailable and NOT queued
-        session.SelectDriveByPosition(3);
-        session.DriveBar.SelectedLetter.Should().Be('F');
-        session.SelectDriveByPosition(4);
-        session.DriveBar.SelectedLetter.Should().Be('F');
+            // Position 3 selects F from the currently available list; 5 is unavailable and NOT queued (would pick G if queued)
+            session.SelectDriveByPosition(3);
+            session.DriveBar.SelectedLetter.Should().Be('F');
+            session.SelectDriveByPosition(5);
+            session.DriveBar.SelectedLetter.Should().Be('F');
 
-        gate.SetResult();
-        await refresh1;
-        Drain(posted);
+            gate.SetResult();
+            await refresh1;
+            Drain(posted);
 
-        // Selection stays on F (shifted to index 3), NOT jumped to whatever wasn't queued
-        session.DriveBar.SelectedLetter.Should().Be('F');
+            // Selection stays on F (shifted to index 3), NOT jumped to G
+            session.DriveBar.SelectedLetter.Should().Be('F');
 
-        // Next press uses the refreshed order: 3 -> E, 4 -> F
-        session.SelectDriveByPosition(3);
-        session.DriveBar.SelectedLetter.Should().Be('E');
-        session.SelectDriveByPosition(4);
-        session.DriveBar.SelectedLetter.Should().Be('F');
+            // Next press uses the refreshed order: 3 -> E, 5 -> G, 4 -> F
+            session.SelectDriveByPosition(3);
+            session.DriveBar.SelectedLetter.Should().Be('E');
+            session.SelectDriveByPosition(5);
+            session.DriveBar.SelectedLetter.Should().Be('G');
+            session.SelectDriveByPosition(4);
+            session.DriveBar.SelectedLetter.Should().Be('F');
 
-        // Remove E and F while F is selected -> ApplyDriveListing falls back to current pane drive C
-        gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        current = new DriveListing([new('C', @"C:\"), new('D', @"D:\")]);
-        var refresh2 = session.BeginDriveSelectionAsync(PaneSide.Left);
-        await refresh2;
-        Drain(posted);
-        session.DriveBar.SelectedLetter.Should().Be('C');
+            // Start refresh removing E, F, G; re-select F from the still-current old list while refresh is in flight
+            var gate2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref gate, gate2);
+            current = new DriveListing([new('C', @"C:\"), new('D', @"D:\")]);
+            var refresh2 = session.BeginDriveSelectionAsync(PaneSide.Left);
+            session.SelectDriveByPosition(4);
+            session.DriveBar.SelectedLetter.Should().Be('F');
+
+            gate2.SetResult();
+            await refresh2;
+            Drain(posted);
+            // ApplyDriveListing falls back to current pane drive C once F disappears
+            session.DriveBar.SelectedLetter.Should().Be('C');
+        }
+        finally
+        {
+            Volatile.Read(ref gate).TrySetResult();
+        }
     }
 
     [Fact]
