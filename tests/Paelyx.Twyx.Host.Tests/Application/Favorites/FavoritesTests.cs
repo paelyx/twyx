@@ -251,7 +251,7 @@ public class FavoritesTests
 
         var outcomes = new List<FavoriteMutationOutcome>();
         runner.EnqueueAdd(@"C:\temp", outcomes.Add);
-        runner.EnqueueLoad(forceReload: false, outcomes.Add);
+        runner.EnqueueLoad(outcomes.Add);
         // Duplicate add & unchanged rename must not save.
         runner.EnqueueAdd(@"c:/TEMP/", outcomes.Add);
         runner.EnqueueRename(@"C:\temp", "temp", outcomes.Add);
@@ -262,7 +262,7 @@ public class FavoritesTests
                 posted.Take(cts.Token)();
         }
 
-        store.LoadCalls.Should().Be(2);
+        store.LoadCalls.Should().Be(3);
         store.SaveCalls.Should().Be(2);
         outcomes.Select(o => (o.Kind, o.Changed, o.Error)).Should().Equal(
             (FavoriteMutationKind.Add, true, (FavoriteError?)null),
@@ -304,6 +304,55 @@ public class FavoritesTests
     }
 
     [Fact]
+    public async Task Runner_FirstAddOfExistingPathReadsOnceAndKeepsCustomName()
+    {
+        var existing = new Favorite("Custom", @"C:\work");
+        var store = new FakeFavoritesStore { Saved = [existing] };
+        using var runner = new FavoritesRunner(store, action => action());
+        var done = new TaskCompletionSource<FavoriteMutationOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        runner.EnqueueAdd(@"c:/WORK/", done.SetResult);
+        var outcome = await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        outcome.Error.Should().Be(FavoriteError.AlreadyExists);
+        outcome.Entry.Should().Be(existing);
+        store.LoadCalls.Should().Be(1);
+        store.SaveCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Runner_DisposeCancelsStandaloneLoadButDrainsQueuedAddIncludingItsOwnRead()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var store = new FakeFavoritesStore
+        {
+            Saved = [new Favorite("Existing", @"C:\work")],
+            OnLoad = token =>
+            {
+                if (!token.CanBeCanceled)
+                    return;
+
+                started.TrySetResult();
+                token.WaitHandle.WaitOne(TimeSpan.FromSeconds(5));
+                token.ThrowIfCancellationRequested();
+            }
+        };
+        using var posted = new BlockingCollection<Action>();
+        using var runner = new FavoritesRunner(store, posted.Add);
+        runner.EnqueueLoad(_ => { }).Should().BeTrue();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        runner.EnqueueAdd(@"C:\new", _ => { }).Should().BeTrue();
+
+        runner.DetachUi();
+        await Task.Run(runner.Dispose).WaitAsync(TimeSpan.FromSeconds(2));
+
+        posted.Should().BeEmpty();
+        store.LoadCalls.Should().Be(2);
+        store.SaveCalls.Should().Be(1);
+        store.Saved.Should().Equal(new Favorite("Existing", @"C:\work"), new Favorite("new", @"C:\new"));
+    }
+
+    [Fact]
     public async Task Runner_CorruptLoadNeverOverwritesStoreAndAllowsRetry()
     {
         var store = new FakeFavoritesStore
@@ -326,7 +375,7 @@ public class FavoritesTests
         // User fixes the file externally and retries via Load.
         store.NextLoadResult = null;
         var retryDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        runner.EnqueueLoad(forceReload: true, outcome =>
+        runner.EnqueueLoad(outcome =>
         {
             outcomes.Add(outcome);
             retryDone.SetResult();
@@ -359,12 +408,13 @@ public class FavoritesTests
         conflict.Changed.Should().BeFalse();
         conflict.Favorites.Should().Equal(new Favorite("left", @"C:\left"));
 
-        // After conflict, the runner invalidates its cached snapshot so the next load refreshes from disk.
+        // The next mutation must pick up the external entry and its version without an explicit reload.
         store.NextSaveResult = new FavoriteStoreSaveResult();
-        var reloadDone = new TaskCompletionSource<FavoriteMutationOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
-        runner.EnqueueLoad(forceReload: false, reloadDone.SetResult);
-        var reloaded = await reloadDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        reloaded.Favorites.Should().Equal(new Favorite("left", @"C:\left"), new Favorite("other", @"C:\other"));
+        var renameDone = new TaskCompletionSource<FavoriteMutationOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.EnqueueRename(@"C:\other", "Updated", renameDone.SetResult);
+        var renamed = await renameDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        renamed.Favorites.Should().Equal(new Favorite("left", @"C:\left"), new Favorite("Updated", @"C:\other"));
+        store.LastExpectedVersion.Should().Be("v3");
     }
 
     private sealed class FakeFavoritesStore : IFavoritesStore
@@ -376,11 +426,13 @@ public class FavoritesTests
         public string? LastExpectedVersion { get; private set; }
         public FavoriteStoreLoadResult? NextLoadResult { get; set; }
         public FavoriteStoreSaveResult NextSaveResult { get; set; } = new();
+        public Action<CancellationToken>? OnLoad { get; set; }
         public Action? OnSave { get; set; }
 
-        public FavoriteStoreLoadResult Load()
+        public FavoriteStoreLoadResult Load(CancellationToken cancellationToken = default)
         {
             LoadCalls++;
+            OnLoad?.Invoke(cancellationToken);
             return NextLoadResult ?? new(Saved, null, Version: Version);
         }
 

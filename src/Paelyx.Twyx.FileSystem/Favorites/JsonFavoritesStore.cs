@@ -40,6 +40,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
     private readonly Action<string, string> _moveNewFile;
     private readonly Action<string, string> _replaceExistingFile;
     private readonly Action<string> _deleteFile;
+    private readonly Action? _onLockContention;
 
     public JsonFavoritesStore(string path)
         : this(path, null, null, null, null, null, null, null)
@@ -54,7 +55,8 @@ public sealed class JsonFavoritesStore : IFavoritesStore
         Action<string, byte[]>? writeTempFile = null,
         Action<string, string>? moveNewFile = null,
         Action<string, string>? replaceExistingFile = null,
-        Action<string>? deleteFile = null)
+        Action<string>? deleteFile = null,
+        Action? onLockContention = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = path;
@@ -66,25 +68,28 @@ public sealed class JsonFavoritesStore : IFavoritesStore
         _moveNewFile = moveNewFile ?? ((src, dst) => File.Move(src, dst, overwrite: false));
         _replaceExistingFile = replaceExistingFile ?? ((src, dst) => File.Replace(src, dst, destinationBackupFileName: null, ignoreMetadataErrors: true));
         _deleteFile = deleteFile ?? File.Delete;
+        _onLockContention = onLockContention;
     }
 
-    public FavoriteStoreLoadResult Load()
+    public FavoriteStoreLoadResult Load(CancellationToken cancellationToken = default)
     {
         var deadline = Environment.TickCount64 + (long)LockTimeout.TotalMilliseconds;
         while (true)
         {
-            if (!TryAcquireLock(createIfMissing: false, deadline, out var lockStream, out var lockError, out var lockDetail))
+            if (!TryAcquireLock(createIfMissing: false, deadline, cancellationToken,
+                    out var lockStream, out var lockError, out var lockDetail))
                 return new(null, lockError, lockDetail);
 
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var (bytes, missing, readError, readDetail, isLockContention) = TryReadBytes();
                 if (isLockContention && lockStream is null)
                 {
                     var remainingMs = deadline - Environment.TickCount64;
                     if (remainingMs > 0)
                     {
-                        Thread.Sleep((int)Math.Min(LockRetryDelayMs, remainingMs));
+                        WaitForRetry(remainingMs, cancellationToken);
                         continue;
                     }
                 }
@@ -100,6 +105,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
                 if (readError is not null)
                     return new(null, readError, readDetail);
 
+                cancellationToken.ThrowIfCancellationRequested();
                 var version = ComputeVersion(bytes!);
                 var parsed = Parse(bytes!);
                 return parsed with { Version = version };
@@ -141,7 +147,8 @@ public sealed class JsonFavoritesStore : IFavoritesStore
         }
 
         var deadline = Environment.TickCount64 + (long)LockTimeout.TotalMilliseconds;
-        if (!TryAcquireLock(createIfMissing: true, deadline, out var lockStream, out var lockError, out var lockDetail))
+        if (!TryAcquireLock(createIfMissing: true, deadline, CancellationToken.None,
+                out var lockStream, out var lockError, out var lockDetail))
             return new(lockError, lockDetail);
 
         string? tempPath = null;
@@ -244,6 +251,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
     private bool TryAcquireLock(
         bool createIfMissing,
         long deadline,
+        CancellationToken cancellationToken,
         out FileStream? lockStream,
         out FavoriteError? error,
         out string? detail)
@@ -255,6 +263,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
         {
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 lockStream = new FileStream(_lockPath, mode, access, FileShare.None);
                 error = null;
                 detail = null;
@@ -278,7 +287,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
                     return false;
                 }
 
-                Thread.Sleep((int)Math.Min(LockRetryDelayMs, remainingMs));
+                WaitForRetry(remainingMs, cancellationToken);
             }
             catch (UnauthorizedAccessException)
             {
@@ -295,6 +304,16 @@ public sealed class JsonFavoritesStore : IFavoritesStore
                 return false;
             }
         }
+    }
+
+    private void WaitForRetry(long remainingMs, CancellationToken cancellationToken)
+    {
+        _onLockContention?.Invoke();
+        var delay = (int)Math.Min(LockRetryDelayMs, remainingMs);
+        if (cancellationToken.CanBeCanceled)
+            cancellationToken.WaitHandle.WaitOne(delay);
+        else
+            Thread.Sleep(delay);
     }
 
     private static bool IsLockContention(IOException ex) =>

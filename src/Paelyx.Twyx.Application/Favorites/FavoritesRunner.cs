@@ -10,6 +10,7 @@ public sealed class FavoritesRunner(
     private readonly Func<Action, Task> _schedule = schedule ?? Task.Run;
     private readonly Lock _gate = new();
     private readonly Queue<WorkItem> _queue = new();
+    private readonly CancellationTokenSource _stopLoads = new();
 
     private Favorite[] _favorites = [];
     private string? _loadedVersion;
@@ -19,17 +20,17 @@ public sealed class FavoritesRunner(
     private volatile bool _uiDetached;
     private bool _disposed;
 
-    public bool EnqueueLoad(bool forceReload, Action<FavoriteMutationOutcome> onCompleted) =>
-        Enqueue(new WorkItem(FavoriteMutationKind.Load, null, null, forceReload, onCompleted));
+    public bool EnqueueLoad(Action<FavoriteMutationOutcome> onCompleted, CancellationToken cancellationToken = default) =>
+        Enqueue(new WorkItem(FavoriteMutationKind.Load, null, null, onCompleted, cancellationToken));
 
     public bool EnqueueAdd(string path, Action<FavoriteMutationOutcome> onCompleted) =>
-        Enqueue(new WorkItem(FavoriteMutationKind.Add, path, null, ForceReload: false, onCompleted));
+        Enqueue(new WorkItem(FavoriteMutationKind.Add, path, null, onCompleted));
 
     public bool EnqueueRename(string path, string newName, Action<FavoriteMutationOutcome> onCompleted) =>
-        Enqueue(new WorkItem(FavoriteMutationKind.Rename, path, newName, ForceReload: false, onCompleted));
+        Enqueue(new WorkItem(FavoriteMutationKind.Rename, path, newName, onCompleted));
 
     public bool EnqueueRemove(string path, Action<FavoriteMutationOutcome> onCompleted) =>
-        Enqueue(new WorkItem(FavoriteMutationKind.Remove, path, null, ForceReload: false, onCompleted));
+        Enqueue(new WorkItem(FavoriteMutationKind.Remove, path, null, onCompleted));
 
     public void DetachUi() => _uiDetached = true;
 
@@ -66,52 +67,48 @@ public sealed class FavoritesRunner(
                 item = _queue.Dequeue();
             }
 
-            var outcome = Execute(item);
-            if (_uiDetached || item.OnCompleted is null)
+            if (item.Kind == FavoriteMutationKind.Load && (_uiDetached || item.CancellationToken.IsCancellationRequested))
                 continue;
 
-            var callback = item.OnCompleted;
+            var outcome = Execute(item);
+            if (outcome is null || _uiDetached || item.CancellationToken.IsCancellationRequested)
+                continue;
+
             _post(() =>
             {
-                if (!_uiDetached)
-                    callback(outcome);
+                if (!_uiDetached && !item.CancellationToken.IsCancellationRequested)
+                    item.OnCompleted(outcome);
             });
         }
     }
 
-    private FavoriteMutationOutcome Execute(WorkItem item)
+    private FavoriteMutationOutcome? Execute(WorkItem item)
     {
         switch (item.Kind)
         {
             case FavoriteMutationKind.Load:
-                if (_loaded && !item.ForceReload)
-                    return new(FavoriteMutationKind.Load, Changed: false, _favorites);
-
-                return LoadFromStore(FavoriteMutationKind.Load);
+                using (var load = CancellationTokenSource.CreateLinkedTokenSource(item.CancellationToken, _stopLoads.Token))
+                    return LoadFromStore(FavoriteMutationKind.Load, load.Token);
 
             case FavoriteMutationKind.Add:
                 if (!FavoriteTargetResolver.TryCanonicalizePath(item.Path, out var canonicalPath))
                     return new(FavoriteMutationKind.Add, Changed: false, _favorites, Error: FavoriteError.InvalidPath);
 
-                if (!_loaded && LoadFromStore(FavoriteMutationKind.Add) is { Error: not null } addLoadFailure)
+                var usingSnapshot = _loaded;
+                if (!usingSnapshot && LoadFromStore(FavoriteMutationKind.Add) is { Error: not null } addLoadFailure)
                     return addLoadFailure;
 
                 var addResult = FavoriteListState.Add(_favorites, canonicalPath);
-                if (!addResult.Changed)
+                if (usingSnapshot && addResult.Error == FavoriteError.AlreadyExists)
                 {
-                    if (addResult.Error != FavoriteError.AlreadyExists)
-                        return addResult;
-
                     // Revalidate before reporting a duplicate in case another session deleted the entry.
                     if (LoadFromStore(FavoriteMutationKind.Add) is { Error: not null } refreshFailure)
                         return refreshFailure;
 
                     addResult = FavoriteListState.Add(_favorites, canonicalPath);
-                    if (!addResult.Changed)
-                        return addResult;
                 }
 
-                return PersistMutation(addResult);
+                return addResult.Changed ? PersistMutation(addResult) : addResult;
 
             case FavoriteMutationKind.Rename:
                 if (FavoriteNameValidator.Validate(item.Name) is { } validationError)
@@ -141,12 +138,18 @@ public sealed class FavoritesRunner(
         }
     }
 
-    private FavoriteMutationOutcome LoadFromStore(FavoriteMutationKind kind)
+    private FavoriteMutationOutcome? LoadFromStore(FavoriteMutationKind kind, CancellationToken cancellationToken = default)
     {
         FavoriteStoreLoadResult load;
         try
         {
-            load = _store.Load();
+            cancellationToken.ThrowIfCancellationRequested();
+            load = _store.Load(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return null;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -203,13 +206,17 @@ public sealed class FavoritesRunner(
             pending = _workerTask;
         }
 
-        pending?.GetAwaiter().GetResult();
+        using (_stopLoads)
+        {
+            _stopLoads.Cancel();
+            pending?.GetAwaiter().GetResult();
+        }
     }
 
     private sealed record WorkItem(
         FavoriteMutationKind Kind,
         string? Path,
         string? Name,
-        bool ForceReload,
-        Action<FavoriteMutationOutcome>? OnCompleted);
+        Action<FavoriteMutationOutcome> OnCompleted,
+        CancellationToken CancellationToken = default);
 }

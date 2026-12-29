@@ -20,6 +20,7 @@ internal sealed class FavoritesDialog : TwyxDialog
 {
     private readonly NavigationSession _session;
     private readonly FavoritesRunner _runner;
+    private readonly CancellationTokenSource _loadCancellation = new();
     private readonly ListView _list;
     private ObservableCollection<string> _rowTexts = [];
     private readonly Label _emptyLabel;
@@ -144,7 +145,7 @@ internal sealed class FavoritesDialog : TwyxDialog
                 ApplyScreenSize(driver.Screen);
 
             _list.SetFocus();
-            StartLoad(forceReload: true);
+            StartLoad();
         };
     }
 
@@ -260,7 +261,7 @@ internal sealed class FavoritesDialog : TwyxDialog
         }
     }
 
-    private void StartLoad(bool forceReload)
+    private void StartLoad()
     {
         if (_closed || _loading)
             return;
@@ -273,7 +274,7 @@ internal sealed class FavoritesDialog : TwyxDialog
         UpdateHelp();
         SetNeedsDraw();
 
-        if (!_runner.EnqueueLoad(forceReload, OnLoadCompleted))
+        if (!_runner.EnqueueLoad(OnLoadCompleted, _loadCancellation.Token))
         {
             _loading = false;
             _loadFailed = true;
@@ -328,7 +329,7 @@ internal sealed class FavoritesDialog : TwyxDialog
 
         if (_loadFailed || _reloadRequired)
         {
-            StartLoad(forceReload: true);
+            StartLoad();
             return;
         }
 
@@ -1045,6 +1046,8 @@ internal sealed class FavoritesDialog : TwyxDialog
             return;
 
         _closed = true;
+        _loadCancellation.Cancel();
+        _loadCancellation.Dispose();
         UnsubscribeScreenChanged();
         _navigation?.Dispose();
         _navigation = null;

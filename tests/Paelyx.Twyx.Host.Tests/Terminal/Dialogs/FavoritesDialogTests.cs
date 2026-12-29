@@ -62,7 +62,7 @@ public class FavoritesDialogTests
         var store = new MemoryFavoritesStore(items);
         using var posted = new BlockingCollection<Action>();
         using var session = await StartSessionAsync(posted);
-        using var runner = new FavoritesRunner(store, posted.Add);
+        using var runner = new FavoritesRunner(store, posted.Add, RunInline);
 
         using var app = CreateApp();
         app.Driver!.SetScreenSize(76, 12);
@@ -98,7 +98,6 @@ public class FavoritesDialogTests
             Press(app, KeyCode.CursorLeft);
             Press(app, KeyCode.Delete);
             views.RenameField.Text.Should().Be("Проект: сборки");
-            WaitForRunnerIdle(runner, posted);
             store.SaveCalls.Should().Be(0);
             ReferenceEquals(views.FavoritesList.Source, sourceBefore).Should().BeTrue();
 
@@ -107,7 +106,6 @@ public class FavoritesDialogTests
             Press(app, KeyCode.Enter);
             views.IsRenaming.Should().BeTrue();
             views.StatusLabel.Text.Should().Contain("empty");
-            WaitForRunnerIdle(runner, posted);
             store.SaveCalls.Should().Be(0);
 
             // Simulate save error -> keeps draft and editor open for retry.
@@ -136,7 +134,6 @@ public class FavoritesDialogTests
             var savesBeforeNoOp = store.SaveCalls;
             Press(app, KeyCode.F2);
             Press(app, KeyCode.Enter);
-            WaitForRunnerIdle(runner, posted);
             store.SaveCalls.Should().Be(savesBeforeNoOp);
 
             // F2 -> edit -> Esc discards draft without saving, list stays open; second Esc closes dialog.
@@ -147,7 +144,6 @@ public class FavoritesDialogTests
             dialog.IsRunning.Should().BeTrue();
             views.FavoritesList.HasFocus.Should().BeTrue();
             store.Items[15].Name.Should().Be("Проект: сборки");
-            WaitForRunnerIdle(runner, posted);
             store.SaveCalls.Should().Be(savesBeforeNoOp);
 
             Press(app, KeyCode.Esc);
@@ -237,7 +233,7 @@ public class FavoritesDialogTests
         };
         using var posted = new BlockingCollection<Action>();
         using var session = await StartSessionAsync(posted);
-        using var runner = new FavoritesRunner(store, posted.Add);
+        using var runner = new FavoritesRunner(store, posted.Add, RunInline);
 
         using var app = CreateApp();
         app.Driver!.SetScreenSize(76, 12);
@@ -261,7 +257,6 @@ public class FavoritesDialogTests
             // Resubmitting Enter after conflict must not overwrite the external changes.
             var callsAfterConflict = store.SaveCalls;
             Press(app, KeyCode.Enter);
-            WaitForRunnerIdle(runner, posted);
             store.SaveCalls.Should().Be(callsAfterConflict);
 
             // Esc exits to list mode with reload prompt; Enter reloads fresh list.
@@ -469,7 +464,7 @@ public class FavoritesDialogTests
         ]);
         using var posted = new BlockingCollection<Action>();
         using var session = await StartSessionAsync(posted);
-        using var runner = new FavoritesRunner(store, posted.Add);
+        using var runner = new FavoritesRunner(store, posted.Add, RunInline);
         var available = new HashSet<FileCommand> { FileCommand.ShowFavorites, FileCommand.AddFavorite };
 
         using var app = CreateApp();
@@ -505,7 +500,6 @@ public class FavoritesDialogTests
             Press(app, KeyCode.Enter);
             Press(app, KeyCode.F2);
             Press(app, KeyCode.Delete);
-            WaitForRunnerIdle(runner, posted);
             views.IsRenaming.Should().BeFalse();
             store.SaveCalls.Should().Be(saves);
             Press(app, KeyCode.Esc);
@@ -608,6 +602,36 @@ public class FavoritesDialogTests
         retryDialog.IsRunning.Should().BeFalse();
         session.Active.Path.Should().Be(@"D:\valid");
         session.Active.SelectedEntry!.Value.Entry.Name.Should().Be("inside.txt");
+    }
+
+    [Fact]
+    public async Task EscWhileLoading_CancelsTheDialogReadAndSuppressesItsCallback()
+    {
+        using var posted = new BlockingCollection<Action>();
+        using var session = await StartSessionAsync(posted);
+        using var app = CreateApp();
+        using var started = new ManualResetEventSlim();
+        var store = new MemoryFavoritesStore([])
+        {
+            OnLoad = token =>
+            {
+                started.Set();
+                token.WaitHandle.WaitOne(TimeSpan.FromSeconds(5));
+                token.ThrowIfCancellationRequested();
+            }
+        };
+        Task worker = Task.CompletedTask;
+        using var runner = new FavoritesRunner(store, posted.Add, work => worker = Task.Run(work));
+        using var dialog = new FavoritesDialog(session, runner, TestSettings.Default, 72, 8);
+
+        RunDialog(app, dialog, () =>
+        {
+            started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+            Press(app, KeyCode.Esc);
+        });
+
+        await worker.WaitAsync(TimeSpan.FromSeconds(2));
+        posted.Should().BeEmpty();
     }
 
     [Fact]
@@ -780,11 +804,10 @@ public class FavoritesDialogTests
         }
     }
 
-    private static void WaitForRunnerIdle(FavoritesRunner runner, BlockingCollection<Action> posted)
+    private static Task RunInline(Action work)
     {
-        var completed = false;
-        runner.EnqueueLoad(forceReload: false, _ => completed = true).Should().BeTrue();
-        DrainUntil(posted, () => completed);
+        work();
+        return Task.CompletedTask;
     }
 
     private static void Press(IApplication app, KeyCode key) => app.Keyboard.RaiseKeyDownEvent(new Key(key));
@@ -832,9 +855,14 @@ public class FavoritesDialogTests
         public int SaveCalls { get; private set; }
         public FavoriteStoreLoadResult? NextLoadError { get; set; }
         public FavoriteStoreSaveResult? NextSaveError { get; set; }
+        public Action<CancellationToken>? OnLoad { get; init; }
         public Action? OnSave { get; set; }
 
-        public FavoriteStoreLoadResult Load() => NextLoadError ?? new(Items, null, Version: "v1");
+        public FavoriteStoreLoadResult Load(CancellationToken cancellationToken = default)
+        {
+            OnLoad?.Invoke(cancellationToken);
+            return NextLoadError ?? new(Items, null, Version: "v1");
+        }
 
         public FavoriteStoreSaveResult Save(IReadOnlyList<Favorite> favorites, string? expectedVersion)
         {

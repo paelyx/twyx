@@ -178,38 +178,73 @@ public class FavoritesIntegrationTests
         var seed = new JsonFavoritesStore(regularPath).Save([new Favorite("Initial", folder)], expectedVersion: null);
         seed.Succeeded.Should().BeTrue();
 
-        using var enteredReplace = new ManualResetEventSlim();
+        var enteredReplace = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blockedWriter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var releaseReplace = new ManualResetEventSlim();
         var storeA = new JsonFavoritesStore(
             pathA,
             replaceExistingFile: (src, dst) =>
             {
-                enteredReplace.Set();
-                releaseReplace.Wait(TimeSpan.FromSeconds(5));
+                enteredReplace.SetResult();
+                if (!releaseReplace.Wait(TimeSpan.FromSeconds(10)))
+                    throw new TimeoutException("Timed out waiting to release the first writer.");
                 File.Replace(src, dst, destinationBackupFileName: null, ignoreMetadataErrors: true);
             });
-        var storeB = new JsonFavoritesStore(pathB);
+        var storeB = new JsonFavoritesStore(pathB, onLockContention: () => blockedWriter.TrySetResult());
 
         var loadedA = storeA.Load();
         var loadedB = storeB.Load();
         loadedA.Version.Should().Be(loadedB.Version);
 
         var taskA = Task.Run(() => storeA.Save([new Favorite("RenameA", folder)], loadedA.Version));
-        enteredReplace.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        var taskB = Task.Run(async () =>
+        {
+            await enteredReplace.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            return storeB.Save([new Favorite("RenameB", folder)], loadedB.Version);
+        });
+        try
+        {
+            // B must actually encounter A's exclusive lock through the alternate spelling.
+            await blockedWriter.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            releaseReplace.Set();
+            await Task.WhenAll(taskA, taskB);
+        }
 
-        // While A holds the lock file across version check and replace, B on the alternate path spelling must block.
-        var taskB = Task.Run(() => storeB.Save([new Favorite("RenameB", folder)], loadedB.Version));
-        await Task.Delay(150);
-        taskB.IsCompleted.Should().BeFalse();
-
-        releaseReplace.Set();
-        var resultA = await taskA.WaitAsync(TimeSpan.FromSeconds(5));
-        var resultB = await taskB.WaitAsync(TimeSpan.FromSeconds(5));
+        var resultA = await taskA;
+        var resultB = await taskB;
 
         resultA.Succeeded.Should().BeTrue();
         resultB.Succeeded.Should().BeFalse();
         resultB.Error.Should().Be(FavoriteError.Conflict);
         new JsonFavoritesStore(regularPath).Load().Favorites.Should().Equal(new Favorite("RenameA", folder));
+    }
+
+    [Fact]
+    public async Task Runner_CancelsActiveAndQueuedLoadsWhileLockRemainsHeld()
+    {
+        using var temp = new TempTestDirectory();
+        var path = Path.Combine(temp.RootPath, JsonFavoritesStore.DefaultFileName);
+        using var held = File.Open(path + ".lock", FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        using var first = new CancellationTokenSource();
+        using var second = new CancellationTokenSource();
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var store = new JsonFavoritesStore(path, onLockContention: () => blocked.TrySetResult());
+        var callbacks = 0;
+        Task worker = Task.CompletedTask;
+        using var runner = new FavoritesRunner(store, action => action(), work => worker = Task.Run(work));
+
+        runner.EnqueueLoad(_ => callbacks++, first.Token).Should().BeTrue();
+        await blocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        runner.EnqueueLoad(_ => callbacks++, second.Token).Should().BeTrue();
+        second.Cancel();
+        first.Cancel();
+
+        // The worker must finish before the lock timeout, without relying on runner disposal.
+        await worker.WaitAsync(TimeSpan.FromSeconds(2));
+        callbacks.Should().Be(0);
     }
 
     [Fact]
@@ -232,7 +267,7 @@ public class FavoritesIntegrationTests
         File.ReadAllBytes(path).Should().Equal(beforeDup);
 
         // Session B deletes the entry; session A's next Add must revalidate instead of returning AlreadyExists.
-        (await RunAsync(cb => sessionB.EnqueueLoad(true, cb))).Favorites.Should().Equal(new Favorite("Custom", folder));
+        (await RunAsync(cb => sessionB.EnqueueLoad(cb))).Favorites.Should().Equal(new Favorite("Custom", folder));
         (await RunAsync(cb => sessionB.EnqueueRemove(folder, cb))).Changed.Should().BeTrue();
         new JsonFavoritesStore(path).Load().Favorites.Should().BeEmpty();
 
@@ -259,8 +294,8 @@ public class FavoritesIntegrationTests
         using var sessionB = new FavoritesRunner(new JsonFavoritesStore(path), a => a());
 
         // Both load empty file state ("absent").
-        (await RunAsync(cb => sessionA.EnqueueLoad(false, cb))).Favorites.Should().BeEmpty();
-        (await RunAsync(cb => sessionB.EnqueueLoad(false, cb))).Favorites.Should().BeEmpty();
+        (await RunAsync(cb => sessionA.EnqueueLoad(cb))).Favorites.Should().BeEmpty();
+        (await RunAsync(cb => sessionB.EnqueueLoad(cb))).Favorites.Should().BeEmpty();
 
         // Add + Add: session A commits, session B gets Conflict and leaves file intact.
         (await RunAsync(cb => sessionA.EnqueueAdd(left, cb))).Changed.Should().BeTrue();
@@ -269,12 +304,12 @@ public class FavoritesIntegrationTests
         new JsonFavoritesStore(path).Load().Favorites.Should().Equal(new Favorite("left", left));
 
         // After reload, session B sees "left" and adds "right" cleanly.
-        (await RunAsync(cb => sessionB.EnqueueLoad(true, cb))).Favorites.Should().Equal(new Favorite("left", left));
+        (await RunAsync(cb => sessionB.EnqueueLoad(cb))).Favorites.Should().Equal(new Favorite("left", left));
         (await RunAsync(cb => sessionB.EnqueueAdd(right, cb))).Changed.Should().BeTrue();
 
         // Rename + Rename: both load [left, right], A renames left, B gets Conflict.
-        (await RunAsync(cb => sessionA.EnqueueLoad(true, cb))).Favorites.Should().HaveCount(2);
-        (await RunAsync(cb => sessionB.EnqueueLoad(true, cb))).Favorites.Should().HaveCount(2);
+        (await RunAsync(cb => sessionA.EnqueueLoad(cb))).Favorites.Should().HaveCount(2);
+        (await RunAsync(cb => sessionB.EnqueueLoad(cb))).Favorites.Should().HaveCount(2);
         (await RunAsync(cb => sessionA.EnqueueRename(left, "LeftRenamed", cb))).Changed.Should().BeTrue();
         var renameConflict = await RunAsync(cb => sessionB.EnqueueRename(left, "StaleRename", cb));
         renameConflict.Error.Should().Be(FavoriteError.Conflict);
@@ -283,7 +318,7 @@ public class FavoritesIntegrationTests
             new Favorite("right", right));
 
         // Remove + stale Rename: A deletes "right", B must not resurrect it.
-        (await RunAsync(cb => sessionB.EnqueueLoad(true, cb))).Favorites.Should().HaveCount(2);
+        (await RunAsync(cb => sessionB.EnqueueLoad(cb))).Favorites.Should().HaveCount(2);
         (await RunAsync(cb => sessionA.EnqueueRemove(right, cb))).Changed.Should().BeTrue();
         var resurrectAttempt = await RunAsync(cb => sessionB.EnqueueRename(right, "Resurrected", cb));
         resurrectAttempt.Error.Should().Be(FavoriteError.Conflict);
