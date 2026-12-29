@@ -683,6 +683,147 @@ public class KeybindingsHelpDialogTests
         typedText.Should().Be("abe");
     }
 
+    [Fact]
+    public void HelpDialog_CopyButtonsReturnSelectedKindAndNormalCloseCopiesNothing()
+    {
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(80, 24);
+
+        // Esc closes without copying.
+        app.Invoke(() =>
+        {
+            var dialog = (KeybindingsHelpDialog)app.TopRunnableView!;
+            dialog.CopyPathButton.Should().NotBeNull();
+            dialog.CopyNameButton.Should().NotBeNull();
+            dialog.CopyPathButton!.Text.Should().Be("Copy path");
+            dialog.CopyNameButton!.Text.Should().Be("Copy name");
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+        KeybindingsHelpDialog.Show(app, TestSettings.Default, AllCommands, offerCopyPath: true, offerCopyName: true)
+            .Should().BeNull();
+
+        // Enter in list (listClose) invokes Close and does NOT copy.
+        app.Invoke(() =>
+        {
+            var dialog = (KeybindingsHelpDialog)app.TopRunnableView!;
+            dialog.ListView.HasFocus.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+        KeybindingsHelpDialog.Show(app, TestSettings.Default, AllCommands, offerCopyPath: true, offerCopyName: true)
+            .Should().BeNull();
+
+        // Explicit button navigation: Tab -> Close, Right -> Copy path, Enter -> FullPath.
+        app.Invoke(() =>
+        {
+            var dialog = (KeybindingsHelpDialog)app.TopRunnableView!;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+            dialog.CloseButton.HasFocus.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
+            dialog.CopyPathButton!.HasFocus.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+        KeybindingsHelpDialog.Show(app, TestSettings.Default, AllCommands, offerCopyPath: true, offerCopyName: true)
+            .Should().Be(ClipboardCopyKind.FullPath);
+
+        // Tab -> Close, Right -> Copy path, Right -> Copy name, Left -> Copy path, Right -> Copy name, Enter -> Name.
+        app.Invoke(() =>
+        {
+            var dialog = (KeybindingsHelpDialog)app.TopRunnableView!;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
+            dialog.CopyNameButton!.HasFocus.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorLeft));
+            dialog.CopyPathButton!.HasFocus.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
+            dialog.CopyNameButton!.HasFocus.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+        KeybindingsHelpDialog.Show(app, TestSettings.Default, AllCommands, offerCopyPath: true, offerCopyName: true)
+            .Should().Be(ClipboardCopyKind.Name);
+    }
+
+    [Fact]
+    public void HelpDialog_OmitsDisabledCopyButtonsAndDefaultsToCloseOnly()
+    {
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(80, 24);
+
+        app.Invoke(() =>
+        {
+            var dialog = (KeybindingsHelpDialog)app.TopRunnableView!;
+            dialog.CopyPathButton.Should().BeNull();
+            dialog.CopyNameButton.Should().BeNull();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+        KeybindingsHelpDialog.Show(app, TestSettings.Default, AllCommands).Should().BeNull();
+
+        app.Invoke(() =>
+        {
+            var dialog = (KeybindingsHelpDialog)app.TopRunnableView!;
+            dialog.CopyPathButton.Should().BeNull();
+            dialog.CopyNameButton.Should().NotBeNull();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
+            dialog.CopyNameButton!.HasFocus.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+        KeybindingsHelpDialog.Show(app, TestSettings.Default, AllCommands, offerCopyPath: false, offerCopyName: true)
+            .Should().Be(ClipboardCopyKind.Name);
+    }
+
+    [Fact]
+    public void HelpDialog_AdaptsCopyButtonsOnNarrowAndUltraNarrowScreens()
+    {
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(40, 12);
+        var checkedShortLabels = false;
+        var checkedHiddenOnUltraNarrow = false;
+        var phase = 0;
+
+        app.Iteration += (_, _) =>
+        {
+            if (app.TopRunnableView is not KeybindingsHelpDialog dialog)
+                return;
+
+            if (phase == 0)
+            {
+                dialog.CopyPathButton!.Visible.Should().BeTrue();
+                dialog.CopyNameButton!.Visible.Should().BeTrue();
+                dialog.CopyPathButton.Text.Should().Be("Path");
+                dialog.CopyNameButton.Text.Should().Be("Name");
+                dialog.CloseButton.FrameToScreen().Right.Should().BeLessThanOrEqualTo(40);
+                dialog.CopyPathButton.FrameToScreen().Right.Should().BeLessThanOrEqualTo(40);
+                dialog.CopyNameButton.FrameToScreen().Right.Should().BeLessThanOrEqualTo(40);
+                dialog.CopyNameButton.SetFocus();
+                checkedShortLabels = true;
+
+                app.Driver!.SetScreenSize(28, 12);
+                phase = 1;
+                return;
+            }
+
+            if (phase == 1)
+            {
+                dialog.CopyPathButton!.Visible.Should().BeFalse();
+                dialog.CopyNameButton!.Visible.Should().BeFalse();
+                dialog.CloseButton.Visible.Should().BeTrue();
+                dialog.CloseButton.HasFocus.Should().BeTrue();
+                dialog.CloseButton.FrameToScreen().Right.Should().BeLessThanOrEqualTo(28);
+                checkedHiddenOnUltraNarrow = true;
+
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+                phase = 2;
+            }
+        };
+
+        KeybindingsHelpDialog.Show(app, TestSettings.Default, AllCommands, offerCopyPath: true, offerCopyName: true)
+            .Should().BeNull();
+
+        checkedShortLabels.Should().BeTrue();
+        checkedHiddenOnUltraNarrow.Should().BeTrue();
+    }
+
     private static IApplication CreateApp() =>
         CreateAppImpl();
 

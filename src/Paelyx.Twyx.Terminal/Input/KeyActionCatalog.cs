@@ -150,6 +150,8 @@ public static class KeyActionCatalog
             new(KeyAction.Recycle, "recycle", "Move marked items or selected item to Recycle Bin", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.Recycle, HintLabel: "Recycle", HintCompactLabel: "Recycle", HintShortLabel: "Rec"),
             new(KeyAction.DeletePermanently, "deletePermanently", "Delete marked items or selected item permanently", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.DeletePermanently, HintLabel: "Delete", HintCompactLabel: "Delete", HintShortLabel: "Del"),
             new(KeyAction.NewFile, "newFile", "Create new file", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.NewFile, HintLabel: "New file", HintCompactLabel: "File", HintShortLabel: "File"),
+            new(KeyAction.CopyFullPath, "copyFullPath", "Copy full path", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.CopyFullPath, HintLabel: "Copy path", HintCompactLabel: "CPath", HintShortLabel: "CPath"),
+            new(KeyAction.CopyName, "copyName", "Copy name", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.CopyName, HintLabel: "Copy name", HintCompactLabel: "CName", HintShortLabel: "CName"),
             new(KeyAction.CancelOperation, "cancelOperation", "Cancel active file operation", InputContext.Pane, KeyHelpGroup.FileOperations, FileCommand: FileCommand.CancelOperation),
 
             // Drive selector

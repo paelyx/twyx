@@ -12,6 +12,7 @@ using Paelyx.Twyx.Terminal.Rendering;
 using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
+using Terminal.Gui.Time;
 using Terminal.Gui.Views;
 using Xunit;
 using GuiApplication = Terminal.Gui.App.Application;
@@ -895,6 +896,177 @@ public class OperationCoordinatorTests
         ops.DeleteCalls.Should().BeEmpty();
         bin.Calls.Should().BeEmpty();
         window.FooterText.Should().Be("Delete permanently cancelled");
+    }
+
+    [Fact]
+    public async Task TransientStatus_ReplacingMessageCancelsPreviousTimerAndRestoresProgress()
+    {
+        var time = new VirtualTimeProvider();
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create(time).Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        using var started = new ManualResetEventSlim();
+        using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("big.bin", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default)
+        { App = app, Frame = new System.Drawing.Rectangle(0, 0, 80, 24) };
+        await session.StartAsync(action => action(), window.NavigationChanged);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default,
+            new BlockingCopyOperations(started), null, app.Invoke);
+
+        app.Invoke(() =>
+        {
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Backspace));
+            app.Keyboard.RaiseKeyDownEvent(new Key((KeyCode)'2'));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+
+        coordinator.HandleCommand(FileCommand.Copy);
+        started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        await WaitForFooterAsync(app, window, text => text.StartsWith("Scanning"));
+        window.FooterText.Should().StartWith("Scanning").And.Contain("Esc Cancel");
+
+        // First transient message.
+        coordinator.HandleCommand(FileCommand.Copy);
+        window.FooterText.Should().Be("Operation in progress");
+
+        // Advance 2s (before first 3s timer expires) and replace with a second transient message.
+        time.Advance(TimeSpan.FromSeconds(2));
+        app.TimedEvents?.RunTimers();
+        window.FooterText.Should().Be("Operation in progress");
+
+        coordinator.HandleCommand(FileCommand.Move);
+        window.FooterText.Should().Be("Operation in progress");
+
+        // Advance 1.5s: old timer would have fired at 3s, new timer should still have 1.5s left.
+        time.Advance(TimeSpan.FromMilliseconds(1500));
+        app.TimedEvents?.RunTimers();
+        window.FooterText.Should().Be("Operation in progress");
+
+        // Drive selection and filter changes while transient status is active must NOT overwrite it.
+        await session.BeginDriveSelectionAsync(PaneSide.Left);
+        window.FooterText.Should().Be("Operation in progress");
+        session.CancelDriveSelection();
+        window.FooterText.Should().Be("Operation in progress");
+        session.AppendFilterText("b");
+        window.FooterText.Should().Be("Operation in progress");
+        session.ClearFilter();
+        window.FooterText.Should().Be("Operation in progress");
+
+        // Advance past second timer's 3s deadline: progress is restored.
+        time.Advance(TimeSpan.FromMilliseconds(1600));
+        app.TimedEvents?.RunTimers();
+        window.FooterText.Should().StartWith("Scanning").And.Contain("Esc Cancel");
+
+        coordinator.HandleCommand(FileCommand.CancelOperation);
+    }
+
+    [Fact]
+    public async Task DrawProgress_UpdatesCancelHintOnFilterAndDriveSelectionChanges()
+    {
+        var time = new VirtualTimeProvider();
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create(time).Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        using var started = new ManualResetEventSlim();
+        using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("big.bin", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default)
+        { App = app, Frame = new System.Drawing.Rectangle(0, 0, 80, 24) };
+        await session.StartAsync(action => action(), window.NavigationChanged);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default,
+            new BlockingCopyOperations(started), null, app.Invoke);
+
+        app.Invoke(() =>
+        {
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Backspace));
+            app.Keyboard.RaiseKeyDownEvent(new Key((KeyCode)'2'));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+
+        coordinator.HandleCommand(FileCommand.Copy);
+        started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        await WaitForFooterAsync(app, window, text => text.StartsWith("Scanning"));
+        window.FooterText.Should().StartWith("Scanning").And.Contain("Esc Cancel");
+
+        // Filter active changes hint to Esc Clear filter.
+        session.AppendFilterText("b");
+        window.FooterText.Should().StartWith("Scanning").And.Contain("Esc Clear filter");
+
+        // Drive selection hides cancel hint even with filter active.
+        await session.BeginDriveSelectionAsync(PaneSide.Left);
+        window.FooterText.Should().StartWith("Scanning").And.NotContain("Esc");
+
+        // Exiting drive selection restores filter cancel hint.
+        session.CancelDriveSelection();
+        window.FooterText.Should().StartWith("Scanning").And.Contain("Esc Clear filter");
+
+        // Clearing filter restores operation cancel hint.
+        session.ClearFilter();
+        window.FooterText.Should().StartWith("Scanning").And.Contain("Esc Cancel");
+
+        // Wait for the completion callback to finish so disposal isn't racing with test exit.
+        coordinator.HandleCommand(FileCommand.CancelOperation);
+    }
+
+    private static async Task WaitForFooterAsync(global::Terminal.Gui.App.IApplication app, MainWindow window, Func<string, bool> matches)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            app.TimedEvents?.RunTimers();
+            if (window.FooterText is { } text && matches(text))
+                return;
+            await Task.Delay(10);
+        }
+
+        throw new TimeoutException($"Timed out waiting for footer match. Last value: '{window.FooterText}'");
+    }
+
+    [Fact]
+    public async Task TransientStatus_WithoutProgressClearsFooterOnTimerExpirationAndRespectsDispose()
+    {
+        var time = new VirtualTimeProvider();
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create(time).Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        var ops = new StubFileOperations();
+        using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("doc.txt", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default)
+        { App = app, Frame = new System.Drawing.Rectangle(0, 0, 80, 24) };
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+
+        var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
+        app.Invoke(() =>
+        {
+            ((NewFolderDialog)app.TopRunnableView!).InputField.Text = "alpha";
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+        coordinator.HandleCommand(FileCommand.NewFolder);
+        CompleteFolderCreation(posted);
+        window.FooterText.Should().Be("Created folder: alpha");
+
+        // Before 3s timer fires, status stays visible.
+        time.Advance(TimeSpan.FromSeconds(2));
+        app.TimedEvents?.RunTimers();
+        window.FooterText.Should().Be("Created folder: alpha");
+
+        // After 3s timer fires with no active progress, footer clears to null.
+        time.Advance(TimeSpan.FromSeconds(2));
+        app.TimedEvents?.RunTimers();
+        window.FooterText.Should().BeNull();
+
+        // Trigger another transient status, then dispose before timer fires.
+        app.Invoke(() =>
+        {
+            ((NewFolderDialog)app.TopRunnableView!).InputField.Text = "beta";
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+        coordinator.HandleCommand(FileCommand.NewFolder);
+        CompleteFolderCreation(posted);
+        window.FooterText.Should().Be("Created folder: beta");
+
+        coordinator.Dispose();
+        time.Advance(TimeSpan.FromSeconds(5));
+        app.TimedEvents?.RunTimers();
+        window.FooterText.Should().Be("Created folder: beta");
     }
 
     private static void CompleteFolderCreation(BlockingCollection<Action> posted)

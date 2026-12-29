@@ -21,6 +21,8 @@ internal static class KeyHintsFormatter
     [
         KeyAction.ToggleMark,
         KeyAction.ShowKeybindings,
+        KeyAction.CopyFullPath,
+        KeyAction.CopyName,
         KeyAction.ToggleMarkAndAdvance,
         KeyAction.ToggleMarkAndRetreat,
         KeyAction.SortByName,
@@ -46,6 +48,8 @@ internal static class KeyHintsFormatter
     private static readonly KeyAction[] SecondaryFilterActions =
     [
         KeyAction.ShowKeybindings,
+        KeyAction.CopyFullPath,
+        KeyAction.CopyName,
         KeyAction.ToggleMarkAndAdvance,
         KeyAction.ToggleMarkAndRetreat,
         KeyAction.SortByName,

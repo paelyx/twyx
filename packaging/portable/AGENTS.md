@@ -164,12 +164,16 @@ Reusing `Ctrl+N` to create a file in a pane and scroll down in a dialog list wor
 | `F6` | `move` | Move to the other pane's directory by default |
 | `F7` | `newFolder` | Create a folder |
 | `Ctrl+N` | `newFile` | Create an empty file |
+| `Alt+Shift+C` | `copyFullPath` | Copy the focused item's full path to the clipboard (ignores marks) |
+| `Ctrl+Shift+C` | `copyName` | Copy the focused item's name, including extension, to the clipboard (ignores marks) |
 | `Del` | `recycle` | Ask to move items to the Windows Recycle Bin |
 | `Shift+Del` | `deletePermanently` | Ask to delete items permanently, bypassing the Recycle Bin |
 
 Repeat a sort command to reverse its direction. Copy, move and both deletion commands target **all marks in the active
 pane**, including hidden marks. With no marks they target the focused item. Keep the two deletion actions distinct.
 Opening an executable or script may run it.
+`copyFullPath` and `copyName` copy one plain-text line for the focused item without quotes, escaping, trailing separators, or newlines. They ignore marks and do nothing on `[..]`, status rows, context ancestors, or empty lists.
+Some terminals (including WezTerm by default) intercept `Ctrl+Shift+C` to copy selected terminal text. Twyx keeps its default binding and normal terminal copying intact. When a terminal absorbs the shortcut, open Keyboard Shortcuts (`showKeybindings`, normally `F1`) from a pane or filter and activate `Copy path` or `Copy name`, or remap `copyName` under `keybindings`. Setting `copyFullPath` or `copyName` to `null` disables both the shortcut and its help button.
 
 ### Keys that change with filtering
 

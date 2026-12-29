@@ -10,5 +10,7 @@ public enum FileCommand
     DeletePermanently,
     NewFile,
     CancelOperation,
-    GoToPath
+    GoToPath,
+    CopyFullPath,
+    CopyName
 }

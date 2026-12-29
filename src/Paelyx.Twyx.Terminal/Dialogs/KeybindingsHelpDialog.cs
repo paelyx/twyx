@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Drawing;
+using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.App;
@@ -12,6 +13,8 @@ internal sealed class KeybindingsHelpDialog : TwyxDialog
 {
     private readonly ListView _list;
     private readonly Button _closeButton;
+    private readonly Button? _copyPathButton;
+    private readonly Button? _copyNameButton;
     private List<KeybindingsHelpLine> _lines;
     private int _renderedWidth;
     private IApplication? _subscribedApp;
@@ -20,12 +23,17 @@ internal sealed class KeybindingsHelpDialog : TwyxDialog
 
     internal ListView ListView => _list;
     internal Button CloseButton => _closeButton;
+    internal Button? CopyPathButton => _copyPathButton;
+    internal Button? CopyNameButton => _copyNameButton;
+    internal ClipboardCopyKind? SelectedCopyKind { get; private set; }
 
     internal KeybindingsHelpDialog(
         TerminalSettings settings,
         IReadOnlySet<FileCommand> availableCommands,
         int width,
-        int height)
+        int height,
+        bool offerCopyPath = false,
+        bool offerCopyName = false)
         : base("Keyboard Shortcuts", width, height, settings, availableCommands)
     {
         var initialWidth = Math.Max(8, width - 6);
@@ -42,6 +50,20 @@ internal sealed class KeybindingsHelpDialog : TwyxDialog
             RequestClose();
         };
         AddActionButton(_closeButton);
+
+        if (offerCopyPath)
+        {
+            _copyPathButton = CreateCopyButton("Copy path", ClipboardCopyKind.FullPath);
+            AddActionButton(_copyPathButton);
+        }
+
+        if (offerCopyName)
+        {
+            _copyNameButton = CreateCopyButton("Copy name", ClipboardCopyKind.Name);
+            AddActionButton(_copyNameButton);
+        }
+
+        UpdateCopyButtons(width);
 
         ViewportChanged += (_, _) => RebuildLinesForWidth();
         _list.ViewportChanged += (_, _) => RebuildLinesForWidth();
@@ -104,11 +126,84 @@ internal sealed class KeybindingsHelpDialog : TwyxDialog
     private void HandleScreenChanged(object? sender, EventArgs<Rectangle> args) =>
         ApplyScreenSize(args.Value);
 
+    private Button CreateCopyButton(string label, ClipboardCopyKind kind)
+    {
+        var button = new Button { Text = label };
+        button.Accepting += (_, args) =>
+        {
+            args.Handled = true;
+            SelectedCopyKind = kind;
+            RequestClose();
+        };
+        return button;
+    }
+
+    private void UpdateCopyButtons(int dialogWidth)
+    {
+        if (_copyPathButton is null && _copyNameButton is null)
+            return;
+
+        // Terminal.Gui renders buttons as "[ Label ]" (label length + 4) inside a 2-column border with gaps between buttons.
+        const int buttonChrome = 4;
+        const int buttonGap = 2;
+        var innerWidth = Math.Max(0, dialogWidth - 4);
+        var closeWidth = _closeButton.Text.Length + buttonChrome;
+        var buttonCount = (_copyPathButton is not null ? 1 : 0) + (_copyNameButton is not null ? 1 : 0);
+
+        var fullWidth = closeWidth
+            + (_copyPathButton is not null ? "Copy path".Length + buttonChrome + buttonGap : 0)
+            + (_copyNameButton is not null ? "Copy name".Length + buttonChrome + buttonGap : 0);
+        var shortWidth = closeWidth
+            + (_copyPathButton is not null ? "Path".Length + buttonChrome + buttonGap : 0)
+            + (_copyNameButton is not null ? "Name".Length + buttonChrome + buttonGap : 0);
+
+        bool showCopy;
+        string pathLabel;
+        string nameLabel;
+        if (fullWidth <= innerWidth)
+        {
+            showCopy = true;
+            pathLabel = "Copy path";
+            nameLabel = "Copy name";
+        }
+        else if (buttonCount > 0 && shortWidth <= innerWidth)
+        {
+            showCopy = true;
+            pathLabel = "Path";
+            nameLabel = "Name";
+        }
+        else
+        {
+            showCopy = false;
+            pathLabel = "Path";
+            nameLabel = "Name";
+        }
+
+        if (_copyPathButton is not null)
+        {
+            _copyPathButton.Text = pathLabel;
+            _copyPathButton.Visible = showCopy;
+            _copyPathButton.Enabled = showCopy;
+            if (!showCopy && _copyPathButton.HasFocus)
+                _closeButton.SetFocus();
+        }
+
+        if (_copyNameButton is not null)
+        {
+            _copyNameButton.Text = nameLabel;
+            _copyNameButton.Visible = showCopy;
+            _copyNameButton.Enabled = showCopy;
+            if (!showCopy && _copyNameButton.HasFocus)
+                _closeButton.SetFocus();
+        }
+    }
+
     private void ApplyScreenSize(Rectangle screen)
     {
         var (width, height) = ComputeDialogSize(screen);
         Width = width;
         Height = height;
+        UpdateCopyButtons(width);
         SetNeedsLayout();
         Layout();
         RebuildLinesForWidth();
@@ -184,15 +279,18 @@ internal sealed class KeybindingsHelpDialog : TwyxDialog
         base.Dispose(disposing);
     }
 
-    public static void Show(
+    public static ClipboardCopyKind? Show(
         IApplication app,
         TerminalSettings settings,
-        IReadOnlySet<FileCommand> availableCommands)
+        IReadOnlySet<FileCommand> availableCommands,
+        bool offerCopyPath = false,
+        bool offerCopyName = false)
     {
         var screen = app.Driver?.Screen ?? new Rectangle(0, 0, 80, 24);
         var (width, height) = ComputeDialogSize(screen);
 
-        using var dialog = new KeybindingsHelpDialog(settings, availableCommands, width, height);
+        using var dialog = new KeybindingsHelpDialog(settings, availableCommands, width, height, offerCopyPath, offerCopyName);
         app.Run(dialog);
+        return dialog.SelectedCopyKind;
     }
 }

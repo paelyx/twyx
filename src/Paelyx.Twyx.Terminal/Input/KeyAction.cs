@@ -45,6 +45,8 @@ public enum KeyAction
     Recycle,
     DeletePermanently,
     NewFile,
+    CopyFullPath,
+    CopyName,
     CancelOperation,
 
     // Drive selector
