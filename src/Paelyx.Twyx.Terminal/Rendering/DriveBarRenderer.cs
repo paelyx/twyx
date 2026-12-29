@@ -40,22 +40,9 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
         var state = navigation.DriveBar;
         var focusedSide = state.ActiveSide ?? (navigation.Active == navigation.Left ? PaneSide.Left : PaneSide.Right);
 
-        // A narrow selector can use the divider. Draw the focused side last.
-        if (state.ActiveSide == PaneSide.Left)
-        {
-            DrawRight();
-            DrawLeft();
-        }
-        else
-        {
-            DrawLeft();
-            DrawRight();
-        }
-
-        void DrawLeft() => DrawSide(layout.LeftDriveBounds, state, DriveBarState.GetDriveLetter(navigation.Left.Path),
+        DrawSide(layout.LeftDriveBounds, state, DriveBarState.GetDriveLetter(navigation.Left.Path),
             PaneSide.Left, focusedSide, full, ref _previousLeft);
-
-        void DrawRight() => DrawSide(layout.RightDriveBounds, state, DriveBarState.GetDriveLetter(navigation.Right.Path),
+        DrawSide(layout.RightDriveBounds, state, DriveBarState.GetDriveLetter(navigation.Right.Path),
             PaneSide.Right, focusedSide, full, ref _previousRight);
     }
 
@@ -80,25 +67,24 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
         if (focusOnly && (previous.IsFocused == focused || effectiveCurrent is null))
             return;
 
-        var area = isActiveSide || (!full && previous.IsActiveSide) ? Rectangle.Inflate(bounds, 1, 0) : bounds;
-        using var _ = new ClipScope(view, area);
+        using var _ = new ClipScope(view, bounds);
         if (!focusOnly)
         {
             view.SetAttribute(theme.Text);
-            view.FillRect(area, default(Rune));
+            view.FillRect(bounds, default(Rune));
         }
 
         if (!state.HasLoaded)
         {
-            DrawMessage(bounds, "Loading…", isActiveSide);
+            DrawMessage(bounds, "Loading…");
         }
         else if (state.Drives.Failed)
         {
-            DrawMessage(bounds, "Could not list drives", isActiveSide);
+            DrawMessage(bounds, "Could not list drives");
         }
         else if (state.Drives.Drives.IsEmpty)
         {
-            DrawMessage(bounds, "No drives", isActiveSide);
+            DrawMessage(bounds, "No drives");
         }
         else
         {
@@ -108,28 +94,13 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
         previous = snapshot;
     }
 
-    private void DrawFrame(int x, int y, int width)
-    {
-        // Reverse the three-quarter block to put a quarter-cell stroke against the first drive.
-        view.SetAttribute(theme.ActiveDrive);
-        view.AddRune(x - 1, y, new('▊'));
-        view.SetAttribute(theme.Accent);
-        view.AddRune(x + width, y, new('▎'));
-        view.SetAttribute(theme.DriveFrame);
-        view.FillRect(new Rectangle(x, y, width, 1), default(Rune));
-    }
-
-    private void DrawMessage(Rectangle bounds, string message, bool focused)
+    private void DrawMessage(Rectangle bounds, string message)
     {
         var maxCols = bounds.Width > 1 ? bounds.Width - 1 : bounds.Width;
         var startX = bounds.Width > 1 ? bounds.X + 1 : bounds.X;
         var text = TerminalText.Clip(message, maxCols);
         if (text.Length > 0)
-        {
-            if (focused)
-                DrawFrame(startX, bounds.Y, TerminalText.MeasureColumns(text));
             view.AddStr(startX, bounds.Y, text);
-        }
     }
 
     private void DrawDrives(
@@ -166,10 +137,6 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
         }
 
         var originX = bounds.X + leftPad;
-        if (isActiveSide)
-            DrawFrame(originX, bounds.Y, Math.Min(totalWidth, available));
-
-        var normal = isActiveSide ? theme.DriveFrame : theme.Text;
         for (var i = 0; i < drives.Length; i++)
         {
             var letter = drives[i].Letter;
@@ -186,7 +153,7 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
             var isCurrent = currentDrive == letter;
 
             string token;
-            var attribute = normal;
+            var attribute = theme.Text;
             if (isSelected)
             {
                 token = $"‹{letter}:›";

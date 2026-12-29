@@ -48,9 +48,6 @@ internal sealed record TerminalTheme(
 
     public Attribute Accent => new(Cursor.Background, Text.Background);
 
-    // PaneOutput translates this style pair to a cursor-colored overline and underline.
-    public Attribute DriveFrame => new(Text.Foreground, Text.Background, TextStyle.Bold | TextStyle.Underline);
-
     public static TerminalTheme Default { get; } = FromPalette(ColorPalette.Default);
 
     public static TerminalTheme FromPalette(ColorPalette palette) => new(

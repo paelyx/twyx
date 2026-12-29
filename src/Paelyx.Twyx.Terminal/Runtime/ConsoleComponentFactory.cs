@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using Paelyx.Twyx.Terminal.Input;
-using Paelyx.Twyx.Terminal.Rendering;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
 using Terminal.Gui.Time;
@@ -12,9 +11,9 @@ namespace Paelyx.Twyx.Terminal.Runtime;
 
 // Keep the ANSI renderer, but read Windows key records before VT input folds
 // Ctrl+Shift+letter and Ctrl+letter into the same control character.
-internal sealed class ConsoleComponentFactory(Action wake, TerminalTheme theme) : WindowsComponentFactory
+internal sealed class ConsoleComponentFactory(Action wake) : WindowsComponentFactory
 {
-    private readonly AnsiComponentFactory _ansi = new(output: new PaneOutput(theme));
+    private readonly AnsiComponentFactory _ansi = new(output: new PaneOutput());
 
     public override IInput<InputRecord> CreateInput() =>
         new ConsoleInput(base.CreateInput(), wake);

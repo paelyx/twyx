@@ -107,7 +107,7 @@ public class TerminalLoopTests
 
     private static Key ProcessKey(InputRecord record)
     {
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }, TerminalTheme.Default));
+        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }));
         using var output = factory.CreateOutput();
         var queue = new ConcurrentQueue<InputRecord>();
         var processor = factory.CreateInputProcessor(queue, new SystemTimeProvider());
@@ -126,7 +126,7 @@ public class TerminalLoopTests
         var wakes = 0;
         var queue = new ConcurrentQueue<InputRecord>();
         using var cancel = new CancellationTokenSource();
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => wakes++, TerminalTheme.Default));
+        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => wakes++));
         using var output = factory.CreateOutput();
         using var input = HeadlessTerminal.Create(factory.CreateInput);
         input.Initialize(queue);
@@ -198,7 +198,7 @@ public class TerminalLoopTests
         release.KeyEvent.bKeyDown = false;
         var batches = new Queue<InputRecord[]>([[KeyDown(VK.DOWN, repeats: 2), release], [KeyDown(VK.UP), KeyDown(VK.DOWN)]]);
         var queue = new ConcurrentQueue<InputRecord>();
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }, TerminalTheme.Default));
+        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }));
         using var output = factory.CreateOutput();
         var processor = factory.CreateInputProcessor(queue, new SystemTimeProvider());
         var bindings = TestSettings.DefaultBindings;
@@ -282,7 +282,7 @@ public class TerminalLoopTests
     public void ConsoleKeyConverter_PreservesOemUnicodeTextForFilterRegardlessOfLayout(
         VK vk, char unicodeChar, WindowsConsole.ControlKeyState modifiers, string expected)
     {
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }, TerminalTheme.Default));
+        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }));
         using var output = factory.CreateOutput();
         var queue = new ConcurrentQueue<InputRecord>();
         queue.Enqueue(KeyDown(vk, unicodeChar, modifiers));
@@ -300,7 +300,7 @@ public class TerminalLoopTests
     [Fact]
     public void ConsoleOutput_LeavesTheShellKeyboardModeUntouched()
     {
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }, TerminalTheme.Default));
+        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }));
         using var output = factory.CreateOutput();
 
         output.Write(EscSeqUtils.CSI_EnableKittyKeyboardFlags(EscSeqUtils.KittyKeyboardRequestedFlags));
@@ -317,7 +317,7 @@ public class TerminalLoopTests
     {
         using var cancel = new CancellationTokenSource();
         using var ready = new AutoResetEvent(true);
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }, TerminalTheme.Default));
+        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }));
         using var output = factory.CreateOutput();
         var queue = new ConcurrentQueue<InputRecord>();
         var processor = factory.CreateInputProcessor(queue, new SystemTimeProvider());
@@ -337,7 +337,7 @@ public class TerminalLoopTests
     [Fact]
     public void Write_ChangesOnlyTheRequiredColorsAndRestoresBothAfterTheCursor()
     {
-        using var output = HeadlessTerminal.Create(() => new PaneOutput(TerminalTheme.Default));
+        using var output = HeadlessTerminal.Create(() => new PaneOutput());
         var buffer = new OutputBufferImpl();
         buffer.SetSize(4, 1);
         var theme = TerminalTheme.Default;
@@ -378,124 +378,9 @@ public class TerminalLoopTests
     }
 
     [Fact]
-    public void Write_DriveFrameUsesCursorColorAndResetsLinesEvenOnPartialUpdates()
-    {
-        using var output = HeadlessTerminal.Create(() => new PaneOutput(TerminalTheme.Default));
-        var buffer = new OutputBufferImpl();
-        buffer.SetSize(6, 1);
-        var theme = TerminalTheme.Default;
-        buffer.CurrentAttribute = theme.ActiveDrive;
-        buffer.AddStr("▊");
-        buffer.CurrentAttribute = theme.DriveFrame;
-        buffer.AddStr(" D: ");
-        buffer.CurrentAttribute = theme.Accent;
-        buffer.AddStr("▎");
-
-        output.Write(buffer);
-
-        const string start = "\e[4;53m\e[58:2::244:227:161m";
-        const string end = "\e[24;55;59m";
-        output.GetLastOutput().Should().Contain(start + " D: ").And.Contain(end + "▎")
-            .And.NotContainAny("\e[1;4m", "\e[22;24m");
-
-        buffer.Move(2, 0);
-        buffer.CurrentAttribute = theme.DriveFrame;
-        buffer.AddStr("E");
-        output.Write(buffer);
-        output.GetLastOutput().Should().Contain(start + "E").And.Contain(end + "▎");
-
-        buffer.Move(0, 0);
-        buffer.CurrentAttribute = theme.Text;
-        buffer.AddStr("  E:  ");
-        output.Write(buffer);
-        output.GetLastOutput().Should().Contain("  E:  ").And.NotContainAny(start, end, "\e[1;4m", "\e[22;24m");
-    }
-
-    [Fact]
-    public void Write_DriveFrameOmitsRgbLineColorWhenForcedTo16Colors()
-    {
-        using var output = HeadlessTerminal.Create(() => new PaneOutput(TerminalTheme.Default) { Force16Colors = true });
-        var buffer = new OutputBufferImpl();
-        buffer.SetSize(2, 1);
-        buffer.CurrentAttribute = TerminalTheme.Default.DriveFrame;
-        buffer.AddStr("D");
-        buffer.CurrentAttribute = TerminalTheme.Default.Accent;
-        buffer.AddStr("▎");
-
-        output.Write(buffer);
-
-        output.GetLastOutput().Should().Contain("\e[4;53mD").And.Contain("\e[24;55;59m▎")
-            .And.NotContainAny("\e[58:", "\e[1;4m", "\e[22;24m");
-    }
-
-    [Fact]
-    public void Write_OnlyRedrawsTheDriveEdgeWhenNeededToResetTheStyle()
-    {
-        using var output = HeadlessTerminal.Create(() => new PaneOutput(TerminalTheme.Default));
-        var buffer = new OutputBufferImpl();
-        buffer.SetSize(5, 1);
-        var theme = TerminalTheme.Default;
-        buffer.CurrentAttribute = theme.Cursor;
-        buffer.AddStr("C");
-        buffer.CurrentAttribute = theme.DriveFrame;
-        buffer.AddStr("DE");
-        buffer.CurrentAttribute = theme.Accent;
-        buffer.AddStr("▎");
-        buffer.CurrentAttribute = theme.Text;
-        buffer.AddStr("F");
-        output.Write(buffer);
-
-        buffer.Move(4, 0);
-        buffer.AddStr("G");
-        output.Write(buffer);
-        output.GetLastOutput().Should().Contain("G").And.NotContain("▎");
-
-        buffer.Move(0, 0);
-        buffer.CurrentAttribute = theme.DriveFrame;
-        buffer.AddStr("C");
-        buffer.CurrentAttribute = theme.Cursor;
-        buffer.AddStr("D");
-        output.Write(buffer);
-        output.GetLastOutput().Should().Contain("\e[24;55;59mD").And.NotContain("▎");
-    }
-
-    [Fact]
-    public void Write_UsesTheActiveThemeAndStopsTranslatingAfterTheLastDriveRun()
-    {
-        var theme = TerminalTheme.Default with { Cursor = TerminalTheme.Default.Source, Text = TerminalTheme.Default.Type };
-        using var output = HeadlessTerminal.Create(() => new PaneOutput(theme));
-        var buffer = new OutputBufferImpl();
-        buffer.SetSize(4, 2);
-        buffer.CurrentAttribute = theme.DriveFrame;
-        buffer.AddStr("C");
-        buffer.CurrentAttribute = theme.Cursor;
-        buffer.AddStr("D");
-        buffer.CurrentAttribute = theme.DriveFrame;
-        buffer.AddStr("E");
-        buffer.CurrentAttribute = theme.Accent;
-        buffer.AddStr("▎");
-        buffer.Move(0, 1);
-        buffer.CurrentAttribute = theme.DriveFrame;
-        buffer.AddStr("a");
-        buffer.CurrentAttribute = theme.Text;
-        buffer.AddStr("b");
-        buffer.CurrentAttribute = theme.Source;
-        buffer.AddStr("c");
-        buffer.CurrentAttribute = theme.Type;
-        buffer.AddStr("d");
-
-        output.Write(buffer);
-
-        const string start = "\e[4;53m\e[58:2::24:22:22m";
-        output.GetLastOutput().Should().Contain(start + "C").And.Contain(start + "E")
-            .And.Contain("\e[24;55;59m▎").And.Contain("\e[1;4ma")
-            .And.Contain("\e[22;24mb\e[38;2;166;191;161m\e[48;2;24;22;22mc\e[38;2;154;148;140md");
-    }
-
-    [Fact]
     public void Write_RetriesTheWholeBufferAfterAnOutputFailure()
     {
-        using var output = HeadlessTerminal.Create(() => new PaneOutput(TerminalTheme.Default));
+        using var output = HeadlessTerminal.Create(() => new PaneOutput());
         var buffer = new FailingBuffer();
         buffer.SetSize(5, 1);
         buffer.CurrentAttribute = TerminalTheme.Default.Source;

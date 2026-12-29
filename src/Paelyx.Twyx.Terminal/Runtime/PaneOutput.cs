@@ -1,16 +1,12 @@
 using System.Buffers;
-using System.Text;
-using Paelyx.Twyx.Terminal.Rendering;
 using Terminal.Gui.Drivers;
 
 namespace Paelyx.Twyx.Terminal.Runtime;
 
-internal sealed class PaneOutput(TerminalTheme theme) : AnsiOutput, IOutput
+internal sealed class PaneOutput : AnsiOutput, IOutput
 {
     private static readonly string KittyKeyboardRequest = EscSeqUtils.CSI_EnableKittyKeyboardFlags(EscSeqUtils.KittyKeyboardRequestedFlags);
-    private readonly byte[] _lineColor = CreateLineColor(theme);
     private readonly ScreenChanges _changes = new();
-    private int _pendingDriveStyleChanges;
 
     // Keep native Windows key records. Even a zero-flags Kitty push can lose Esc
     // and function keys in WezTerm. Skip its matching pop to preserve the shell's mode.
@@ -20,34 +16,10 @@ internal sealed class PaneOutput(TerminalTheme theme) : AnsiOutput, IOutput
             base.Write(text);
     }
 
-    private static byte[] CreateLineColor(TerminalTheme theme)
-    {
-        var color = theme.Cursor.Background;
-        return Encoding.UTF8.GetBytes($"\e[58:2::{color.R}:{color.G}:{color.B}m");
-    }
-
     // Overriding AppendOrWriteAttribute disables Terminal.Gui's UTF-8 frame batching.
     // Compact each write independently so retries always start with explicit colors.
     protected override void Write(ReadOnlySpan<byte> output)
     {
-        // Terminal.Gui batches these writes. Each drive run has one start and
-        // one reset, possibly in separate writes when clean cells are skipped.
-        while (_pendingDriveStyleChanges > 0)
-        {
-            var start = _pendingDriveStyleChanges % 2 == 0;
-            var marker = start ? "\e[1;4m"u8 : "\e[22;24m"u8;
-            var index = output.IndexOf(marker);
-            if (index < 0)
-                break;
-
-            base.Write(output[..index]);
-            base.Write(start ? "\e[4;53m"u8 : "\e[24;55;59m"u8);
-            if (start && !Force16Colors)
-                base.Write(_lineColor);
-            output = output[(index + marker.Length)..];
-            _pendingDriveStyleChanges--;
-        }
-
         // The driver also calls Write for individual runs before flushing the batch.
         // A single foreground/background pair cannot contain a redundant component.
         var minimumPairLength = "\e[38;2;0;0;0m\e[48;2;0;0;0m"u8.Length;
@@ -123,7 +95,6 @@ internal sealed class PaneOutput(TerminalTheme theme) : AnsiOutput, IOutput
         try
         {
             _changes.Filter(buffer);
-            _pendingDriveStyleChanges = PrepareDriveFrame(buffer);
             base.Write(buffer);
         }
         catch
@@ -132,44 +103,5 @@ internal sealed class PaneOutput(TerminalTheme theme) : AnsiOutput, IOutput
             _changes.Invalidate();
             throw;
         }
-        finally
-        {
-            _pendingDriveStyleChanges = 0;
-        }
-    }
-
-    private int PrepareDriveFrame(IOutputBuffer buffer)
-    {
-        if (buffer.Rows == 0 || !buffer.DirtyLines[0] || buffer.Contents is not { } cells)
-            return 0;
-
-        var frame = theme.DriveFrame;
-        var runs = 0;
-        var lastFrameCell = -1;
-        for (var x = 0; x < buffer.Cols; x++)
-        {
-            ref var cell = ref cells[0, x];
-            if (!cell.IsDirty || cell.Attribute is not { } attribute)
-                continue;
-
-            var framed = attribute == frame;
-            if (framed && lastFrameCell < 0)
-                runs++;
-            lastFrameCell = framed ? x : -1;
-        }
-
-        // If the last dirty cell still uses the line style, include the next
-        // cursor or edge so the driver resets it before leaving the row.
-        if (lastFrameCell >= 0)
-        {
-            var x = lastFrameCell + 1;
-            while (x < buffer.Cols && (cells[0, x].Attribute is null || cells[0, x].Attribute == frame))
-                x++;
-            System.Diagnostics.Debug.Assert(x < buffer.Cols, "DrawFrame must end with an unstyled edge.");
-            if (x < buffer.Cols)
-                cells[0, x].IsDirty = true;
-        }
-
-        return runs * 2;
     }
 }
