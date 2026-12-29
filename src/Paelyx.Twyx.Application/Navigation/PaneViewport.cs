@@ -104,10 +104,9 @@ internal sealed class PaneViewport
             case NavigationCommand.PageUp:
                 {
                     var targetRow = Math.Max(0, index - pageStep);
-                    var candidate = projection.FindNextEligible(targetRow + 1, -1);
-                    if (candidate is null || candidate.Value >= index)
-                        candidate = projection.FindNextEligible(index, -1);
-                    if (candidate is int pagePrev)
+                    var candidate = projection.FindNextEligible(targetRow + 1, -1)
+                        ?? projection.FindNextEligible(-1, 1);
+                    if (candidate is int pagePrev && pagePrev != index)
                     {
                         ParentSelected = false;
                         Cursor = pagePrev;
@@ -119,10 +118,9 @@ internal sealed class PaneViewport
             case NavigationCommand.PageDown:
                 {
                     var targetRow = Math.Min(entryCount - 1, index + pageStep);
-                    var candidate = projection.FindNextEligible(targetRow - 1, 1);
-                    if (candidate is null || candidate.Value <= index)
-                        candidate = projection.FindNextEligible(index, 1);
-                    if (candidate is int pageNext)
+                    var candidate = projection.FindNextEligible(targetRow - 1, 1)
+                        ?? projection.FindNextEligible(entryCount, -1);
+                    if (candidate is int pageNext && pageNext != index)
                     {
                         ParentSelected = false;
                         Cursor = pageNext;

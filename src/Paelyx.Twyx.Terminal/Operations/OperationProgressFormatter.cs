@@ -18,16 +18,17 @@ internal static class OperationProgressFormatter
         bool isFilterActive = false)
     {
         string? cancelHint = null;
-        if (showKeyHints &&
-            progress.CanCancel &&
-            bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CancelOperation) is { } cancelGesture)
+        if (showKeyHints && progress.CanCancel)
         {
-            var clearFilterGesture = isFilterActive
-                ? bindings.GetPrimaryGesture(InputContext.Filter, KeyAction.FilterClear)
-                : null;
-            cancelHint = clearFilterGesture == cancelGesture
-                ? $"{cancelGesture.Format()} Clear filter"
-                : $"{cancelGesture.Format()} Cancel";
+            if (isFilterActive)
+            {
+                if (bindings.GetPrimaryGesture(InputContext.Filter, KeyAction.FilterClear) is { } clearGesture)
+                    cancelHint = $"{clearGesture.Format()} Clear filter";
+            }
+            else if (bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CancelOperation) is { } cancelGesture)
+            {
+                cancelHint = $"{cancelGesture.Format()} Cancel";
+            }
         }
 
         if (progress.Phase == FileOperationPhase.Cancelling)

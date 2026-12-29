@@ -4,6 +4,8 @@ using Paelyx.Twyx.Host.Tests.Infrastructure;
 using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Operations;
 using Paelyx.Twyx.Terminal.Rendering;
+using Terminal.Gui.Drivers;
+using Terminal.Gui.Input;
 using Xunit;
 
 namespace Paelyx.Twyx.Host.Tests.Terminal.Operations;
@@ -121,9 +123,9 @@ public class OperationFormattersTests
     }
 
     [Fact]
-    public void FormatProgress_ShowsClearFilterHintWhenFilterClearSharesCancelKey()
+    public void FormatProgress_ReflectsActualFilterClearAndCancelBindings()
     {
-        var bindings = TestSettings.DefaultBindings;
+        var allCommands = Enum.GetValues<FileCommand>().ToHashSet();
         var progress = new FileOperationProgress(
             FileOperationKind.Copy,
             FileOperationPhase.Copying,
@@ -135,14 +137,35 @@ public class OperationFormattersTests
             IsIndeterminate: false,
             CanCancel: true);
 
-        OperationProgressFormatter.FormatProgress(progress, bindings, maxColumns: 100, spinnerTick: 0, showKeyHints: true, isFilterActive: true)
+        // Default: Esc clears filter first, then cancels operation
+        var defaults = TestSettings.DefaultBindings;
+        OperationProgressFormatter.FormatProgress(progress, defaults, maxColumns: 100, spinnerTick: 0, showKeyHints: true, isFilterActive: true)
             .Should().Contain("Esc Clear filter").And.NotContain("Esc Cancel");
-        OperationProgressFormatter.FormatProgress(progress, bindings, maxColumns: 100, spinnerTick: 0, showKeyHints: true, isFilterActive: false)
+        MainWindowInputResolver.Resolve(new Key(KeyCode.Esc), defaults, allCommands, true, false, true, isFilterActive: true, typeToFilter: true)
+            .Kind.Should().Be(MainWindowResolutionKind.FilterClear);
+        OperationProgressFormatter.FormatProgress(progress, defaults, maxColumns: 100, spinnerTick: 0, showKeyHints: true, isFilterActive: false)
             .Should().Contain("Esc Cancel").And.NotContain("Clear filter");
 
+        // Rebound filterClear to F10: active filter must advertise F10 Clear filter, NOT Esc Cancel
         var rebound = TestSettings.WithKeybindings("""{ "filterClear": "F10" }""", out var warning);
         warning.Should().BeNull();
         OperationProgressFormatter.FormatProgress(progress, rebound, maxColumns: 100, spinnerTick: 0, showKeyHints: true, isFilterActive: true)
-            .Should().Contain("Esc Cancel").And.NotContain("Clear filter");
+            .Should().Contain("F10 Clear filter").And.NotContain("Esc Cancel");
+        MainWindowInputResolver.Resolve(new Key(KeyCode.F10), rebound, allCommands, true, false, true, isFilterActive: true, typeToFilter: true)
+            .Kind.Should().Be(MainWindowResolutionKind.FilterClear);
+        MainWindowInputResolver.Resolve(new Key(KeyCode.Esc), rebound, allCommands, true, false, true, isFilterActive: true, typeToFilter: true)
+            .Kind.Should().Be(MainWindowResolutionKind.Unhandled);
+
+        // Secondary binding: primary F10 is advertised
+        var multi = TestSettings.WithKeybindings("""{ "filterClear": ["F10", "Esc"] }""", out var multiWarning);
+        multiWarning.Should().BeNull();
+        OperationProgressFormatter.FormatProgress(progress, multi, maxColumns: 100, spinnerTick: 0, showKeyHints: true, isFilterActive: true)
+            .Should().Contain("F10 Clear filter").And.NotContain("Esc Cancel");
+
+        // Disabled filterClear: hide action hint while filter is active
+        var disabled = TestSettings.WithKeybindings("""{ "filterClear": null }""", out var disabledWarning);
+        disabledWarning.Should().BeNull();
+        OperationProgressFormatter.FormatProgress(progress, disabled, maxColumns: 100, spinnerTick: 0, showKeyHints: true, isFilterActive: true)
+            .Should().NotContain("Cancel").And.NotContain("Clear filter");
     }
 }

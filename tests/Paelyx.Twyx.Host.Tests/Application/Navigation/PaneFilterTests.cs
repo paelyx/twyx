@@ -3,6 +3,11 @@ using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Navigation.Refresh;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.Application.Paths;
+using Paelyx.Twyx.Host.Tests.Infrastructure;
+using Paelyx.Twyx.Terminal;
+using Paelyx.Twyx.Terminal.Input;
+using Terminal.Gui.Drivers;
+using Terminal.Gui.Input;
 using Xunit;
 using static Paelyx.Twyx.Application.Navigation.NavigationCommand;
 
@@ -501,6 +506,168 @@ public sealed class PaneFilterTests
         pane.SelectedEntry!.Value.Entry.Name.Should().Be("gamma.txt");
         session.ClearFilter();
         pane.SelectedEntry.Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task Filter_EscDuringPendingOpenClearsFilterFirstThenCancelsOperationForBothOutcomes()
+    {
+        foreach (var failOpen in new[] { true, false })
+        {
+            var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+            {
+                [RootPath] = new([new("alpha.txt", false), new("folder", true)]),
+                [Path.Combine(RootPath, "folder")] = failOpen
+                    ? DirectoryListing.Failure(DirectoryReadError.AccessDenied)
+                    : new DirectoryListing([new("inside.txt", false)])
+            };
+            var posted = new Queue<Action>();
+            using var session = new NavigationSession(RootPath, (path, _) => fs[path]);
+            session.Resize(10);
+            await session.StartAsync(posted.Enqueue, () => { });
+            Drain(posted);
+
+            var pane = session.Left;
+            pane.SelectedEntry!.Value.Entry.Name.Should().Be("folder");
+
+            // Start filtering from alpha.txt, then match folder and start opening it
+            await session.ExecuteAsync(Down);
+            pane.SelectedEntry!.Value.Entry.Name.Should().Be("alpha.txt");
+            session.AppendFilterText("f");
+            pane.SelectedEntry!.Value.Entry.Name.Should().Be("folder");
+
+            var openTask = session.ExecuteAsync(Open);
+            pane.LoadingPath.Should().Be(Path.Combine(RootPath, "folder"));
+            pane.IsFilterActive.Should().BeTrue();
+
+            var bindings = TestSettings.DefaultBindings;
+            var commands = new HashSet<FileCommand>
+            {
+                FileCommand.CancelOperation
+            };
+            var dispatched = new List<FileCommand>();
+
+            void PressEsc() => TerminalApp.HandleMainWindowKeyDown(
+                new Key(KeyCode.Esc),
+                bindings,
+                commands,
+                hasCoordinator: true,
+                onQuit: () => throw new InvalidOperationException(),
+                onNavigation: _ => throw new InvalidOperationException(),
+                onFileCommand: dispatched.Add,
+                isFilterActive: pane.IsFilterActive,
+                typeToFilter: true,
+                onFilterClear: () => session.ClearFilter());
+
+            // 1st Esc clears filter immediately without cancelling open or operation
+            PressEsc();
+            pane.IsFilterActive.Should().BeFalse();
+            pane.LoadingPath.Should().Be(Path.Combine(RootPath, "folder"));
+            dispatched.Should().BeEmpty();
+
+            // 2nd Esc cancels the background operation
+            PressEsc();
+            dispatched.Should().Equal(FileCommand.CancelOperation);
+
+            // Finish pending open
+            await openTask;
+            Drain(posted);
+            if (failOpen)
+            {
+                pane.Path.Should().Be(RootPath);
+                pane.OpenError.Should().Be(DirectoryReadError.AccessDenied);
+                pane.IsFilterActive.Should().BeFalse();
+                pane.SelectedEntry!.Value.Entry.Name.Should().Be("alpha.txt");
+            }
+            else
+            {
+                pane.Path.Should().Be(Path.Combine(RootPath, "folder"));
+                pane.IsFilterActive.Should().BeFalse();
+                pane.SelectedEntry!.Value.Entry.Name.Should().Be("inside.txt");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Filter_PageUpAndPageDownRespectContextAncestorsAndBranchJumpsStayOnDirectMatchBranches()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [RootPath] = new([new("outer", true)]),
+            [Path.Combine(RootPath, "outer")] = new([new("folder", true)]),
+            [Path.Combine(RootPath, "outer", "folder")] = new(
+                [.. Enumerable.Range(1, 9).Select(i => new DirectoryEntry($"rep{i}.txt", false))])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(RootPath, (path, _) => fs[path]);
+        session.Resize(8); // 1 filter row + 7 visible rows
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        await session.ExecuteAsync(Expand); // outer
+        Drain(posted);
+        await MoveToPathAsync(session, Path.Combine(RootPath, "outer", "folder"));
+        await session.ExecuteAsync(Expand); // folder
+        Drain(posted);
+
+        session.AppendFilterText("rep");
+        var pane = session.Left;
+        pane.FilterMatchCount.Should().Be(9);
+        // Rows: 0=outer (ctx), 1=folder (ctx), 2=rep1 .. 10=rep9
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("rep1.txt");
+
+        // Move to rep5 (row 6)
+        for (var i = 0; i < 4; i++)
+            await session.ExecuteAsync(Down);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("rep5.txt");
+
+        // BranchDown/BranchUp with only context branches must NOT step onto ordinary files
+        await session.ExecuteAsync(BranchDown);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("rep5.txt");
+        await session.ExecuteAsync(BranchUp);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("rep5.txt");
+
+        // PageUp from rep5 hits context rows at top -> jumps straight to first direct match rep1.txt and pulls context into view
+        await session.ExecuteAsync(PageUp);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("rep1.txt");
+        pane.Top.Should().Be(0);
+
+        // PageDown advances to rep8.txt, next PageDown reaches rep9.txt
+        await session.ExecuteAsync(PageDown);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("rep8.txt");
+        await session.ExecuteAsync(PageDown);
+        pane.SelectedEntry!.Value.Entry.Name.Should().Be("rep9.txt");
+    }
+
+    [Fact]
+    public async Task Filter_HiddenMarkCountAvoidsPerMatchPathAllocationsOnLargeDirectory()
+    {
+        var entries = new DirectoryEntry[10_000];
+        for (var i = 0; i < entries.Length - 1; i++)
+            entries[i] = new($"report-{i:D6}.txt", false);
+        entries[^1] = new("z.txt", false);
+
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(RootPath, (_, _) => new DirectoryListing([.. entries]));
+        session.Resize(20);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        var pane = session.Left;
+        await session.ExecuteAsync(End);
+        await session.ExecuteAsync(ToggleMark); // mark z.txt
+        pane.MarkCount.Should().Be(1);
+
+        // Warm up once before measuring per-thread allocation
+        session.AppendFilterText("r");
+        pane.HiddenMarkCount.Should().Be(1);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        session.AppendFilterText("e");
+        var hidden = pane.HiddenMarkCount;
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        hidden.Should().Be(1);
+        allocated.Should().BeLessThan(200_000);
     }
 
     private static string[] Names(DirectoryPane pane) =>

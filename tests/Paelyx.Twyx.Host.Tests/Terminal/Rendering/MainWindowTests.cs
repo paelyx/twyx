@@ -907,6 +907,46 @@ public class MainWindowTests : IDisposable
         VerifyParity();
     }
 
+    [Fact]
+    public async Task Draw_SwitchesKeyHintsBetweenPaneAndFilterAcrossTypingTabAndEsc()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"C:\files"] = new([new("report.txt", false), new("other.txt", false)])
+        };
+        using var session = new NavigationSession(@"C:\files", (path, _) => fs[path]);
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = _app };
+        var driver = _app.Driver!;
+        driver.SetScreenSize(240, 12);
+        window.Frame = driver.Screen;
+        window.Layout();
+
+        await session.StartAsync(_posted.Enqueue, window.NavigationChanged);
+        while (_posted.Count > 0)
+            _posted.Dequeue()();
+
+        string HintsRow()
+        {
+            window.SetClipToScreen();
+            window.Draw();
+            return string.Concat(Enumerable.Range(0, 240).Select(x => Buffer.Contents![11, x].Grapheme));
+        }
+
+        HintsRow().Should().Contain("Space Mark").And.NotContain("Clear filter");
+
+        session.AppendFilterText("rep");
+        HintsRow().Should().Contain("Esc Clear filter").And.Contain("Backspace Delete char").And.NotContain("Space Mark");
+
+        await session.ExecuteAsync(SwitchPane);
+        HintsRow().Should().Contain("Space Mark").And.NotContain("Clear filter");
+
+        await session.ExecuteAsync(SwitchPane);
+        HintsRow().Should().Contain("Esc Clear filter").And.NotContain("Space Mark");
+
+        session.ClearFilter();
+        HintsRow().Should().Contain("Space Mark").And.NotContain("Clear filter");
+    }
+
     private void CompareFrame(params Rectangle[] dirty)
     {
         var buffer = Buffer;

@@ -137,8 +137,8 @@ public static class KeyActionCatalog
             new(KeyAction.ToggleMarkAndRetreat, "toggleMarkAndRetreat", "Toggle mark and move to previous item", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ToggleMarkAndRetreat, HintLabel: "Mark up", HintCompactLabel: "Mark↑", HintShortLabel: "Mk↑"),
             new(KeyAction.MarkAll, "markAll", "Mark all visible items", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.MarkAll),
             new(KeyAction.ClearMarks, "clearMarks", "Clear all marks", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ClearMarks),
-            new(KeyAction.FilterBackspace, "filterBackspace", "Delete last filter character", InputContext.Filter, KeyHelpGroup.Navigation),
-            new(KeyAction.FilterClear, "filterClear", "Clear active filter", InputContext.Filter, KeyHelpGroup.Navigation),
+            new(KeyAction.FilterBackspace, "filterBackspace", "Delete last filter character", InputContext.Filter, KeyHelpGroup.Navigation, HintLabel: "Delete char", HintCompactLabel: "Del", HintShortLabel: "Del"),
+            new(KeyAction.FilterClear, "filterClear", "Clear active filter", InputContext.Filter, KeyHelpGroup.Navigation, HintLabel: "Clear filter", HintCompactLabel: "Clear", HintShortLabel: "Clr"),
 
             // File operations (preserve all 9 existing action IDs)
             new(KeyAction.GoToPath, "goToPath", "Go to path", PaneOrFilter, KeyHelpGroup.FileOperations, FileCommand: FileCommand.GoToPath, HintLabel: "Go to path", HintCompactLabel: "Path", HintShortLabel: "Path"),

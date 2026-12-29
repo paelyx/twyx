@@ -29,6 +29,31 @@ internal static class KeyHintsFormatter
         KeyAction.SortBySize
     ];
 
+    private static readonly KeyAction[] PrimaryFilterActions =
+    [
+        KeyAction.FilterClear,
+        KeyAction.FilterBackspace,
+        KeyAction.Rename,
+        KeyAction.Copy,
+        KeyAction.Move,
+        KeyAction.NewFolder,
+        KeyAction.Recycle,
+        KeyAction.DeletePermanently,
+        KeyAction.NewFile,
+        KeyAction.GoToPath
+    ];
+
+    private static readonly KeyAction[] SecondaryFilterActions =
+    [
+        KeyAction.ShowKeybindings,
+        KeyAction.ToggleMarkAndAdvance,
+        KeyAction.ToggleMarkAndRetreat,
+        KeyAction.SortByName,
+        KeyAction.SortByType,
+        KeyAction.SortByDate,
+        KeyAction.SortBySize
+    ];
+
     public static KeyHint[] Format(
         CommandKeyBindings bindings,
         IReadOnlySet<FileCommand> available,
@@ -41,8 +66,10 @@ internal static class KeyHintsFormatter
         if (context == InputContext.DriveSelector)
             return FormatDriveSelector(bindings, width);
 
-        var primary = CollectEntries(bindings, InputContext.Pane, PrimaryPaneActions, available);
-        var secondary = CollectEntries(bindings, InputContext.Pane, SecondaryPaneActions, available);
+        var primaryActions = context == InputContext.Filter ? PrimaryFilterActions : PrimaryPaneActions;
+        var secondaryActions = context == InputContext.Filter ? SecondaryFilterActions : SecondaryPaneActions;
+        var primary = CollectEntries(bindings, context, primaryActions, available);
+        var secondary = CollectEntries(bindings, context, secondaryActions, available);
         if (primary.Count == 0 && secondary.Count == 0)
             return [];
 

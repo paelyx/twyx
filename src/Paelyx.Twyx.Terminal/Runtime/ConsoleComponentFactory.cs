@@ -62,17 +62,35 @@ internal sealed class ConsoleComponentFactory(Action wake, TerminalTheme theme) 
                 return new AltGrKey(input.UnicodeChar);
 
             var physical = (KeyCode)input.wVirtualKeyCode;
-            if (modifiers != 0 || physical is not (>= KeyCode.A and <= KeyCode.Z or >= KeyCode.D0 and <= KeyCode.D9))
+            if (modifiers != 0)
                 return windows.ToKey(record);
 
-            // Shift is part of the shortcut even when the layout produces a symbol such as '@'.
-            var shift = (input.dwControlKeyState & ControlKeyState.ShiftPressed) != 0 ? KeyCode.ShiftMask : KeyCode.Null;
-            return new Key(physical | shift)
+            if (physical is >= KeyCode.A and <= KeyCode.Z or >= KeyCode.D0 and <= KeyCode.D9)
             {
-                BaseLayoutKeyCode = physical,
-                AssociatedText = input.UnicodeChar.ToString()
-            };
+                // Shift is part of the shortcut even when the layout produces a symbol such as '@'.
+                var shift = (input.dwControlKeyState & ControlKeyState.ShiftPressed) != 0 ? KeyCode.ShiftMask : KeyCode.Null;
+                return new Key(physical | shift)
+                {
+                    BaseLayoutKeyCode = physical,
+                    AssociatedText = input.UnicodeChar.ToString()
+                };
+            }
+
+            var converted = windows.ToKey(record);
+            if (IsOemKey(input.wVirtualKeyCode))
+            {
+                return new Key(converted.KeyCode)
+                {
+                    BaseLayoutKeyCode = converted.BaseLayoutKeyCode,
+                    AssociatedText = input.UnicodeChar.ToString()
+                };
+            }
+
+            return converted;
         }
+
+        private static bool IsOemKey(VK virtualKey) =>
+            (uint)virtualKey is (>= 0xBA and <= 0xC0) or (>= 0xDB and <= 0xDF) or 0xE2;
 
         public InputRecord ToKeyInfo(Key key) => windows.ToKeyInfo(key);
     }

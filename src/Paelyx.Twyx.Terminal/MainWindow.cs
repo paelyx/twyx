@@ -136,7 +136,11 @@ internal sealed class MainWindow : Runnable
             return true;
 
         var selectingDrive = layout.ShowDriveBar && _navigation.DriveBar.IsSelecting;
-        var hintsContext = selectingDrive ? InputContext.DriveSelector : InputContext.Pane;
+        var hintsContext = selectingDrive
+            ? InputContext.DriveSelector
+            : _navigation.Active.IsFilterActive
+                ? InputContext.Filter
+                : InputContext.Pane;
 
         if (full)
             DrawFrame(layout);

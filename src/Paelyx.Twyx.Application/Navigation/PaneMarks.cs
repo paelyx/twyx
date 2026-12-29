@@ -313,42 +313,15 @@ internal sealed class PaneMarks
         return true;
     }
 
-    public IReadOnlySet<long>? CollectHiddenMarkIdsInProjection(
-        int matchCount,
-        IEnumerable<(string FullPath, bool IsDirectory)> visibleEligible)
-    {
-        if (_byExactPath.Count == 0)
-            return null;
-
-        var hiddenIds = new HashSet<long>(Count);
-        foreach (var mark in _byExactPath.Values)
-            hiddenIds.Add(mark.Id);
-
-        if (matchCount <= 0)
-            return hiddenIds;
-
-        foreach (var (fullPath, isDirectory) in visibleEligible)
-        {
-            var normalized = PathComparison.Normalize(fullPath);
-            if (_byExactPath.TryGetValue(normalized, out var mark) && mark.IsDirectory == isDirectory)
-            {
-                hiddenIds.Remove(mark.Id);
-                if (hiddenIds.Count == 0)
-                    return null;
-            }
-        }
-
-        hiddenIds.TrimExcess();
-        return hiddenIds;
-    }
-
-    public IReadOnlySet<long>? CollectHiddenMarkIdsInTree(DirectoryTree? tree)
+    public IReadOnlySet<long>? CollectHiddenMarkIdsInTree(DirectoryTree? tree, string? filterQuery = null)
     {
         var hiddenIds = new HashSet<long>(Count);
         var byParent = new Dictionary<string, Dictionary<string, PaneMark>>(StringComparer.Ordinal);
         foreach (var mark in _byExactPath.Values)
         {
             hiddenIds.Add(mark.Id);
+            if (filterQuery is { Length: > 0 } && !mark.Name.StartsWith(filterQuery, StringComparison.OrdinalIgnoreCase))
+                continue;
             if (PathComparison.GetParentPath(mark.NormalizedPath) is not { Length: > 0 } parent)
                 continue;
 
@@ -357,8 +330,11 @@ internal sealed class PaneMarks
             children.Add(mark.Name, mark);
         }
 
-        if (tree is null)
+        if (tree is null || byParent.Count == 0)
+        {
+            hiddenIds.TrimExcess();
             return hiddenIds;
+        }
 
         var pending = new Stack<BranchNode>();
         pending.Push(tree.Root);

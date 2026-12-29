@@ -105,9 +105,7 @@ public sealed class DirectoryPane
             _cachedHiddenContentVersion != ContentVersion ||
             _cachedHiddenViewVersion != ViewVersion)
         {
-            _cachedHiddenMarkIds = _projection.IsFiltered
-                ? _marks.CollectHiddenMarkIdsInProjection(_projection.MatchCount, _projection.EligibleEntries())
-                : _marks.CollectHiddenMarkIdsInTree(VisibleTree);
+            _cachedHiddenMarkIds = _marks.CollectHiddenMarkIdsInTree(VisibleTree, _filter.IsActive ? _filter.Query : null);
             _cachedHiddenMarkVersion = _marks.Version;
             _cachedHiddenContentVersion = ContentVersion;
             _cachedHiddenViewVersion = ViewVersion;
@@ -308,7 +306,6 @@ public sealed class DirectoryPane
         if (_pendingRead is not null || VisibleListing is not { Error: null } || string.IsNullOrEmpty(text))
             return false;
 
-        var wasActive = _filter.IsActive;
         var currentEntry = SelectedEntry;
         var currentTreeRow = Cursor is int c ? _projection.ToTreeRow(c) : (int?)null;
 
@@ -325,7 +322,7 @@ public sealed class DirectoryPane
 
         OpenError = null;
         _projection.SetQuery(_filter.Query);
-        ApplySelectionAfterFilterEdit(currentEntry, wasActive, rows);
+        ApplySelectionAfterFilterEdit(currentEntry, rows);
         ViewVersion++;
         UserNavigationVersion++;
         return true;
@@ -351,7 +348,7 @@ public sealed class DirectoryPane
         else
         {
             _projection.SetQuery(_filter.Query);
-            ApplySelectionAfterFilterEdit(currentEntry, wasActive: true, rows);
+            ApplySelectionAfterFilterEdit(currentEntry, rows);
         }
 
         ViewVersion++;
@@ -364,10 +361,12 @@ public sealed class DirectoryPane
         if (rows > 0)
             _viewport.ContentRows = rows;
 
-        if (_pendingRead is not null || !_filter.IsActive)
+        if (!_filter.IsActive)
             return false;
 
-        OpenError = null;
+        if (_pendingRead is null)
+            OpenError = null;
+
         var origin = _filter.Clear();
         RestoreSelectionAfterFilterClear(origin, rows);
         ViewVersion++;
@@ -375,7 +374,7 @@ public sealed class DirectoryPane
         return true;
     }
 
-    private void ApplySelectionAfterFilterEdit(PaneEntry? previousEntry, bool wasActive, int rows)
+    private void ApplySelectionAfterFilterEdit(PaneEntry? previousEntry, int rows)
     {
         var entryRows = CurrentEntryRows(rows);
         if (_projection.MatchCount == 0)
@@ -387,11 +386,7 @@ public sealed class DirectoryPane
         if (previousEntry is { } entry &&
             _projection.FindEligibleRowByPath(entry.FullPath, entry.Entry.IsDirectory) is int preservedRow)
         {
-            if (wasActive)
-                _viewport.MoveToMatchWithContext(preservedRow, _projection.Count, entryRows, _projection);
-            else
-                _viewport.SetSelection(preservedRow, _viewport.Top);
-            _viewport.EnsureVisibleWithContext(preservedRow, _projection.Count, entryRows, _projection);
+            _viewport.MoveToMatchWithContext(preservedRow, _projection.Count, entryRows, _projection);
             return;
         }
 
@@ -1258,7 +1253,6 @@ public sealed class DirectoryPane
                 currentTreeRow = nextTreeRow.Value;
             }
 
-            _viewport.MoveFiltered(up ? NavigationCommand.Up : NavigationCommand.Down, EntryCount, rows, _projection);
             return;
         }
 
