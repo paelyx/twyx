@@ -40,7 +40,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
     private readonly Action<string, string> _moveNewFile;
     private readonly Action<string, string> _replaceExistingFile;
     private readonly Action<string> _deleteFile;
-    private readonly Action? _onLockContention;
+    private readonly Func<string, FileMode, FileAccess, FileShare, FileStream> _openLockFile;
 
     public JsonFavoritesStore(string path)
         : this(path, null, null, null, null, null, null, null)
@@ -56,7 +56,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
         Action<string, string>? moveNewFile = null,
         Action<string, string>? replaceExistingFile = null,
         Action<string>? deleteFile = null,
-        Action? onLockContention = null)
+        Func<string, FileMode, FileAccess, FileShare, FileStream>? openLockFile = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = path;
@@ -68,7 +68,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
         _moveNewFile = moveNewFile ?? ((src, dst) => File.Move(src, dst, overwrite: false));
         _replaceExistingFile = replaceExistingFile ?? ((src, dst) => File.Replace(src, dst, destinationBackupFileName: null, ignoreMetadataErrors: true));
         _deleteFile = deleteFile ?? File.Delete;
-        _onLockContention = onLockContention;
+        _openLockFile = openLockFile ?? File.Open;
     }
 
     public FavoriteStoreLoadResult Load(CancellationToken cancellationToken = default)
@@ -264,7 +264,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                lockStream = new FileStream(_lockPath, mode, access, FileShare.None);
+                lockStream = _openLockFile(_lockPath, mode, access, FileShare.None);
                 error = null;
                 detail = null;
                 return true;
@@ -306,9 +306,8 @@ public sealed class JsonFavoritesStore : IFavoritesStore
         }
     }
 
-    private void WaitForRetry(long remainingMs, CancellationToken cancellationToken)
+    private static void WaitForRetry(long remainingMs, CancellationToken cancellationToken)
     {
-        _onLockContention?.Invoke();
         var delay = (int)Math.Min(LockRetryDelayMs, remainingMs);
         if (cancellationToken.CanBeCanceled)
             cancellationToken.WaitHandle.WaitOne(delay);

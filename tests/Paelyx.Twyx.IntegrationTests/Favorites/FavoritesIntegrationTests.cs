@@ -190,7 +190,7 @@ public class FavoritesIntegrationTests
                     throw new TimeoutException("Timed out waiting to release the first writer.");
                 File.Replace(src, dst, destinationBackupFileName: null, ignoreMetadataErrors: true);
             });
-        var storeB = new JsonFavoritesStore(pathB, onLockContention: () => blockedWriter.TrySetResult());
+        var storeB = CreateStoreObservingLockContention(pathB, blockedWriter);
 
         var loadedA = storeA.Load();
         var loadedB = storeB.Load();
@@ -231,7 +231,7 @@ public class FavoritesIntegrationTests
         using var first = new CancellationTokenSource();
         using var second = new CancellationTokenSource();
         var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var store = new JsonFavoritesStore(path, onLockContention: () => blocked.TrySetResult());
+        var store = CreateStoreObservingLockContention(path, blocked);
         var callbacks = 0;
         Task worker = Task.CompletedTask;
         using var runner = new FavoritesRunner(store, action => action(), work => worker = Task.Run(work));
@@ -387,6 +387,23 @@ public class FavoritesIntegrationTests
         okResult.Favorites.Should().Equal(
             new Favorite("temp", @"C:\work"),
             new Favorite("temp", @"D:\work"));
+    }
+
+    private static JsonFavoritesStore CreateStoreObservingLockContention(string path, TaskCompletionSource blocked)
+    {
+        const int sharingViolation = unchecked((int)0x80070020);
+        return new JsonFavoritesStore(path, openLockFile: (lockPath, mode, access, share) =>
+        {
+            try
+            {
+                return File.Open(lockPath, mode, access, share);
+            }
+            catch (IOException ex) when (ex.HResult == sharingViolation)
+            {
+                blocked.TrySetResult();
+                throw;
+            }
+        });
     }
 
     private static async Task<FavoriteMutationOutcome> RunAsync(Func<Action<FavoriteMutationOutcome>, bool> enqueue)
