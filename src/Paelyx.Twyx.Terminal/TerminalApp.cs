@@ -51,8 +51,10 @@ public static class TerminalApp
             driver.Force16Colors = false;
 
         using var window = new MainWindow(session, theme, settings, availableCommands);
+        var closed = false;
+        var modals = new ModalDialogHost(window.RequestFullRedraw);
         using var coordinator = operations is not null
-            ? new OperationCoordinator(app, session, window, settings, operations, recycleBin, action => wakeup.Post(app, action), availableCommands)
+            ? new OperationCoordinator(app, session, window, settings, operations, recycleBin, action => wakeup.Post(app, action), availableCommands, modals)
             : null;
         // The session stops posting callbacks before the window and app are disposed.
         // ReSharper disable AccessToDisposedClosure
@@ -101,10 +103,17 @@ public static class TerminalApp
         window.DrawComplete += OnFirstDraw;
         using (session)
         {
-            if (useConsole)
-                wakeup.Run(app, window);
-            else
-                app.Run(window);
+            try
+            {
+                if (useConsole)
+                    wakeup.Run(app, window);
+                else
+                    app.Run(window);
+            }
+            finally
+            {
+                closed = true;
+            }
         }
 
         return;
@@ -114,21 +123,31 @@ public static class TerminalApp
             if (coordinator is not null)
                 coordinator.RunModal(show);
             else
-            {
-                show();
-                window.RequestFullRedraw();
-            }
+                modals.Run(show);
         }
+
+        void HandleFileLaunchFailed(FileLaunchFailure failure) =>
+            DispatchFileLaunchFailure(
+                failure,
+                modals,
+                () => closed,
+                (title, message) => RunModal(() => MessageDialog.Show(app, title, message, settings, availableCommands)));
 
         void OnFirstDraw(object? sender, DrawEventArgs args)
         {
             window.DrawComplete -= OnFirstDraw;
-            _ = session.StartAsync(action => wakeup.Post(app, action), window.NavigationChanged);
+            _ = session.StartAsync(
+                action => wakeup.Post(app, action),
+                window.NavigationChanged,
+                HandleFileLaunchFailed);
 
             if (settings.Warning is { } warning)
             {
                 wakeup.Post(app, () =>
                 {
+                    if (closed)
+                        return;
+
                     var suffix = warning.UsedDefaults
                         ? "\n\nDefault settings will be used."
                         : "";
@@ -139,7 +158,11 @@ public static class TerminalApp
                         settings,
                         availableCommands);
 
-                    RunModal(ShowWarning);
+                    modals.EnqueueOrRun(() =>
+                    {
+                        if (!closed)
+                            RunModal(ShowWarning);
+                    });
                 });
             }
         }
@@ -221,6 +244,25 @@ public static class TerminalApp
                 onFilterClear?.Invoke();
                 break;
         }
+    }
+
+    internal static void DispatchFileLaunchFailure(
+        FileLaunchFailure failure,
+        ModalDialogHost modals,
+        Func<bool> isClosed,
+        Action<string, string> showMessage)
+    {
+        if (isClosed())
+            return;
+
+        modals.EnqueueOrRun(() =>
+        {
+            if (isClosed())
+                return;
+
+            var (title, message) = FileLaunchMessageFormatter.FormatFailure(failure);
+            showMessage(title, message);
+        });
     }
 
     private static HashSet<FileCommand> ResolveAvailableCommands(IFileOperations? operations, IRecycleBin? recycleBin)

@@ -22,11 +22,18 @@ public class GoToPathDialogTests
     {
         const int rows = 4;
         using var posted = new BlockingCollection<Action>();
+        var launcherCalls = new List<string>();
+        var launcher = new TestFileLauncher(path =>
+        {
+            launcherCalls.Add(path);
+            return FileLaunchResult.Success;
+        });
         using var session = new NavigationSession(@"D:\Work👩‍💻", (path, _) =>
             path == @"C:\Projects"
                 ? new DirectoryListing([new("README.md", false), .. Enumerable.Range(1, 20).Select(i => new DirectoryEntry($"doc{i}.txt", false))])
                 : new DirectoryListing([new("other", true)]),
-            probe: (path, _) => path == @"C:\Projects\README.md" ? new(PathTarget.File) : new(PathTarget.NotFound));
+            probe: (path, _) => path == @"C:\Projects\README.md" ? new(PathTarget.File) : new(PathTarget.NotFound),
+            fileLauncher: launcher);
         session.Resize(rows);
         await session.StartAsync(posted.Add, () => { });
         Next(posted)();
@@ -54,6 +61,7 @@ public class GoToPathDialogTests
         var entryRows = DirectoryPane.EffectiveEntryRows(rows, session.Active.HasParent);
         session.Active.Cursor.Should().BeInRange(session.Active.Top, session.Active.Top + entryRows - 1);
         Snapshot(session.Right).Should().Be(other);
+        launcherCalls.Should().BeEmpty();
     }
 
     [Theory]
@@ -455,5 +463,10 @@ public class GoToPathDialogTests
         var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
         app.Keyboard.KeyBindings.Clear();
         return app;
+    }
+
+    private sealed class TestFileLauncher(Func<string, FileLaunchResult> open) : IFileLauncher
+    {
+        public FileLaunchResult Open(string fullPath) => open(fullPath);
     }
 }

@@ -642,6 +642,9 @@ public sealed class DirectoryPane
         if (LoadingPath is not null)
             return null;
 
+        if (command == NavigationCommand.Open)
+            return ResolveOpenTarget(rows).DirectoryRead;
+
         OpenError = null;
         // Keep RefreshError visible across local cursor/scroll moves until an explicit refresh succeeds or directory changes.
 
@@ -656,9 +659,6 @@ public sealed class DirectoryPane
         {
             case NavigationCommand.Parent:
                 request = OpenParent();
-                break;
-            case NavigationCommand.Open:
-                request = OpenSelected();
                 break;
             case NavigationCommand.Expand:
                 request = ExpandSelected(rows);
@@ -1293,16 +1293,42 @@ public sealed class DirectoryPane
         pending?.Cancel();
     }
 
-    private DirectoryReadRequest? OpenSelected()
+    internal OpenTarget ResolveOpenTarget(int rows = 0)
     {
+        if (LoadingPath is not null)
+            return OpenTarget.None;
+
         if (IsParentSelected)
-            return OpenParent();
+        {
+            if (rows > 0)
+                _viewport.ContentRows = rows;
+            OpenError = null;
+            var parentRequest = OpenParent();
+            if (parentRequest is not null)
+                UserNavigationVersion++;
+            return parentRequest is null ? OpenTarget.None : OpenTarget.Directory(parentRequest);
+        }
 
-        if (SelectedEntry is not { Entry.IsDirectory: true } selected)
-            return null;
+        if (!IsReadyForEntryOperation || SelectedEntry is not { } selected)
+            return OpenTarget.None;
 
+        if (selected.Entry.IsDirectory)
+        {
+            if (rows > 0)
+                _viewport.ContentRows = rows;
+            OpenError = null;
+            var directoryRequest = OpenDirectory(selected.FullPath);
+            UserNavigationVersion++;
+            return OpenTarget.Directory(directoryRequest);
+        }
+
+        return OpenTarget.File(new FileLaunchRequest(selected.FullPath, selected.Entry.Name));
+    }
+
+    private DirectoryReadRequest OpenDirectory(string fullPath)
+    {
         CancelPendingSort();
-        _pendingRead = new DirectoryReadRequest(selected.FullPath, Sort, Complete);
+        _pendingRead = new DirectoryReadRequest(fullPath, Sort, Complete);
         return _pendingRead;
     }
 

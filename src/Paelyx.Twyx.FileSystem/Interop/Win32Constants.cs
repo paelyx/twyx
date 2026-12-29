@@ -17,6 +17,7 @@ internal static class Win32Constants
     public const int ErrorFileExists = 80;
     public const int ErrorInvalidParameter = 87;
     public const int ErrorAlreadyExists = 183;
+    public const int ErrorNoAssociation = 1155;
     public const int ErrorRequestAborted = 1235;
 
     // Access & sharing rights

@@ -39,7 +39,8 @@ internal sealed class OperationCoordinator : IDisposable
         IFileOperations operations,
         IRecycleBin? recycleBin,
         Action<Action> post,
-        IReadOnlySet<FileCommand>? availableCommands = null)
+        IReadOnlySet<FileCommand>? availableCommands = null,
+        ModalDialogHost? modals = null)
     {
         _app = app;
         _session = session;
@@ -49,7 +50,7 @@ internal sealed class OperationCoordinator : IDisposable
         _recycleBin = recycleBin;
         _availableCommands = availableCommands ?? new HashSet<FileCommand>();
         _post = post;
-        _modals = new ModalDialogHost(window.RequestFullRedraw);
+        _modals = modals ?? new ModalDialogHost(window.RequestFullRedraw);
         _runner = new FileOperationRunner(post, HandleProgress, HandleCompleted);
         _window.DriveSelectionChanged += OnDriveSelectionChanged;
         _window.FilterStateChanged += OnFilterStateChanged;

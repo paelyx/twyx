@@ -41,8 +41,13 @@ internal sealed class DirectoryNavigation
             return null;
         }
 
+        if (command == NavigationCommand.Open)
+            return ExecuteOpen(rows).DirectoryRead;
+
         return Active.Navigate(command, rows);
     }
+
+    public OpenTarget ExecuteOpen(int rows) => Active.ResolveOpenTarget(rows);
 
     public void BeginDriveSelection(PaneSide side)
     {
