@@ -137,7 +137,6 @@ public class OperationCoordinatorTests
         using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, bin, posted.Add);
         coordinator.HandleCommand(command);
 
-        coordinator.IsOperationRunning.Should().BeFalse();
         posted.Should().BeEmpty();
         ops.DeleteCalls.Should().BeEmpty();
         bin.Calls.Should().BeEmpty();
@@ -222,7 +221,6 @@ public class OperationCoordinatorTests
         });
         coordinator.HandleCommand(FileCommand.Copy);
         startedGate.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
-        coordinator.IsOperationRunning.Should().BeTrue();
 
         // Trigger Q -> select "Cancel and exit" (Tab + Enter)
         app.Invoke(() =>
@@ -239,13 +237,13 @@ public class OperationCoordinatorTests
 
         // Run Terminal.Gui timed events so app.Invoke completion callback executes on UI thread!
         var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (coordinator.IsOperationRunning && DateTime.UtcNow < deadline)
+        while (window.FooterText != "Copy cancelled" && DateTime.UtcNow < deadline)
         {
             app.TimedEvents?.RunTimers();
             await Task.Delay(10);
         }
 
-        coordinator.IsOperationRunning.Should().BeFalse();
+        window.FooterText.Should().Be("Copy cancelled");
         ops.WasCancelled.Should().BeTrue();
     }
 
@@ -257,7 +255,6 @@ public class OperationCoordinatorTests
         using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
         app.Keyboard.KeyBindings.Clear();
         app.Driver!.SetScreenSize(80, height);
-        var theme = TerminalTheme.Default;
         app.Invoke(() =>
         {
             var dialog = (MessageDialog)app.TopRunnableView!;
@@ -268,11 +265,11 @@ public class OperationCoordinatorTests
             var cells = app.Driver.GetOutputBuffer().Contents!;
             var row = frame.Y + 1;
             cells[row, frame.X].Grapheme.Should().Be("S");
-            cells[row, frame.X].Attribute.Should().Be(theme.Accent);
-            cells[row, frame.X + 6].Attribute.Should().Be(theme.Accent);
+            cells[row, frame.X].Attribute.Should().Be(DialogTheme.Title);
+            cells[row, frame.X + 6].Attribute.Should().Be(DialogTheme.Title);
             cells[row, frame.X + 8].Grapheme.Should().Be("C");
-            cells[row, frame.X + 8].Attribute.Should().Be(theme.Text);
-            cells[row + 1, frame.X].Attribute.Should().Be(theme.Accent);
+            cells[row, frame.X + 8].Attribute.Should().Be(DialogTheme.Text);
+            cells[row + 1, frame.X].Attribute.Should().Be(DialogTheme.Title);
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
         });
 
@@ -295,7 +292,7 @@ public class OperationCoordinatorTests
         {
             posted.TryTake(out var initial, TimeSpan.FromSeconds(5)).Should().BeTrue();
             initial!();
-            dialog.SubViews.OfType<Label>().Where(label => label.GetScheme().Normal == TerminalTheme.Default.Accent)
+            dialog.SubViews.OfType<Label>().Where(label => label.GetScheme().Normal == DialogTheme.Title)
                 .Select(label => label.Text).Should().Equal("From:", "To:", "Destination:");
             dialog.PreviewText.Should().Contain(@"E:\Backup\a.txt");
 
@@ -570,10 +567,10 @@ public class OperationCoordinatorTests
             dialog.Buttons.Single().HasFocus.Should().BeTrue();
             dialog.SetClipToScreen();
             dialog.Draw();
-            cells[row, frame.X].Attribute.Should().Be(theme.Accent);
-            cells[row, frame.X + "Reason: ".Length].Attribute.Should().Be(theme.Text);
-            cells[row - 1, frame.X].Attribute.Should().Be(theme.Text);
-            cells[row - 2, frame.X].Attribute.Should().Be(theme.Accent);
+            cells[row, frame.X].Attribute.Should().Be(DialogTheme.Title);
+            cells[row, frame.X + "Reason: ".Length].Attribute.Should().Be(DialogTheme.Text);
+            cells[row - 1, frame.X].Attribute.Should().Be(DialogTheme.Text);
+            cells[row - 2, frame.X].Attribute.Should().Be(DialogTheme.Title);
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
         });
 
@@ -629,7 +626,6 @@ public class OperationCoordinatorTests
         retried.Should().Be(!exit);
         if (!exit)
             CompleteFolderCreation(posted);
-        coordinator.IsOperationRunning.Should().BeFalse();
         ops.CreateDirCalls.Select(call => call.Name).Should().Equal(exit ? ["exists"] : new[] { "exists", "unique" });
     }
 
@@ -824,6 +820,83 @@ public class OperationCoordinatorTests
         ops.CopyCalls.Should().Equal((@"C:\Work\doc.txt", @"C:\Work\doc-copy.txt"));
     }
 
+    [Fact]
+    public async Task SingleMove_EditedDestinationPassesExactResolvedPathAndPreservesNewCursor()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(80, 24);
+
+        var ops = new StubFileOperations
+        {
+            ProbeOverride = path => path.Equals(@"C:\Work", StringComparison.OrdinalIgnoreCase)
+                ? PathProbeKind.Directory
+                : PathProbeKind.Missing
+        };
+        var entries = new DirectoryListing([new("first.txt", false), new("second.txt", false)]);
+        using var session = new NavigationSession(@"C:\Work", (_, _) => entries);
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        session.Resize(10);
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
+
+        app.Invoke(() =>
+        {
+            var dialog = (DestinationDialog)app.TopRunnableView!;
+            dialog.InputField.Text = @"C:\Work\moved.txt";
+            posted.TryTake(out var resolve, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            resolve!();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+
+        coordinator.HandleCommand(FileCommand.Move);
+
+        // User moves cursor to second.txt before move completes.
+        await session.ExecuteAsync(NavigationCommand.Down);
+        session.Active.SelectedEntry!.Value.Entry.Name.Should().Be("second.txt");
+
+        entries = new DirectoryListing([new("moved.txt", false), new("second.txt", false)]);
+        posted.TryTake(out var moveDone, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        moveDone!();
+
+        while (posted.TryTake(out var refresh, TimeSpan.FromMilliseconds(200)))
+            refresh();
+
+        ops.MoveCalls.Should().Equal((@"C:\Work\first.txt", @"C:\Work\moved.txt"));
+        session.Active.SelectedEntry!.Value.Entry.Name.Should().Be("second.txt");
+    }
+
+    [Fact]
+    public async Task Deletion_CancelBeforeConfirmationReachesUiSkipsDialogAndDoesNotDelete()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+
+        var ops = new StubFileOperations();
+        var bin = new StubRecycleBin(FileOperationResult.Success(FileOperationKind.Recycle));
+        using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("doc.txt", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, bin, posted.Add);
+        coordinator.HandleCommand(FileCommand.DeletePermanently);
+        posted.TryTake(out var prepared, TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+        // Cancel before the prepared-deletion callback runs on the UI thread.
+        coordinator.HandleCommand(FileCommand.CancelOperation);
+        prepared!();
+        while (posted.TryTake(out var action)) action();
+
+        ops.DeleteCalls.Should().BeEmpty();
+        bin.Calls.Should().BeEmpty();
+        window.FooterText.Should().Be("Delete permanently cancelled");
+    }
+
     private static void CompleteFolderCreation(BlockingCollection<Action> posted)
     {
         posted.TryTake(out var success, TimeSpan.FromSeconds(5)).Should().BeTrue();
@@ -838,6 +911,15 @@ public class OperationCoordinatorTests
     private sealed class BlockingCopyOperations(ManualResetEventSlim started) : IFileOperations
     {
         public bool WasCancelled { get; private set; }
+        public FileOperationResult Copy(string s, string d, Action<FileOperationProgress> report, bool? isDirectory, FileIdentityToken? identity, CancellationToken token) =>
+            Copy(s, d, report, token);
+
+        public FileOperationResult Move(string s, string d, Action<FileOperationProgress> report, bool? isDirectory, FileIdentityToken? identity, CancellationToken token) =>
+            Move(s, d, report, token);
+
+        public TransferPrecheckResult ValidateTransferTarget(FileOperationKind kind, string source, bool isDirectory, string destination, CancellationToken token) =>
+            throw new NotSupportedException();
+
         public PathProbeKind ProbePath(string path) =>
             path.EndsWith("Work", StringComparison.OrdinalIgnoreCase) ? PathProbeKind.Directory : PathProbeKind.Missing;
         public FileOperationResult Rename(string s, string n, bool d, CancellationToken t) => FileOperationResult.Success(FileOperationKind.Rename);
@@ -869,7 +951,17 @@ public class OperationCoordinatorTests
         public List<(string Parent, string Name)> CreateDirCalls { get; } = [];
         public List<(string Parent, string Name)> CreateFileCalls { get; } = [];
         public List<(string Source, string Destination)> CopyCalls { get; } = [];
+        public List<(string Source, string Destination)> MoveCalls { get; } = [];
         public Func<string, PathProbeKind>? ProbeOverride { get; init; }
+        public FileOperationResult Copy(string s, string d, Action<FileOperationProgress> report, bool? isDirectory, FileIdentityToken? identity, CancellationToken token) =>
+            Copy(s, d, report, token);
+
+        public FileOperationResult Move(string s, string d, Action<FileOperationProgress> report, bool? isDirectory, FileIdentityToken? identity, CancellationToken token) =>
+            Move(s, d, report, token);
+
+        public TransferPrecheckResult ValidateTransferTarget(FileOperationKind kind, string source, bool isDirectory, string destination, CancellationToken token) =>
+            throw new NotSupportedException();
+
         public PathProbeKind ProbePath(string path) => ProbeOverride?.Invoke(path) ?? PathProbeKind.Missing;
         public FileOperationResult Rename(string sourcePath, string newName, bool isDirectory, CancellationToken token) =>
             FileOperationResult.Success(FileOperationKind.Rename);
@@ -906,8 +998,20 @@ public class OperationCoordinatorTests
             CopyCalls.Add((sourcePath, destinationPath));
             return FileOperationResult.Success(FileOperationKind.Copy);
         }
-        public FileOperationResult Move(string sourcePath, string destinationPath, Action<FileOperationProgress> reportProgress, CancellationToken token) =>
-            FileOperationResult.Success(FileOperationKind.Move);
+        public FileOperationResult Move(string sourcePath, string destinationPath, Action<FileOperationProgress> reportProgress, CancellationToken token)
+        {
+            MoveCalls.Add((sourcePath, destinationPath));
+            var srcParent = Path.GetDirectoryName(sourcePath)!;
+            var dstParent = Path.GetDirectoryName(destinationPath)!;
+            return FileOperationResult.Success(
+                FileOperationKind.Move,
+                sourcePath: sourcePath,
+                targetPath: destinationPath,
+                refreshPlan: new OperationRefreshPlan(
+                    [srcParent, dstParent],
+                    SelectionKind: RefreshSelectionKind.KeepPositionAfterRemoval,
+                    RenamedPath: new Paelyx.Twyx.Application.Paths.PathRename(sourcePath, destinationPath)));
+        }
         public FileOperationResult PrepareDeletion(string path, bool isDirectory, FileOperationKind kind, CancellationToken token) =>
             new(kind, true, PreparedDeletion: new DeletionTarget(path, isDirectory, 1, 42));
         public FileOperationResult DeletePermanently(DeletionTarget targetPath, Action<FileOperationProgress> reportProgress, CancellationToken token)

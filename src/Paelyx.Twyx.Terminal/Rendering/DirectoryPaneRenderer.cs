@@ -16,6 +16,9 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
     private readonly record struct Snapshot(
         DirectoryListing? Listing,
         long ContentVersion,
+        long MarkVersion,
+        int MarkCount,
+        int HiddenMarkCount,
         string TitlePath,
         DirectoryReadError? OpenError,
         DirectoryReadError? RefreshError,
@@ -30,7 +33,9 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
             TitlePath != other.TitlePath ||
             OpenError != other.OpenError ||
             RefreshError != other.RefreshError ||
-            Sort != other.Sort;
+            Sort != other.Sort ||
+            MarkCount != other.MarkCount ||
+            HiddenMarkCount != other.HiddenMarkCount;
 
         public bool SameVisibleWindow(Snapshot other) =>
             Top == other.Top &&
@@ -68,6 +73,9 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
         new(
             pane.VisibleListing,
             pane.ContentVersion,
+            pane.MarkVersion,
+            pane.MarkCount,
+            pane.HiddenMarkCount,
             pane.LoadingPath ?? pane.Path,
             pane.OpenError,
             pane.RefreshError,
@@ -96,19 +104,45 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
         }
 
         var entryStartRow = current.HasParent ? 1 : 0;
+        var entryCapacity = Math.Max(0, _canvas.RowCapacity - entryStartRow);
         if (!resetRows && current.SameVisibleWindow(_previous))
         {
             if (current.HasParent && current.ParentHighlight != _previous.ParentHighlight)
                 DrawParentRow(bounds, layout, selected: current.ParentHighlight);
 
-            MoveHighlight(bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, entryStartRow, _previous.Highlight, current.Highlight);
+            if (current.MarkVersion == _previous.MarkVersion)
+            {
+                MoveHighlight(bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, entryStartRow, _previous.Highlight, current.Highlight);
+                return;
+            }
+
+            if (current.MarkVersion == _previous.MarkVersion + 1 && pane.LastSingleToggledRow is int toggledIndex)
+            {
+                var visibleEnd = pane.Top + entryCapacity;
+                if (toggledIndex >= pane.Top && toggledIndex < visibleEnd)
+                    DrawEntry(bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, toggledIndex, entryStartRow + (toggledIndex - pane.Top), selected: toggledIndex == current.Highlight);
+
+                if (_previous.Highlight is int oldIndex && oldIndex != toggledIndex && oldIndex != current.Highlight)
+                    DrawEntry(bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, oldIndex, entryStartRow + (oldIndex - pane.Top), selected: false);
+                if (current.Highlight is int nextIndex && nextIndex != toggledIndex && nextIndex != _previous.Highlight)
+                    DrawEntry(bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, nextIndex, entryStartRow + (nextIndex - pane.Top), selected: true);
+                return;
+            }
+
+            // Mass mark/clear or coalesced changes: redraw only visible entry rows.
+            var visible = Math.Min(entryCapacity, pane.EntryCount - pane.Top);
+            for (var i = 0; i < visible; i++)
+            {
+                var index = pane.Top + i;
+                DrawEntry(bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, index, entryStartRow + i, selected: index == current.Highlight);
+            }
+
             return;
         }
 
         if (current.HasParent && (resetRows || current.ParentHighlight != _previous.ParentHighlight))
             DrawParentRow(bounds, layout, selected: current.ParentHighlight);
 
-        var entryCapacity = Math.Max(0, _canvas.RowCapacity - entryStartRow);
         var visibleCount = Math.Min(entryCapacity, pane.EntryCount - pane.Top);
         for (var i = 0; i < visibleCount; i++)
         {
@@ -166,7 +200,7 @@ internal sealed class DirectoryPaneRenderer(View view, DirectoryPane pane, Termi
             return;
 
         var entry = pane.EntryAt(index);
-        var parts = DirectoryPaneFormatter.FormatRowParts(entry, layout, timeZone, ref cachedUtcMinute, ref cachedDate);
+        var parts = DirectoryPaneFormatter.FormatRowParts(entry, layout, timeZone, ref cachedUtcMinute, ref cachedDate, pane.IsMarked(entry));
         var nameAttribute = selected ? theme.Cursor : theme.GetEntryAttribute(entry.Entry);
         _canvas.DrawEntryRow(bounds, row, layout, parts, nameAttribute, selected);
     }

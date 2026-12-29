@@ -34,25 +34,40 @@ internal static class BranchReconciler
         }
     }
 
-    /// <summary>
-    /// Applies a rename or move to the tree. If the root itself is inside OldPath, rewrites the whole tree.
-    /// If a child branch moved to a different parent directory, detaches it from its old parent so reconciliation
-    /// never confuses its new name with a sibling under the old parent.
-    /// </summary>
-    public static bool ApplyPathRename(BranchNode root, PathRename rename, out bool structureChanged)
+    public static bool ApplyPathRewrites(BranchNode root, PathRewriteIndex index)
     {
-        if (PathComparison.TryRewritePrefix(root.Path, rename.OldPath, rename.NewPath, out _))
+        if (index.TryRewrite(root.Path, out var newRoot))
+            return root.RewritePaths(root.Path, newRoot);
+
+        return RewriteChildren(root, index);
+    }
+
+    private static bool RewriteChildren(BranchNode parent, PathRewriteIndex index)
+    {
+        var changed = false;
+        foreach (var child in parent.Children)
         {
-            structureChanged = false;
-            return root.RewritePaths(rename.OldPath, rename.NewPath);
+            if (!child.IsAttached)
+                continue;
+
+            if (!index.TryGetDestination(child.Path, out var destination))
+            {
+                changed |= RewriteChildren(child, index);
+                continue;
+            }
+
+            if (PathComparison.GetParentPath(destination) == PathComparison.Normalize(parent.Path))
+                changed |= child.RewritePaths(child.Path, destination);
+            else
+            {
+                child.CancelAndDetach();
+                changed = true;
+            }
         }
 
-        var oldParent = PathComparison.GetParentPath(rename.OldPath);
-        var newParent = PathComparison.GetParentPath(rename.NewPath);
-        var sameParent = oldParent is not null && newParent is not null && oldParent == newParent;
-
-        structureChanged = ApplyRenameToChildren(root, rename, sameParent);
-        return structureChanged;
+        if (changed)
+            parent.Children.RemoveAll(static child => !child.IsAttached);
+        return changed;
     }
 
     public static bool TryReconcileNode(
@@ -140,30 +155,5 @@ internal static class BranchReconciler
 
             node.InsertChild(child);
         }
-    }
-
-    private static bool ApplyRenameToChildren(BranchNode parent, PathRename rename, bool sameParent)
-    {
-        if (parent.Listing is null || !PathComparison.IsSameOrDescendant(rename.OldPath, parent.Path))
-            return false;
-
-        var suffix = PathComparison.Normalize(rename.OldPath)[PathComparison.Normalize(parent.Path).Length..].TrimStart('\\');
-        var separator = suffix.IndexOf('\\');
-        var name = separator < 0 ? suffix : suffix[..separator];
-        if (parent.Listing.FindEntryIndex(name) is not int index || parent.FindChild(index) is not { } child)
-            return false;
-
-        if (separator >= 0)
-            return ApplyRenameToChildren(child, rename, sameParent);
-
-        if (PathComparison.Normalize(child.Path) != PathComparison.Normalize(rename.OldPath))
-            return false;
-
-        if (sameParent)
-            return child.RewritePaths(rename.OldPath, rename.NewPath);
-
-        child.CancelAndDetach();
-        parent.RemoveChild(child);
-        return true;
     }
 }

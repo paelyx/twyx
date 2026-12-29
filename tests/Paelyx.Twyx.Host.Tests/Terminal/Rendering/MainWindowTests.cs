@@ -426,6 +426,17 @@ public class MainWindowTests : IDisposable
             while (_posted.Count > 0)
                 _posted.Dequeue()();
             CompareFrame(); // sorted rows + restored selection match full redraw
+            var layout = PaneLayout.Create(_window.Viewport, showKeyHints: true);
+            foreach (var (pane, bounds) in new[] { (_session.Left, layout.Left), (_session.Right, layout.Right) })
+            {
+                var header = DirectoryPaneFormatter.Header(pane, bounds.Width);
+                foreach (var segment in header.Columns)
+                {
+                    var sorted = segment.Text.Contains('↑') || segment.Text.Contains('↓');
+                    AssertSpanAttribute(Buffer.Contents!, bounds.Y, bounds.X + segment.Offset, segment.Text.Length,
+                        sorted ? TerminalTheme.Default.Accent : TerminalTheme.Default.Title);
+                }
+            }
         }
 
         // Resize across column visibility breakpoints and move cursor
@@ -574,7 +585,10 @@ public class MainWindowTests : IDisposable
         // "▾ " (2 cols) uses theme.Text
         AssertSpanAttribute(cells, y0, nameStartX, 2, theme.Text);
         // Folder name + '\' is clipped/measured in columns and uses theme.Directory, followed by "  " + label in theme.Text
-        var parts = DirectoryPaneFormatter.FormatRowParts(_session.Left.EntryAt(0), cols, TimeZoneInfo.Local);
+        var cachedUtcMinute = long.MinValue;
+        var cachedDate = "";
+        var parts = DirectoryPaneFormatter.FormatRowParts(_session.Left.EntryAt(0), cols, TimeZoneInfo.Local,
+            ref cachedUtcMinute, ref cachedDate);
         var prefixCols = TerminalText.MeasureColumns(parts.Prefix);
         var dirNameCols = TerminalText.MeasureColumns(parts.Name);
         var tailCols = TerminalText.MeasureColumns(parts.Label);
@@ -659,6 +673,89 @@ public class MainWindowTests : IDisposable
             customTheme.HiddenDirectory);
         AssertSpanAttribute(cells, row: 4, startX: layout.Right.X + rightCols.NameX, length: "src\\".Length, customTheme.Directory);
         AssertSpanAttribute(cells, row: 5, startX: layout.Right.X + rightCols.NameX, length: "Program.cs".Length, customTheme.Source);
+    }
+
+    [Fact]
+    public async Task Draw_MarkingTouchesOnlyAffectedRowsAndHeaderAndMatchesFullRedrawAcrossScrollAndResize()
+    {
+        var created = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+        var root = new DirectoryListing(
+        [
+            new("Sub", true, created, null),
+            new("alpha.txt", false, created, 100),
+            new("beta.txt", false, created, 200),
+            new("gamma.txt", false, created, 300),
+            new("delta.txt", false, created, 400),
+            new("epsilon.txt", false, created, 500)
+        ]);
+        await Prepare(root, width: 140, height: 10);
+        var layout = PaneLayout.Create(new Rectangle(0, 0, 140, 10), showKeyHints: true);
+
+        // Space toggles row 0 (y=3) -> touches ONLY header (y=1) and row 0 (y=3)!
+        await Step(ToggleMark,
+            new Rectangle(layout.Left.X, 1, layout.Left.Width, 1),
+            new Rectangle(layout.Left.X, 3, layout.Left.Width, 1));
+        Buffer.Contents![3, layout.Left.X].Grapheme.Should().Be("*");
+
+        // Shift+Down on row 0 unmarks row 0 and moves cursor to row 1 -> touches ONLY header (y=1) and rows 0..1 (y=3..4)
+        await Step(ToggleMarkAndAdvance,
+            new Rectangle(layout.Left.X, 1, layout.Left.Width, 1),
+            new Rectangle(layout.Left.X, 3, layout.Left.Width, 2));
+        Buffer.Contents![3, layout.Left.X].Grapheme.Should().NotBe("*");
+
+        // Shift+Down marks alpha.txt and moves to beta.txt; check * remains visible when highlight leaves alpha.txt
+        await Step(ToggleMarkAndAdvance,
+            new Rectangle(layout.Left.X, 1, layout.Left.Width, 1),
+            new Rectangle(layout.Left.X, 4, layout.Left.Width, 2));
+        Buffer.Contents![4, layout.Left.X].Grapheme.Should().Be("*");
+        Buffer.Contents![4, layout.Left.X].Attribute.Should().Be(TerminalTheme.Default.Accent);
+
+        // Shift+Up marks beta.txt (row 2, y=5) and moves cursor back up to alpha.txt (row 1, y=4) -> touches ONLY header and rows 1..2
+        await Step(ToggleMarkAndRetreat,
+            new Rectangle(layout.Left.X, 1, layout.Left.Width, 1),
+            new Rectangle(layout.Left.X, 4, layout.Left.Width, 2));
+        Buffer.Contents![5, layout.Left.X].Grapheme.Should().Be("*");
+        Buffer.Contents![5, layout.Left.X].Attribute.Should().Be(TerminalTheme.Default.Accent);
+
+        // Shift+Up unmarks alpha.txt (row 1, y=4) and moves to Sub (row 0, y=3) -> touches ONLY header and rows 0..1
+        await Step(ToggleMarkAndRetreat,
+            new Rectangle(layout.Left.X, 1, layout.Left.Width, 1),
+            new Rectangle(layout.Left.X, 3, layout.Left.Width, 2));
+        Buffer.Contents![4, layout.Left.X].Grapheme.Should().NotBe("*");
+
+        // Scroll down and back up with Shift+Down / Shift+Up and verify partial redraw matches full redraw
+        await Step(End);
+        await Step(ToggleMarkAndAdvance); // bottom edge
+        await Step(ToggleMarkAndRetreat);
+        await Step(ToggleMarkAndRetreat);
+        await Step(ToggleMarkAndRetreat);
+        await Step(ToggleMarkAndRetreat);
+        await Step(ToggleMarkAndRetreat); // scrolls back up to top
+        await Step(ToggleMarkAndRetreat); // top edge
+
+        // MarkAll and ClearMarks match full redraw cleanly
+        await Step(MarkAll);
+        await Step(End); // scroll with marked rows
+        await Step(Home);
+        await Step(ClearMarks);
+        Buffer.Contents![4, layout.Left.X].Grapheme.Should().NotBe("*");
+
+        // Expand Sub, mark child, collapse Sub -> header displays hidden count across wide and narrow widths
+        await Step(Down); // Sub
+        _reads.Enqueue(new DirectoryListing([new("nested.txt", false, created, 10)]));
+        await Step(Expand);
+        CompleteRead();
+        await Step(Down); // nested.txt
+        await Step(ToggleMark);
+        await Step(Up); // Sub
+        await Step(ToggleMark);
+        await Step(Collapse);
+
+        foreach (var width in new[] { 90, 60, 40, 28, 20, 140 })
+        {
+            Resize(width, 10);
+            CompareFrame();
+        }
     }
 
     private static void AssertSpanAttribute(Cell[,] cells, int row, int startX, int length, Attribute expected)

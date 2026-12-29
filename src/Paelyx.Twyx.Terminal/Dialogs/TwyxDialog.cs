@@ -18,6 +18,7 @@ internal abstract class TwyxDialog : Dialog
     private static readonly Rectangle DefaultScreen = new(0, 0, 80, 24);
     private static readonly HashSet<FileCommand> EmptyCommands = [];
 
+    private readonly FillPair _frameFill;
     private List<(int Row, string Text)> _messageCaptions = [];
     private int _nestedModalDepth;
     private bool _closeRequested;
@@ -26,8 +27,8 @@ internal abstract class TwyxDialog : Dialog
     protected TerminalSettings Settings { get; }
     protected IReadOnlySet<FileCommand> AvailableCommands { get; }
     protected virtual bool AllowHelpDialog => true;
+    protected virtual bool AllowListCloseConfirm => true;
     protected bool IsNestedModalOpen => _nestedModalDepth > 0;
-    protected bool IsCloseRequested => _closeRequested;
 
     protected TwyxDialog(
         string title,
@@ -48,18 +49,16 @@ internal abstract class TwyxDialog : Dialog
         // Remove built-in Dialog/Runnable Enter/Space bindings so all dialog actions come solely from Settings.KeyBindings.
         KeyBindings.Clear();
 
-        var theme = TerminalTheme.Default;
-        SetScheme(new Scheme
-        {
-            Normal = theme.Text,
-            HotNormal = theme.Title,
-            Focus = theme.Cursor,
-            HotFocus = theme.Cursor,
-            Active = theme.Cursor,
-            Editable = theme.Text,
-            Highlight = theme.Cursor
-        });
-        Border.GetOrCreateView().SetScheme(new Scheme { Normal = theme.Frame, Focus = theme.Title });
+        SetScheme(DialogTheme.Window);
+        Border.GetOrCreateView().SetScheme(DialogTheme.Border);
+        _frameFill = new FillPair(new SolidFill(DialogTheme.Frame.Foreground), new SolidFill(DialogTheme.Frame.Background));
+    }
+
+    protected override bool OnRenderingLineCanvas()
+    {
+        // Terminal.Gui uses the border's normal color for top-level titles and resets the fill while drawing the border.
+        LineCanvas.Fill = _frameFill;
+        return base.OnRenderingLineCanvas();
     }
 
     protected static int ComputeWidth(IApplication app, int preferredMax, int minWidth)
@@ -77,7 +76,7 @@ internal abstract class TwyxDialog : Dialog
     protected int AddField(string caption, int row, View value)
     {
         var label = new Label { X = 1, Y = row, Text = caption };
-        label.SetScheme(new Scheme { Normal = TerminalTheme.Default.Accent });
+        label.SetScheme(DialogTheme.Caption);
         value.X = caption.Length + 2;
         value.Y = row;
         value.Width = Dim.Fill(1);
@@ -87,6 +86,7 @@ internal abstract class TwyxDialog : Dialog
 
     protected void ConfigureTextField(TextField input)
     {
+        input.SetScheme(DialogTheme.Input);
         // Keep native text editing keys, but remove built-in Enter->Accept so submit uses Settings.KeyBindings.
         input.KeyBindings.Remove(Key.Enter);
         input.KeyDown += HandleFocusedControlKeyDown;
@@ -131,19 +131,62 @@ internal abstract class TwyxDialog : Dialog
         protected override bool OnKeyDown(Key key) => _handleKey(key) || base.OnKeyDown(key);
     }
 
-    protected void AddActionButton(Button button)
+    protected ListView CreateScrollableList(IReadOnlyList<string> lines)
+    {
+        var list = new DialogListView(HandleListViewKeyDown) { CanFocus = true };
+        list.SetScheme(DialogTheme.List);
+        list.SetSource(new ObservableCollection<string>(lines));
+        return list;
+    }
+
+    protected bool CanReviewPaths(ListView list, Button action) =>
+        list.Viewport is { Height: > 0, Width: > 0 } &&
+        action.Frame.Left >= 0 && action.Frame.Right <= action.SuperView!.Viewport.Width &&
+        (App?.Driver?.Screen is not { } screen || (screen.Width >= Frame.Width && screen.Height >= Frame.Height));
+
+    protected void AddPageButtons(Button previous, Button next, int row)
+    {
+        previous.X = Pos.AnchorEnd(21);
+        next.X = Pos.AnchorEnd(11);
+        foreach (var button in new[] { previous, next })
+        {
+            button.Y = row;
+            ConfigureButton(button);
+            Add(button);
+        }
+    }
+
+    private static void ConfigureButton(Button button)
     {
         // Remove built-in Enter/Space bindings so button activation uses Settings.KeyBindings.
         button.KeyBindings.Clear();
 
         // None keeps the spacing below and between buttons that MessageOverhead accounts for.
         button.ShadowStyle = ShadowStyles.None;
+        button.SetScheme(DialogTheme.Button);
+    }
+
+    protected void AddActionButton(Button button, TextField? submitField = null)
+    {
+        ConfigureButton(button);
         AddButton(button);
         ClearAncestorKeyBindings(button);
 
-        // Dialog marks the last button as default. Only the focused button should look selected.
         button.IsDefault = false;
         DefaultAcceptView = Buttons[0];
+
+        if (submitField is null)
+            return;
+
+        // Show what submitting the field will do without changing the default command.
+        UpdateStyle();
+        submitField.HasFocusChanged += (_, _) => UpdateStyle();
+
+        void UpdateStyle()
+        {
+            button.SetScheme(submitField.HasFocus ? DialogTheme.PrimaryButton : DialogTheme.Button);
+            button.SetNeedsDraw();
+        }
     }
 
     private void ClearAncestorKeyBindings(View view)
@@ -172,10 +215,7 @@ internal abstract class TwyxDialog : Dialog
         }
         else
         {
-            var list = new DialogListView(HandleListViewKeyDown) { CanFocus = true };
-            list.SetScheme(GetScheme() with { Active = TerminalTheme.Default.Text });
-            list.SetSource(new ObservableCollection<string>(wrappedLines));
-            message = list;
+            message = CreateScrollableList(wrappedLines);
         }
 
         message.X = 1;
@@ -227,7 +267,7 @@ internal abstract class TwyxDialog : Dialog
             if (message is ListView { HasFocus: true } list && list.SelectedItem == row)
                 continue;
 
-            message.SetAttribute(TerminalTheme.Default.Accent);
+            message.SetAttribute(DialogTheme.Title);
             message.AddStr(0, row - viewport.Top, caption);
         }
     }
@@ -411,6 +451,9 @@ internal abstract class TwyxDialog : Dialog
             case KeyAction.ListClose:
                 if (MostFocused is ListView)
                 {
+                    if (!AllowListCloseConfirm)
+                        return true;
+
                     if (DefaultAcceptView is Button defaultButton)
                         defaultButton.InvokeCommand(Command.Accept);
                     else
@@ -429,7 +472,8 @@ internal abstract class TwyxDialog : Dialog
         if (MostFocused is not Button focused)
             return false;
 
-        var buttons = Buttons;
+        var buttons = Buttons.Concat(SubViews.OfType<Button>())
+            .Where(button => button.Visible && button.Enabled).ToArray();
         var index = Array.IndexOf(buttons, focused);
         if (index < 0)
             return false;

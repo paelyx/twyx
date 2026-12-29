@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
 namespace Paelyx.Twyx.FileSystem.Interop;
@@ -22,9 +23,12 @@ internal static class FileIdentity
             Win32Constants.FileFlagBackupSemantics | Win32Constants.FileFlagOpenReparsePoint,
             0);
 
-    public static bool TryGet(string path, out FileObjectId id)
+    public static bool TryGet(string path, out FileObjectId id) => TryGet(path, out id, out _);
+
+    public static bool TryGet(string path, out FileObjectId id, out int openError)
     {
         using var handle = OpenForInspection(path);
+        openError = handle.IsInvalid ? Marshal.GetLastPInvokeError() : 0;
         if (handle.IsInvalid)
         {
             id = default;

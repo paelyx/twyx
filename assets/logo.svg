@@ -1,7 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80" role="img" aria-labelledby="title">
   <title id="title">Twyx — dual-pane logo</title>
-  <g fill="none" stroke="#a9a0ff" stroke-width="3" stroke-linejoin="round">
-    <path d="M5 10H36L50 40L36 70H5L20 40Z"/>
-    <path d="M95 10H64L50 40L64 70H95L80 40Z"/>
+  <g fill="none" stroke="#F4E3A1" stroke-width="3" stroke-linejoin="round">
+    <path d="M14 10 H32 Q36.5 10 38.75 15 L61.25 65 Q63.5 70 68 70 H86
+             Q92.7 70 90 64 L81 44 Q79.2 40 81 36 L90 16 Q92.7 10 86 10
+             H68 Q63.5 10 61.25 15 L38.75 65 Q36.5 70 32 70 H14
+             Q7.3 70 10 64 L19 44 Q20.8 40 19 36 L10 16 Q7.3 10 14 10 Z"/>
   </g>
 </svg>

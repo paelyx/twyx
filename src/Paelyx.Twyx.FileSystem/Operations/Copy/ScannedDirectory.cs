@@ -20,11 +20,10 @@ internal sealed record ScannedDirectory(
 
         while (chain.TryPop(out var dir))
         {
-            var error = guard.Hold(dir.FullPath, out var actual);
-            if (error == FileOperationErrorCode.None && !FileIdentity.SameId(dir.Id, actual))
-                error = FileOperationErrorCode.VerificationMismatch;
+            var error = guard.HoldExpected(dir.FullPath, dir.Id, out var invalidated);
             if (error != FileOperationErrorCode.None)
-                return FileOperationResult.Failure(kind, error, sourcePath: dir.FullPath, failedPhase: phase);
+                return FileOperationResult.Failure(kind, error, sourcePath: dir.FullPath, failedPhase: phase)
+                    .WithInvalidatedSource(invalidated ? dir.FullPath : null, dir.Parent is null);
         }
 
         return null;

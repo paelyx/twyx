@@ -1,6 +1,7 @@
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Navigation.Refresh;
 using Paelyx.Twyx.Application.Operations;
+using Paelyx.Twyx.Application.Operations.Batch;
 using Paelyx.Twyx.Terminal.Dialogs;
 using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Settings;
@@ -52,8 +53,6 @@ internal sealed class OperationCoordinator : IDisposable
         _runner = new FileOperationRunner(post, HandleProgress, HandleCompleted);
         _window.DriveSelectionChanged += OnDriveSelectionChanged;
     }
-
-    public bool IsOperationRunning => _runner.IsRunning;
 
     public void HandleCommand(FileCommand command)
     {
@@ -167,7 +166,7 @@ internal sealed class OperationCoordinator : IDisposable
                 return;
 
             ctx = new RenameContext(
-                pane.CaptureAnchor(),
+                _session.CaptureOperationAnchor(),
                 selected.ParentPath,
                 selected.FullPath,
                 selected.Entry.Name,
@@ -206,7 +205,7 @@ internal sealed class OperationCoordinator : IDisposable
                 return;
 
             var targetDir = pane.SelectedEntry?.ParentPath ?? pane.Path;
-            ctx = new CreateItemContext(pane.CaptureAnchor(), targetDir, kind);
+            ctx = new CreateItemContext(_session.CaptureOperationAnchor(), targetDir, kind);
         }
 
         string? submitted = null;
@@ -230,16 +229,16 @@ internal sealed class OperationCoordinator : IDisposable
 
     private void StartTransferFlow(FileOperationKind kind)
     {
-        var active = _session.Active;
-        var inactive = _session.Inactive;
-        if (!active.IsReadyForEntryOperation || !inactive.IsReadyForDirectoryOperation)
+        var (plan, batch) = FileOperationWorkflow.PlanTransfer(_session, kind);
+        if (batch is not null)
+        {
+            StartBatchTransferFlow(batch);
+            return;
+        }
+
+        if (plan is null)
             return;
 
-        if (active.SelectedEntry is not { } selected)
-            return;
-
-        var fixedBaseDir = inactive.Path;
-        var anchor = active.CaptureAnchor();
         var title = kind == FileOperationKind.Copy ? "Copy" : "Move";
 
         string? resolvedDestination = null;
@@ -249,8 +248,8 @@ internal sealed class OperationCoordinator : IDisposable
                 _app,
                 title,
                 title,
-                selected.FullPath,
-                fixedBaseDir,
+                plan.SourcePath,
+                plan.BaseDestinationDirectory,
                 _operations.ProbePath,
                 _post,
                 _settings,
@@ -268,28 +267,115 @@ internal sealed class OperationCoordinator : IDisposable
 
         TryStartOperation(
             kind,
-            (report, token) => kind == FileOperationKind.Copy
-                ? _operations.Copy(selected.FullPath, resolvedDestination, report, token)
-                : _operations.Move(selected.FullPath, resolvedDestination, report, token),
-            new OperationContext(anchor),
+            (report, token) => FileOperationWorkflow.ExecuteTransfer(_operations, kind, plan.SourcePath, resolvedDestination, report, token),
+            new OperationContext(plan.Anchor),
+            initialProgress);
+    }
+
+    private void StartBatchTransferFlow(BatchSelection selection)
+    {
+        var kind = selection.Kind;
+        BatchTransferPlan? confirmedPlan = null;
+        _modals.Run(() =>
+        {
+            confirmedPlan = BatchTransferDialog.Show(
+                _app,
+                _session.ReconcileInvalidatedMarks,
+                selection,
+                _operations,
+                _post,
+                _settings,
+                _availableCommands);
+        });
+
+        if (confirmedPlan is null)
+            return;
+
+        var initialProgress = new FileOperationProgress(
+            kind,
+            FileOperationPhase.Scanning,
+            confirmedPlan.Targets[0].Target.RootMark.Name,
+            IsIndeterminate: true,
+            CanCancel: true,
+            BatchCurrentTarget: 1,
+            BatchTotalTargets: confirmedPlan.Targets.Count);
+
+        TryStartOperation(
+            kind,
+            (report, token) => BatchOperationExecutor.ExecuteTransfer(confirmedPlan, _operations, report, token),
+            new OperationContext(selection.Anchor),
             initialProgress);
     }
 
     private void StartDeletion(FileOperationKind kind)
     {
-        var active = _session.Active;
-        if ((kind == FileOperationKind.Recycle && _recycleBin is null) ||
-            !active.IsReadyForEntryOperation || active.SelectedEntry is not { } selected)
+        var (plan, batch) = FileOperationWorkflow.PlanDeletion(_session, kind, _recycleBin is not null);
+        if (batch is not null)
+        {
+            StartBatchDeletion(batch);
+            return;
+        }
+
+        if (plan is null)
             return;
 
         ClearStatusTimer();
         if (_runner.TryStart(
                 kind,
-                (_, token) => _operations.PrepareDeletion(selected.FullPath, selected.Entry.IsDirectory, kind, token),
+                (_, token) => FileOperationWorkflow.PrepareDeletion(_operations, plan, token),
                 out var id,
                 new FileOperationProgress(kind, FileOperationPhase.Scanning, IsIndeterminate: true, CanCancel: true)))
         {
-            _contexts[id] = new OperationContext(active.CaptureAnchor());
+            _contexts[id] = new OperationContext(plan.Anchor);
+        }
+    }
+
+    private void StartBatchDeletion(BatchSelection selection)
+    {
+        var kind = selection.Kind;
+        ClearStatusTimer();
+        if (_runner.TryStart(
+                kind,
+                (report, token) => BatchDeletionPreparer.Prepare(selection.Prepare(token), _operations, report, token),
+                out var id,
+                new FileOperationProgress(
+                    kind,
+                    FileOperationPhase.Scanning,
+                    IsIndeterminate: true,
+                    CanCancel: true)))
+        {
+            _contexts[id] = new OperationContext(selection.Anchor);
+        }
+    }
+
+    private void ConfirmBatchDeletion(BatchDeletionPlan plan, OperationContext context)
+    {
+        if (_disposed || _exitPending)
+            return;
+
+        var confirmed = false;
+        _modals.Run(() => confirmed = BatchDeleteDialog.Show(_app, plan, _settings, _availableCommands));
+        if (!confirmed)
+            return;
+
+        var kind = plan.Snapshot.Kind;
+        var isRecycle = kind == FileOperationKind.Recycle;
+        var initial = new FileOperationProgress(
+            kind,
+            isRecycle ? FileOperationPhase.Recycling : FileOperationPhase.Scanning,
+            plan.Targets[0].Target.RootMark.Name,
+            IsIndeterminate: true,
+            CanCancel: !isRecycle || plan.Targets.Count > 1,
+            BatchCurrentTarget: 1,
+            BatchTotalTargets: plan.Targets.Count);
+
+        if (_runner.TryStart(
+                kind,
+                (report, token) => BatchOperationExecutor.ExecuteDeletion(plan, _operations, _recycleBin, report, token),
+                out var id,
+                initial))
+        {
+            _contexts[id] = context;
         }
     }
 
@@ -328,9 +414,7 @@ internal sealed class OperationCoordinator : IDisposable
 
         if (_runner.TryStart(
                 kind,
-                (report, token) => recycle
-                    ? _recycleBin!.Recycle(target, token)
-                    : _operations.DeletePermanently(target, report, token),
+                (report, token) => FileOperationWorkflow.ExecuteDeletion(_operations, _recycleBin, kind, target, report, token),
                 out var id,
                 initial))
         {
@@ -397,15 +481,39 @@ internal sealed class OperationCoordinator : IDisposable
             return;
         }
 
-        if (result.RefreshPlan is { } plan)
+        if (result.PreparedBatchDeletion is { } batchPlan)
         {
-            var enrichedPlan = ctx?.Anchor is not null && plan.OriginAnchor is null
-                ? plan with { OriginAnchor = ctx.Anchor }
-                : plan;
-            _ = _session.RefreshAfterOperationAsync(enrichedPlan);
+            if (!_exitPending && ctx is not null)
+                _modals.EnqueueOrRun(() => ConfirmBatchDeletion(batchPlan, ctx));
+            TryFinishExit();
+            return;
         }
 
-        if (IsCleanSuccessOrCancellation(result))
+        if (result.BatchResult is { } batchResult)
+        {
+            _session.ApplyBatchMarkReconciliation(batchResult);
+            if (FileOperationWorkflow.BuildRefreshPlan(result, ctx?.Anchor) is { } batchRefreshPlan)
+                _ = _session.RefreshAfterOperationAsync(batchRefreshPlan);
+
+            if (batchResult.AllSucceeded || (batchResult.IsCleanCancellation && batchResult.NotStartedCount == 0))
+            {
+                ShowTransientStatus(OperationMessageFormatter.FormatBatchSuccessStatus(batchResult));
+                TryFinishExit();
+                return;
+            }
+
+            _modals.EnqueueOrRun(() =>
+            {
+                _modals.Run(() => MessageDialog.ShowBatch(_app, batchResult, _settings, _availableCommands));
+                TryFinishExit();
+            });
+            return;
+        }
+
+        if (FileOperationWorkflow.BuildRefreshPlan(result, ctx?.Anchor) is { } enrichedPlan)
+            _ = _session.RefreshAfterOperationAsync(enrichedPlan);
+
+        if (FileOperationWorkflow.IsCleanSuccessOrCancellation(result))
         {
             ShowTransientStatus(OperationMessageFormatter.FormatSuccessStatus(result));
             TryFinishExit();
@@ -425,14 +533,6 @@ internal sealed class OperationCoordinator : IDisposable
             TryFinishExit();
         });
     }
-
-    private static bool IsCleanSuccessOrCancellation(FileOperationResult result) =>
-        result.Succeeded ||
-        (result.Cancelled &&
-         result.ErrorCode == FileOperationErrorCode.Cancelled &&
-         result.DeletedCount == 0 &&
-         result.RemainingPaths is null &&
-         result.CleanupFailedPath is null);
 
     private bool TryEnqueueInlineRetry(FileOperationKind kind, OperationContext? ctx)
     {

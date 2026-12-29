@@ -42,7 +42,7 @@ public static class TerminalApp
         using var wakeup = new UiWakeup();
         var useConsole = OperatingSystem.IsWindows() && !Console.IsInputRedirected;
         using var app = useConsole
-            ? TerminalGuiFactory.Create(new AnsiComponentFactory(new ConsoleInput(wakeup.Signal), new PaneOutput(theme)))
+            ? TerminalGuiFactory.Create(new ConsoleComponentFactory(wakeup.Signal, theme))
             : GuiApplication.Create();
 
         app.AnsiStartupGate = new();

@@ -14,7 +14,9 @@ internal static class MoveEngine
         string sourcePath,
         string destinationPath,
         Action<FileOperationProgress> reportProgress,
-        CancellationToken token)
+        CancellationToken token,
+        bool? expectedDirectory = null,
+        FileObjectId? expectedSource = null)
     {
         token.ThrowIfCancellationRequested();
 
@@ -26,11 +28,23 @@ internal static class MoveEngine
         if (precheck is not null)
             return precheck;
 
+        if ((expectedDirectory is { } directory && sourceInspection.IsDirectory != directory) ||
+            (expectedSource is { } expected && !FileIdentity.SameId(expected, sourceId)))
+        {
+            return FileOperationResult.Failure(
+                FileOperationKind.Move,
+                FileOperationErrorCode.VerificationMismatch,
+                sourcePath: displaySource,
+                targetPath: displayDest,
+                sourceInvalidated: true);
+        }
+
         token.ThrowIfCancellationRequested();
 
         var sourceParent = PathComparison.GetParentPath(displaySource)!;
         var destParent = PathComparison.GetParentPath(displayDest)!;
 
+        var refreshDestination = GetRefreshDestination(parents, destParent, displayDest);
         reportProgress(new FileOperationProgress(
             FileOperationKind.Move,
             FileOperationPhase.Moving,
@@ -42,13 +56,20 @@ internal static class MoveEngine
         using (var source = FileIdentity.OpenForRename(displaySource))
         {
             if (source.IsInvalid)
-                return Win32ErrorMapper.MapFailure(FileOperationKind.Move, Marshal.GetLastPInvokeError(), displaySource, displayDest, FileOperationPhase.Moving);
+            {
+                var error = Marshal.GetLastPInvokeError();
+                return Win32ErrorMapper.MapFailure(FileOperationKind.Move, error, displaySource, displayDest, FileOperationPhase.Moving)
+                    with
+                { SourceInvalidated = Win32ErrorMapper.IsMissing(error) };
+            }
 
-            if (!FileIdentity.TryGetFromHandle(source, out var actual) || !FileIdentity.SameId(sourceId, actual) ||
+            var identified = FileIdentity.TryGetFromHandle(source, out var actual);
+            if (!identified || !FileIdentity.SameId(sourceId, actual) ||
                 ((actual.Attributes & Win32Constants.FileAttributeDirectory) != 0) != sourceInspection.IsDirectory ||
                 !DirectoryGuard.IsSupported(displaySource, actual))
                 return FileOperationResult.Failure(FileOperationKind.Move, FileOperationErrorCode.VerificationMismatch,
-                    sourcePath: displaySource, targetPath: displayDest, failedPhase: FileOperationPhase.Moving);
+                    sourcePath: displaySource, targetPath: displayDest, failedPhase: FileOperationPhase.Moving,
+                    sourceInvalidated: identified && !FileIdentity.SameId(sourceId, actual));
 
             moveErr = Kernel32.RenameWithoutReplace(source, displayDest);
         }
@@ -62,7 +83,7 @@ internal static class MoveEngine
                 refreshPlan: new OperationRefreshPlan(
                     [sourceParent, destParent],
                     SelectionKind: RefreshSelectionKind.KeepPositionAfterRemoval,
-                    RenamedPath: new PathRename(displaySource, displayDest)));
+                    RenamedPath: new PathRename(displaySource, refreshDestination)));
         }
 
         if (moveErr != Win32Constants.ErrorNotSameDevice)
@@ -71,6 +92,12 @@ internal static class MoveEngine
         // Confirmed cross-volume boundary.
         return ExecuteCrossVolumeMove(displaySource, displayDest, sourceInspection.IsDirectory, reportProgress, token, expectedSource: sourceId);
     }
+
+    // Keep the confirmed path for I/O. Only use the held directory's spelling for pane reconciliation.
+    private static string GetRefreshDestination(DirectoryGuard parents, string parent, string destination) =>
+        parents.GetFinalPath() is { } stored && PathComparison.AreEqual(stored, parent)
+            ? Path.Combine(stored, Path.GetFileName(destination))
+            : destination;
 
     internal static FileOperationResult ExecuteCrossVolumeMove(
         string displaySource,
@@ -102,8 +129,16 @@ internal static class MoveEngine
         beforeVerificationHook?.Invoke(snapshot);
 
         using var parents = new DirectoryGuard();
-        if (parents.HoldChain(sourceParent, expected: snapshot.SourceParentId) != FileOperationErrorCode.None)
-            return StopBeforeRemoval(snapshot, displaySource, displayDest, sourceParent, destParent, sourceParent, MoveStopReason.SourceChanged);
+        var parentError = parents.HoldChain(sourceParent, out var currentParent);
+        if (parentError != FileOperationErrorCode.None || !FileIdentity.SameId(snapshot.SourceParentId, currentParent))
+        {
+            // Only inspect the root through a safe parent chain, even if the parent itself changed.
+            var invalidated = parentError == FileOperationErrorCode.None
+                ? MoveSnapshotVerifier.IsSourceRootInvalidated(snapshot)
+                : Win32ErrorMapper.IsMissing(parents.OpenError) || parentError == FileOperationErrorCode.UnsupportedReparsePoint;
+            return StopBeforeRemoval(snapshot, displaySource, displayDest, sourceParent, destParent, sourceParent,
+                MoveStopReason.SourceChanged, invalidatedSource: invalidated ? displaySource : null);
+        }
 
         if (parents.HoldChain(destParent, expected: snapshot.DestinationParentId) != FileOperationErrorCode.None)
         {
@@ -121,7 +156,8 @@ internal static class MoveEngine
         if (treeVerifyFailure is not null)
             return treeVerifyFailure;
 
-        return VerifyAndRemoveOriginals(snapshot, displaySource, displayDest, sourceParent, destParent, reportProgress, token);
+        return VerifyAndRemoveOriginals(snapshot, displaySource, displayDest, sourceParent, destParent,
+            GetRefreshDestination(parents, destParent, displayDest), reportProgress, token);
     }
 
     private static FileOperationResult? VerifySnapshotTrees(
@@ -141,10 +177,11 @@ internal static class MoveEngine
 
         try
         {
-            if (MoveSnapshotVerifier.FindMismatch(snapshot, destination: false, token) is { } sourceMismatch)
-                return StopBeforeRemoval(snapshot, displaySource, displayDest, sourceParent, destParent, sourceMismatch, MoveStopReason.SourceChanged);
+            if (MoveSnapshotVerifier.FindMismatch(snapshot, destination: false, token, out var invalidated) is { } sourceMismatch)
+                return StopBeforeRemoval(snapshot, displaySource, displayDest, sourceParent, destParent, sourceMismatch,
+                    MoveStopReason.SourceChanged, invalidated);
 
-            if (MoveSnapshotVerifier.FindMismatch(snapshot, destination: true, token) is { } destMismatch)
+            if (MoveSnapshotVerifier.FindMismatch(snapshot, destination: true, token, out _) is { } destMismatch)
             {
                 return StopBeforeRemoval(
                     snapshot,
@@ -160,7 +197,8 @@ internal static class MoveEngine
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            return StopBeforeRemoval(snapshot, displaySource, displayDest, sourceParent, destParent, displaySource, reason: null);
+            return StopBeforeRemoval(snapshot, displaySource, displayDest, sourceParent, destParent, displaySource,
+                reason: null, invalidatedSource: MoveSnapshotVerifier.IsSourceRootInvalidated(snapshot) ? displaySource : null);
         }
     }
 
@@ -170,6 +208,7 @@ internal static class MoveEngine
         string displayDest,
         string sourceParent,
         string destParent,
+        string refreshDestination,
         Action<FileOperationProgress> reportProgress,
         CancellationToken token)
     {
@@ -181,12 +220,12 @@ internal static class MoveEngine
         var removedCount = 0;
         var remaining = new List<string>();
         var modifiedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { sourceParent, destParent };
-        var deletedSubtrees = new List<string>();
         var totalVerifyBytes = snapshot.Files.Sum(static f => f.Size);
         long verifiedBytesSoFar = 0;
         MoveStopReason? reason = null;
         var failed = false;
         var wasCancelled = false;
+        string? invalidatedSource = null;
         var failurePhase = FileOperationPhase.Verifying;
         int? failureWin32 = null;
         string? stoppedPath = null;
@@ -220,7 +259,8 @@ internal static class MoveEngine
                 ref dstBuf,
                 reportProgress,
                 token,
-                out var fileWin32);
+                out var fileWin32,
+                out invalidatedSource);
 
             if (verifyResult != VerifiedFileRemovalOutcome.Deleted)
             {
@@ -275,7 +315,7 @@ internal static class MoveEngine
                     break;
                 }
 
-                if (!VerifiedDirectoryRemover.VerifyAndDelete(dir, out var dirWin32))
+                if (!VerifiedDirectoryRemover.VerifyAndDelete(dir, out var dirWin32, out invalidatedSource))
                 {
                     failed = true;
                     failurePhase = FileOperationPhase.RemovingOriginals;
@@ -286,7 +326,6 @@ internal static class MoveEngine
                     break;
                 }
 
-                deletedSubtrees.Add(dir.SourcePath);
                 if (PathComparison.GetParentPath(dir.SourcePath) is { } dirParent)
                     modifiedDirs.Add(dirParent);
 
@@ -312,13 +351,17 @@ internal static class MoveEngine
                 refreshPlan: new OperationRefreshPlan(
                     [.. modifiedDirs],
                     SelectionKind: RefreshSelectionKind.PreserveCurrent,
-                    DeletedPaths: deletedSubtrees.Count > 0 ? deletedSubtrees : null),
+                    DeletedPaths: snapshot.Files.Select(static file => file.SourcePath)
+                        .Concat(snapshot.DirectoriesBottomUp.Select(static dir => dir.SourcePath))
+                        .Take(removedCount).ToArray()),
                 remainingPaths: remaining,
                 deletedCount: removedCount,
                 stoppedPath: stoppedPath,
                 cancelled: wasCancelled,
                 win32Error: failureWin32,
-                failedPhase: failurePhase) with
+                failedPhase: failurePhase,
+                sourceInvalidated: wasCancelled && MoveSnapshotVerifier.IsSourceRootInvalidated(snapshot))
+                .WithInvalidatedSource(invalidatedSource, invalidatedSource == displaySource) with
             { MoveStopReason = reason };
         }
 
@@ -329,7 +372,7 @@ internal static class MoveEngine
             refreshPlan: new OperationRefreshPlan(
                 [sourceParent, destParent],
                 SelectionKind: RefreshSelectionKind.KeepPositionAfterRemoval,
-                RenamedPath: new PathRename(displaySource, displayDest)));
+                RenamedPath: new PathRename(displaySource, refreshDestination)));
     }
 
     private static FileOperationResult StopBeforeRemoval(
@@ -339,7 +382,8 @@ internal static class MoveEngine
         string sourceParent,
         string destParent,
         string stoppedPath,
-        MoveStopReason? reason)
+        MoveStopReason? reason,
+        string? invalidatedSource = null)
     {
         var originals = new List<string>();
         CollectRemaining(originals, snapshot.Files, 0, snapshot.DirectoriesBottomUp, 0);
@@ -352,7 +396,8 @@ internal static class MoveEngine
             remainingPaths: originals,
             stoppedPath: stoppedPath,
             cancelled: reason is null,
-            failedPhase: FileOperationPhase.Verifying) with
+            failedPhase: FileOperationPhase.Verifying)
+            .WithInvalidatedSource(invalidatedSource, invalidatedSource == displaySource) with
         { MoveStopReason = reason };
     }
 

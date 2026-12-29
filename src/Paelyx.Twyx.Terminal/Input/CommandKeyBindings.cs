@@ -1,6 +1,5 @@
 using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
-using Paelyx.Twyx.Application.Navigation;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
 
@@ -277,36 +276,4 @@ public sealed class CommandKeyBindings
         _byContextAndAction.TryGetValue((context, action), out var gestures) && gestures.Length > 0
             ? gestures[0]
             : null;
-
-    public KeyGesture? GetGesture(FileCommand command) =>
-        GetPrimaryGesture(InputContext.Pane, KeyActionCatalog.GetAction(command));
-
-    public KeyGesture? GetGesture(NavigationCommand command) =>
-        GetPrimaryGesture(InputContext.Pane, KeyActionCatalog.GetAction(command));
-
-    public bool TryGetCommand(Key key, out FileCommand command)
-    {
-        if (TryGetAction(InputContext.Pane, key, out var action) &&
-            KeyActionCatalog.GetDescriptor(action).FileCommand is { } fileCommand)
-        {
-            command = fileCommand;
-            return true;
-        }
-
-        command = default;
-        return false;
-    }
-
-    public bool TryGetNavigationCommand(Key key, out NavigationCommand command)
-    {
-        if (TryGetAction(InputContext.Pane, key, out var action) &&
-            KeyActionCatalog.GetDescriptor(action).NavigationCommand is { } navCommand)
-        {
-            command = navCommand;
-            return true;
-        }
-
-        command = default;
-        return false;
-    }
 }

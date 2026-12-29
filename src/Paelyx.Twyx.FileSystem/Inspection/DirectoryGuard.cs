@@ -15,17 +15,24 @@ internal sealed class DirectoryGuard : IDisposable
 
     public FileOperationErrorCode HoldChain(string path, FileObjectId? excluded = null, FileObjectId? expected = null)
     {
+        var error = HoldChain(path, out var id, excluded);
+        return error == FileOperationErrorCode.None && expected is { } parent && !FileIdentity.SameId(parent, id)
+            ? FileOperationErrorCode.VerificationMismatch
+            : error;
+    }
+
+    public FileOperationErrorCode HoldChain(string path, out FileObjectId id, FileObjectId? excluded = null)
+    {
+        id = default;
         var components = new Stack<string>();
         for (string? current = path; !string.IsNullOrEmpty(current); current = PathComparison.GetParentPath(current))
             components.Push(current);
 
         while (components.TryPop(out var component))
         {
-            var error = Hold(component, out var id);
+            var error = Hold(component, out id);
             if (error != FileOperationErrorCode.None)
                 return error;
-            if (components.Count == 0 && expected is { } parent && !FileIdentity.SameId(parent, id))
-                return FileOperationErrorCode.VerificationMismatch;
             if (excluded is { } source && FileIdentity.SameId(source, id))
                 return FileOperationErrorCode.DestinationInsideSource;
         }
@@ -33,7 +40,17 @@ internal sealed class DirectoryGuard : IDisposable
         return FileOperationErrorCode.None;
     }
 
-    public FileOperationErrorCode Hold(string path, out FileObjectId id, bool allowWrite = true)
+    public FileOperationErrorCode HoldExpected(string path, FileObjectId expected, out bool invalidated)
+    {
+        var error = Hold(path, out var actual, out var identified, allowWrite: true);
+        invalidated = Win32ErrorMapper.IsMissing(OpenError) || (identified && !FileIdentity.SameId(expected, actual));
+        return invalidated && error == FileOperationErrorCode.None ? FileOperationErrorCode.VerificationMismatch : error;
+    }
+
+    public FileOperationErrorCode Hold(string path, out FileObjectId id, bool allowWrite = true) =>
+        Hold(path, out id, out _, allowWrite);
+
+    private FileOperationErrorCode Hold(string path, out FileObjectId id, out bool identified, bool allowWrite)
     {
         var handle = Kernel32.CreateFileW(
             Win32PathHelper.ToExtendedPath(path),
@@ -44,8 +61,8 @@ internal sealed class DirectoryGuard : IDisposable
         OpenError = handle.IsInvalid ? Marshal.GetLastPInvokeError() : 0;
         _handles.Add(handle);
         id = default;
-        if (handle.IsInvalid || !FileIdentity.TryGetFromHandle(handle, out id) ||
-            (id.Attributes & Win32Constants.FileAttributeDirectory) == 0)
+        identified = !handle.IsInvalid && FileIdentity.TryGetFromHandle(handle, out id);
+        if (!identified || (id.Attributes & Win32Constants.FileAttributeDirectory) == 0)
             return FileOperationErrorCode.VerificationMismatch;
 
         return IsSupported(path, id) ? FileOperationErrorCode.None : FileOperationErrorCode.UnsupportedReparsePoint;

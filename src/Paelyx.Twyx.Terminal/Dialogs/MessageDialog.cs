@@ -1,4 +1,6 @@
+using Paelyx.Twyx.Application.Operations.Batch;
 using Paelyx.Twyx.Terminal.Input;
+using Paelyx.Twyx.Terminal.Operations;
 using Paelyx.Twyx.Terminal.Rendering;
 using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.App;
@@ -44,20 +46,44 @@ internal sealed class MessageDialog : TwyxDialog
         IReadOnlySet<FileCommand>? availableCommands = null,
         IReadOnlyList<string>? paths = null)
     {
-        var width = ComputeWidth(app, preferredMax: 78, minWidth: 24);
-        var innerWidth = Math.Max(10, width - 6);
-        var page = 0;
         var lastPage = Math.Max(0, (paths?.Count ?? 0) - 1) / PathsPerPage;
-        while (true)
+        ShowPages(app, title, settings, availableCommands, lastPage, (page, width) =>
         {
-            var lines = page == 0 ? TerminalText.Wrap(message, innerWidth) : new List<string>();
+            var lines = page == 0 ? TerminalText.Wrap(message, width) : new List<string>();
             if (paths is not null)
             {
                 var start = page * PathsPerPage;
                 var end = Math.Min(start + PathsPerPage, paths.Count);
                 for (var i = start; i < end; i++)
-                    TerminalText.AppendWrappedLine(lines, paths[i], innerWidth);
+                    TerminalText.AppendWrappedLine(lines, paths[i], width);
             }
+            return lines;
+        });
+    }
+
+    public static void ShowBatch(IApplication app, BatchExecutionResult batch, TerminalSettings settings,
+        IReadOnlySet<FileCommand>? availableCommands)
+    {
+        var (title, body) = OperationMessageFormatter.FormatBatchReport(batch);
+        var pages = new BatchReportPages(batch);
+        ShowPages(app, title, settings, availableCommands, pages.Count - 1, (page, width) =>
+        {
+            var lines = TerminalText.Wrap(body, width);
+            foreach (var line in pages.Render(page))
+                TerminalText.AppendWrappedLine(lines, line, width);
+            return lines;
+        });
+    }
+
+    private static void ShowPages(IApplication app, string title, TerminalSettings settings,
+        IReadOnlySet<FileCommand>? availableCommands, int lastPage, Func<int, int, List<string>> render)
+    {
+        var width = ComputeWidth(app, preferredMax: 78, minWidth: 24);
+        var innerWidth = Math.Max(10, width - 6);
+        var page = 0;
+        while (true)
+        {
+            var lines = render(page, innerWidth);
 
             var caption = lastPage == 0 ? title : $"{title} ({page + 1}/{lastPage + 1})";
             using var dialog = new MessageDialog(

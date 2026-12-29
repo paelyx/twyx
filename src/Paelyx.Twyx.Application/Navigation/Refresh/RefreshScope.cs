@@ -10,6 +10,8 @@ internal sealed class RefreshScope
     public RefreshScope(OperationRefreshPlan plan)
     {
         Plan = plan;
+        if (plan.RenamedPath is not null || plan.RenamedPaths is { Count: > 0 })
+            Rewrites = new PathRewriteIndex(plan.GetAllRenames().ToArray());
         if (plan.DeletedPath is not null)
             _deleted.Add(PathComparison.Normalize(plan.DeletedPath));
         if (plan.DeletedPaths is not null)
@@ -18,7 +20,7 @@ internal sealed class RefreshScope
                 _deleted.Add(PathComparison.Normalize(path));
         }
 
-        // Index only the highest removed directories and their surviving parents.
+        // Index only the highest removed paths and their surviving parents.
         var roots = new HashSet<string>(StringComparer.Ordinal);
         foreach (var deleted in _deleted)
         {
@@ -31,6 +33,10 @@ internal sealed class RefreshScope
         }
 
         _deleted = roots;
+        // A replacement invalidates old marks but the directory may still be open in a pane.
+        InvalidatedMarkRoots = plan.InvalidatedMarkPaths is { Count: > 0 } paths
+            ? new HashSet<string>(roots.Concat(paths.Select(PathComparison.Normalize)), StringComparer.Ordinal)
+            : roots;
         foreach (var path in plan.AffectedDirectories)
         {
             var normalized = PathComparison.Normalize(path);
@@ -39,6 +45,8 @@ internal sealed class RefreshScope
         }
     }
 
+    public IReadOnlySet<string> InvalidatedMarkRoots { get; }
+    public PathRewriteIndex? Rewrites { get; }
     public OperationRefreshPlan Plan { get; }
     public bool Affects(string path) => _affected.Contains(PathComparison.Normalize(path));
 

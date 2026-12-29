@@ -19,6 +19,9 @@ internal static class DeleteEngine
         if (DeletionTargetValidator.Verify(target, FileOperationKind.DeletePermanently) is { } failure)
             return failure;
 
+        bool RootInvalidated() =>
+            DeletionTargetValidator.Verify(target, FileOperationKind.DeletePermanently)?.SourceInvalidated == true;
+
         var displayTarget = target.Path;
         var parentDir = PathComparison.GetParentPath(displayTarget)!;
         if (!FileIdentity.TryGet(parentDir, out var rootParentId))
@@ -55,7 +58,7 @@ internal static class DeleteEngine
         {
             var scanErr = DeleteTreeScanner.Scan(displayTarget, parentDir, rootTargetId, rootParentId, items, reportProgress, token);
             if (scanErr is not null)
-                return scanErr;
+                return scanErr with { SourceInvalidated = scanErr.SourceInvalidated || RootInvalidated() };
         }
 
         beforeDeleteHookForTest?.Invoke();
@@ -64,7 +67,8 @@ internal static class DeleteEngine
         using var parents = new DirectoryGuard();
         var error = parents.HoldChain(parentDir, expected: rootParentId);
         if (error != FileOperationErrorCode.None)
-            return FileOperationResult.Failure(FileOperationKind.DeletePermanently, error, sourcePath: displayTarget);
+            return FileOperationResult.Failure(FileOperationKind.DeletePermanently, error, sourcePath: displayTarget,
+                sourceInvalidated: RootInvalidated());
 
         if (DeletionTargetValidator.Verify(target, FileOperationKind.DeletePermanently) is { } changed)
             return changed;
@@ -73,7 +77,6 @@ internal static class DeleteEngine
         var total = items.Count;
         var deletedCount = 0;
         var modifiedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { parentDir };
-        var deletedDirs = new List<string>();
 
         for (var i = 0; i < total; i++)
         {
@@ -97,14 +100,15 @@ internal static class DeleteEngine
                     refreshPlan: new OperationRefreshPlan(
                         [.. modifiedDirs],
                         SelectionKind: RefreshSelectionKind.PreserveCurrent,
-                        DeletedPaths: deletedDirs.Count > 0 ? deletedDirs : null),
+                        DeletedPaths: items.Take(deletedCount).Select(static entry => entry.FullPath).ToArray()),
                     deletedCount: deletedCount,
                     stoppedPath: item.FullPath,
                     cancelled: true,
+                    sourceInvalidated: RootInvalidated(),
                     failedPhase: FileOperationPhase.Deleting);
             }
 
-            if (!VerifiedItemDeleter.TryDelete(item, out var itemErrCode, out var itemWin32))
+            if (!VerifiedItemDeleter.TryDelete(item, out var itemErrCode, out var itemWin32, out var invalidatedPath))
             {
                 var code = deletedCount > 0 ? FileOperationErrorCode.PartialCompletion : itemErrCode;
 
@@ -115,16 +119,16 @@ internal static class DeleteEngine
                     refreshPlan: new OperationRefreshPlan(
                         [.. modifiedDirs, item.ParentPath],
                         SelectionKind: RefreshSelectionKind.PreserveCurrent,
-                        DeletedPaths: deletedDirs.Count > 0 ? deletedDirs : null),
+                        DeletedPaths: items.Take(deletedCount).Select(static entry => entry.FullPath).ToArray()),
                     deletedCount: deletedCount,
                     stoppedPath: item.FullPath,
                     win32Error: itemWin32,
-                    failedPhase: FileOperationPhase.Deleting);
+                    sourceInvalidated: invalidatedPath != displayTarget && RootInvalidated(),
+                    failedPhase: FileOperationPhase.Deleting)
+                    .WithInvalidatedSource(invalidatedPath, invalidatedPath == displayTarget);
             }
 
             modifiedDirs.Add(item.ParentPath);
-            if (item.IsDirectory)
-                deletedDirs.Add(item.FullPath);
 
             deletedCount++;
             reportProgress(new FileOperationProgress(
@@ -143,7 +147,7 @@ internal static class DeleteEngine
             refreshPlan: new OperationRefreshPlan(
                 [parentDir],
                 SelectionKind: RefreshSelectionKind.KeepPositionAfterRemoval,
-                DeletedPath: target.IsDirectory ? displayTarget : null),
+                DeletedPath: displayTarget),
             deletedCount: deletedCount);
     }
 }

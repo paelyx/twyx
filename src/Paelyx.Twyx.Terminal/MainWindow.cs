@@ -136,7 +136,7 @@ internal sealed class MainWindow : Runnable
         if (drawPanes)
         {
             if (layout.ShowDriveBar)
-                _driveBar.Draw(layout, _navigation.DriveBar, _navigation.Left.Path, _navigation.Right.Path, full);
+                _driveBar.Draw(layout, _navigation, full);
 
             _left.Draw(layout.Left, !selectingDrive && _navigation.Active == _navigation.Left, full);
             _right.Draw(layout.Right, !selectingDrive && _navigation.Active == _navigation.Right, full);
@@ -209,8 +209,16 @@ internal sealed class MainWindow : Runnable
         SetAttribute(_theme.Text);
         FillRect(new Rectangle(0, y, layout.ViewportWidth, 1), default(Rune));
 
-        var text = KeyHintsFormatter.Format(_settings.KeyBindings, _availableCommands, layout.ViewportWidth, context);
-        if (text.Length > 0)
-            AddStr(0, y, text);
+        var x = 0;
+        foreach (var hint in KeyHintsFormatter.Format(_settings.KeyBindings, _availableCommands, layout.ViewportWidth, context))
+        {
+            x += hint.Gap;
+            SetAttribute(_theme.HintKey);
+            AddStr(x, y, hint.Key);
+            x += TerminalText.MeasureColumns(hint.Key) + 1;
+            SetAttribute(_theme.HintLabel);
+            AddStr(x, y, hint.Label);
+            x += TerminalText.MeasureColumns(hint.Label);
+        }
     }
 }

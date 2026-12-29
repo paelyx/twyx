@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using Paelyx.Twyx.Application.Navigation.Refresh;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.FileSystem.Inspection;
@@ -19,24 +18,24 @@ internal static class DeleteTreeScanner
     {
         var files = new List<DeletePlanItem>();
         var dirs = new List<(DeletePlanItem Target, int Depth)>();
-        var queue = new Queue<(string Path, FileObjectId Id, int Depth)>();
-
         dirs.Add((new DeletePlanItem(rootDir, rootParentDir, IsDirectory: true, rootId, rootParentId), 0));
-        queue.Enqueue((rootDir, rootId, 0));
 
-        while (queue.Count > 0)
+        for (var i = 0; i < dirs.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            var (currentDir, currentDirId, depth) = queue.Dequeue();
+            var (current, depth) = dirs[i];
+            var currentDir = current.FullPath;
             using var guard = new DirectoryGuard();
-            var guardError = guard.HoldChain(currentDir, expected: currentDirId);
+            var guardError = current.HoldChain(guard, includeSelf: true, out var invalidatedPath);
             if (guardError != FileOperationErrorCode.None)
             {
                 return FileOperationResult.Failure(
                     FileOperationKind.DeletePermanently,
                     guardError,
                     sourcePath: currentDir,
-                    refreshPlan: new OperationRefreshPlan([rootParentDir]));
+                    failedPhase: FileOperationPhase.Scanning,
+                    refreshPlan: new OperationRefreshPlan([rootParentDir]))
+                    .WithInvalidatedSource(invalidatedPath, invalidatedPath == rootDir);
             }
 
             FileOperationResult? entryError = null;
@@ -57,15 +56,15 @@ internal static class DeleteTreeScanner
                     return false;
                 }
 
-                if (!FileIdentity.TryGet(fullChild, out var childId))
+                if (!FileIdentity.TryGet(fullChild, out var childId, out var idErr))
                 {
-                    var idErr = Marshal.GetLastPInvokeError();
                     entryError = Win32ErrorMapper.MapFailure(
                         FileOperationKind.DeletePermanently,
                         idErr == 0 ? Win32Constants.ErrorAccessDenied : idErr,
                         fullChild,
                         null,
-                        FileOperationPhase.Scanning);
+                        FileOperationPhase.Scanning)
+                        .WithInvalidatedSource(Win32ErrorMapper.IsMissing(idErr) ? fullChild : null, isRoot: false);
                     return false;
                 }
 
@@ -80,8 +79,7 @@ internal static class DeleteTreeScanner
 
                 if ((attrs & Win32Constants.FileAttributeDirectory) != 0)
                 {
-                    dirs.Add((new DeletePlanItem(fullChild, currentDir, IsDirectory: true, childId, currentDirId), depth + 1));
-                    queue.Enqueue((fullChild, childId, depth + 1));
+                    dirs.Add((current.Child(fullChild, true, childId), depth + 1));
                 }
                 else
                 {
@@ -95,7 +93,7 @@ internal static class DeleteTreeScanner
                         return false;
                     }
 
-                    files.Add(new DeletePlanItem(fullChild, currentDir, IsDirectory: false, childId, currentDirId));
+                    files.Add(current.Child(fullChild, false, childId));
                 }
 
                 reportProgress(new FileOperationProgress(

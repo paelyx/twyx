@@ -18,5 +18,6 @@ public enum FileOperationErrorCode
     PartialCompletion,
     OperationInProgress,
     InvalidPath,
-    IoError
+    IoError,
+    DestinationInspectionFailed
 }

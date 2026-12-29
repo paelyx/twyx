@@ -44,7 +44,49 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
     }
 
     [Fact]
-    public async Task DriveBar_HighlightsCurrentAndSelectedDrivesWithCursorAttributeAndPreservesSpaces()
+    public async Task DriveBar_TabMovesTheBrightDriveBetweenPanesOnTheSameVolume()
+    {
+        Resize(80, 12);
+        await StartAndWaitForDrivesAsync();
+        DrawAndCompare();
+        var layout = PaneLayout.Create(_window.Viewport, showKeyHints: true);
+        var cells = Buffer.Contents!;
+        var theme = TerminalTheme.Default;
+        foreach (var rightActive in new[] { true, false })
+        {
+            await _session.ExecuteAsync(SwitchPane);
+            DrawAndCompare(
+                new Rectangle(layout.Left.X + 1, 0, 4, 1),
+                new Rectangle(layout.Right.X + 1, 0, 4, 1),
+                new Rectangle(layout.Left.X, 3, layout.Left.Width, 1),
+                new Rectangle(layout.Right.X, 3, layout.Right.Width, 1));
+            AssertTextAndAttr(cells, 0, layout.Left.X + 1, "[C:]", rightActive ? theme.InactiveDrive : theme.ActiveDrive);
+            AssertTextAndAttr(cells, 0, layout.Right.X + 1, "[C:]", rightActive ? theme.ActiveDrive : theme.InactiveDrive);
+        }
+    }
+
+    [Theory]
+    [InlineData(250, "New file")]
+    [InlineData(15, "File")]
+    public async Task Hints_SeparateRemappedKeyFromLabelAtDifferentWidths(int width, string label)
+    {
+        var settings = TestSettings.ParseJson("""{"schemaVersion":1,"keybindings":{"newFile":"Ctrl+F9"}}""");
+        settings.Warning.Should().BeNull();
+        var theme = TerminalTheme.Default;
+        using var window = new MainWindow(_session, theme, settings, new HashSet<FileCommand> { FileCommand.NewFile }) { App = _app };
+        Resize(width, 12);
+        window.Frame = _app.Driver!.Screen;
+        window.Layout();
+        await StartAndWaitForDrivesAsync(window);
+        window.SetClipToScreen();
+        window.Draw();
+        var cells = Buffer.Contents!;
+        AssertTextAndAttr(cells, 11, 1, "Ctrl+F9", theme.HintKey);
+        AssertTextAndAttr(cells, 11, 9, label, theme.HintLabel);
+    }
+
+    [Fact]
+    public async Task DriveBar_HighlightsCurrentAndSelectedDrivesAndPreservesSpaces()
     {
         Resize(80, 12);
         await StartAndWaitForDrivesAsync();
@@ -54,20 +96,21 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         var layout = PaneLayout.Create(new Rectangle(0, 0, 80, 12), showKeyHints: true);
         var cells = Buffer.Contents!;
 
-        // Normal mode: both panels highlight [C:] with theme.Cursor, spaces keep theme.Text
-        AssertTextAndAttr(cells, 0, layout.Left.X + 1, "[C:]", theme.Cursor);
+        // Normal mode: only the focused pane has a bright current drive
+        AssertTextAndAttr(cells, 0, layout.Left.X + 1, "[C:]", theme.ActiveDrive);
         AssertTextAndAttr(cells, 0, layout.Left.X + 5, "  D:   E: ", theme.Text);
-        AssertTextAndAttr(cells, 0, layout.Right.X + 1, "[C:]", theme.Cursor);
+        AssertTextAndAttr(cells, 0, layout.Right.X + 1, "[C:]", theme.InactiveDrive);
 
         // Enter drive selection on Right pane -> [C:] becomes highlighted ‹C:›; Left keeps [C:] and active file cursor disappears; hints switch to drive selector
         await _session.BeginDriveSelectionAsync(PaneSide.Right);
         Drain();
         DrawAndCompare(
+            new Rectangle(layout.Left.X + 1, 0, 4, 1),
             Framed(layout.RightDriveBounds),
             new Rectangle(layout.Left.X, 3, layout.Left.Width, 1),
             new Rectangle(0, layout.HintsRowY, layout.ViewportWidth, 1));
-        AssertTextAndAttr(cells, 0, layout.Right.X + 1, "‹C:›", theme.Cursor);
-        AssertTextAndAttr(cells, 0, layout.Left.X + 1, "[C:]", theme.Cursor);
+        AssertTextAndAttr(cells, 0, layout.Right.X + 1, "‹C:›", theme.ActiveDrive);
+        AssertTextAndAttr(cells, 0, layout.Left.X + 1, "[C:]", theme.InactiveDrive);
         cells[3, layout.Left.X].Attribute.Should().Be(theme.Text);
 
         // Move right -> [C:] loses highlight on Right, ‹D:› highlighted; ONLY Right drive bar is dirty!
@@ -75,21 +118,22 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         DrawAndCompare(Framed(layout.RightDriveBounds));
         AssertTextAndAttr(cells, 0, layout.Right.X + 1, "[C:]", theme.DriveFrame);
         cells[0, layout.Right.X + 5].Attribute.Should().Be(theme.DriveFrame);
-        AssertTextAndAttr(cells, 0, layout.Right.X + 6, "‹D:›", theme.Cursor);
-        AssertTextAndAttr(cells, 0, layout.Left.X + 1, "[C:]", theme.Cursor);
+        AssertTextAndAttr(cells, 0, layout.Right.X + 6, "‹D:›", theme.ActiveDrive);
+        AssertTextAndAttr(cells, 0, layout.Left.X + 1, "[C:]", theme.InactiveDrive);
 
         // Move back left -> single ‹C:›
         _session.MoveDriveSelection(-1);
         DrawAndCompare(Framed(layout.RightDriveBounds));
-        AssertTextAndAttr(cells, 0, layout.Right.X + 1, "‹C:›", theme.Cursor);
+        AssertTextAndAttr(cells, 0, layout.Right.X + 1, "‹C:›", theme.ActiveDrive);
 
         // Esc restores [C:] highlight, Left file cursor, and pane hints
         _session.CancelDriveSelection();
         DrawAndCompare(
             Framed(layout.RightDriveBounds),
+            new Rectangle(layout.Left.X + 1, 0, 4, 1),
             new Rectangle(layout.Left.X, 3, layout.Left.Width, 1),
             new Rectangle(0, layout.HintsRowY, layout.ViewportWidth, 1));
-        AssertTextAndAttr(cells, 0, layout.Right.X + 1, "[C:]", theme.Cursor);
+        AssertTextAndAttr(cells, 0, layout.Right.X + 1, "[C:]", theme.InactiveDrive);
         cells[3, layout.Left.X].Attribute.Should().Be(theme.Cursor);
 
         // Open D:\ successfully on Right -> Right highlights [D:] and has no [..] while Left keeps [C:] and [..]
@@ -100,10 +144,10 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         await _session.ConfirmDriveSelectionAsync();
         Drain();
         DrawAndCompare();
-        AssertTextAndAttr(cells, 0, layout.Left.X + 1, "[C:]", theme.Cursor);
+        AssertTextAndAttr(cells, 0, layout.Left.X + 1, "[C:]", theme.InactiveDrive);
         ReadRowText(cells, 0, 0, 80).Should().NotContainAny("▊", "▎");
         AssertTextAndAttr(cells, 0, layout.Right.X + 1, " C: ", theme.Text);
-        AssertTextAndAttr(cells, 0, layout.Right.X + 6, "[D:]", theme.Cursor);
+        AssertTextAndAttr(cells, 0, layout.Right.X + 6, "[D:]", theme.ActiveDrive);
         ReadRowText(cells, 2, layout.Left.X + 1, 4).Should().Be("[..]");
         ReadRowText(cells, 2, layout.Right.X + 1, 10).Should().Be("d-file.txt");
 
@@ -113,7 +157,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         await _session.ConfirmDriveLetterAsync('E');
         Drain();
         DrawAndCompare();
-        AssertTextAndAttr(cells, 0, layout.Right.X + 6, "[D:]", theme.Cursor);
+        AssertTextAndAttr(cells, 0, layout.Right.X + 6, "[D:]", theme.ActiveDrive);
     }
 
     [Fact]
@@ -169,7 +213,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         void AssertFramedMessage(string message)
         {
             DrawAndCompare();
-            AssertTextAndAttr(cells, 0, 1, "▊", theme.Cursor);
+            AssertTextAndAttr(cells, 0, 1, "▊", theme.ActiveDrive);
             AssertTextAndAttr(cells, 0, 2, message, theme.DriveFrame);
             AssertTextAndAttr(cells, 0, 2 + message.Length, "▎", theme.Accent);
         }
@@ -190,16 +234,16 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         DrawAndCompare();
         var cells = Buffer.Contents!;
         var theme = TerminalTheme.Default;
-        AssertTextAndAttr(cells, 0, 0, "▊", theme.Cursor);
+        AssertTextAndAttr(cells, 0, 0, "▊", theme.ActiveDrive);
         AssertTextAndAttr(cells, 0, 1, "J:   K:  ", theme.DriveFrame);
-        AssertTextAndAttr(cells, 0, 10, "‹L:›", theme.Cursor);
+        AssertTextAndAttr(cells, 0, 10, "‹L:›", theme.ActiveDrive);
         AssertTextAndAttr(cells, 0, 14, "▎", theme.Accent);
-        AssertTextAndAttr(cells, 0, 15, "[C:]", theme.Cursor);
+        AssertTextAndAttr(cells, 0, 15, "[C:]", theme.InactiveDrive);
 
         Drain();
         DrawAndCompare();
         AssertTextAndAttr(cells, 0, 14, "▎", theme.Accent);
-        AssertTextAndAttr(cells, 0, 20, "[D:]", theme.Cursor);
+        AssertTextAndAttr(cells, 0, 20, "[D:]", theme.InactiveDrive);
     }
 
     [Fact]
@@ -237,14 +281,14 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
             Framed(layout.LeftDriveBounds),
             new Rectangle(layout.Left.X, 3, layout.Left.Width, 1),
             new Rectangle(0, layout.HintsRowY, layout.ViewportWidth, 1));
-        AssertTextAndAttr(cells, 0, layout.Left.X + 1, "‹C:›", theme.Cursor);
+        AssertTextAndAttr(cells, 0, layout.Left.X + 1, "‹C:›", theme.ActiveDrive);
 
         // Switch directly from Left drive bar to Right drive bar: only both drive bars become dirty
         await _session.BeginDriveSelectionAsync(PaneSide.Right);
         Drain();
         DrawAndCompare(Framed(layout.LeftDriveBounds), Framed(layout.RightDriveBounds));
-        AssertTextAndAttr(cells, 0, layout.Left.X + 1, "[C:]", theme.Cursor);
-        AssertTextAndAttr(cells, 0, layout.Right.X + 1, "‹C:›", theme.Cursor);
+        AssertTextAndAttr(cells, 0, layout.Left.X + 1, "[C:]", theme.InactiveDrive);
+        AssertTextAndAttr(cells, 0, layout.Right.X + 1, "‹C:›", theme.ActiveDrive);
     }
 
     [Fact]
@@ -260,7 +304,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         await _session.BeginDriveSelectionAsync(PaneSide.Left);
         Drain();
         DrawAndCompare();
-        AssertTextAndAttr(cells, 0, 1, "▊‹C:›", theme.Cursor);
+        AssertTextAndAttr(cells, 0, 1, "▊‹C:›", theme.ActiveDrive);
         AssertTextAndAttr(cells, 0, 6, "  D:   E: ", theme.DriveFrame);
         AssertTextAndAttr(cells, 0, 16, "▎", theme.Accent);
         AssertTextAndAttr(cells, 0, 17, " ", theme.Text);
@@ -270,7 +314,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         _session.MoveDriveSelection(1);
         DrawAndCompare();
         AssertTextAndAttr(cells, 0, 2, "[C:]  D:  ", theme.DriveFrame);
-        AssertTextAndAttr(cells, 0, 12, "‹E:›", theme.Cursor);
+        AssertTextAndAttr(cells, 0, 12, "‹E:›", theme.ActiveDrive);
         AssertTextAndAttr(cells, 0, 16, "▎", theme.Accent);
 
         _drives = new([new('C', @"C:\")]);

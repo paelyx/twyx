@@ -63,7 +63,7 @@ internal static class ShellRecycleInterop
                     refreshPlan: new OperationRefreshPlan(
                         [parentDir],
                         SelectionKind: RefreshSelectionKind.KeepPositionAfterRemoval,
-                        DeletedPath: target.IsDirectory ? displayTarget : null));
+                        DeletedPath: displayTarget));
                 return (success, handle);
             }
 

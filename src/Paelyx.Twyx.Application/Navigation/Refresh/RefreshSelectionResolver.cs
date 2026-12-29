@@ -12,7 +12,8 @@ internal static class RefreshSelectionResolver
         PaneEntry? previousEntry,
         int? oldCursor,
         int oldTop,
-        string? refreshedPath)
+        string? refreshedPath,
+        PathRewriteIndex? rewrites)
     {
         if (tree.Count == 0)
             return (null, 0);
@@ -22,7 +23,7 @@ internal static class RefreshSelectionResolver
             ReferenceEquals(anchor.Pane, pane) &&
             pane.UserNavigationVersion == anchor.UserNavigationVersion;
 
-        var pathRename = plan.RenamedPath;
+        var allowRenameTracking = true;
         if (isUnchangedOrigin)
         {
             if (plan.SelectionKind == RefreshSelectionKind.SelectName &&
@@ -39,7 +40,7 @@ internal static class RefreshSelectionResolver
                     return (Math.Clamp(oldCursor ?? 0, 0, tree.Count - 1), oldTop);
 
                 // Refreshing the destination must not move selection away from the source branch.
-                pathRename = null;
+                allowRenameTracking = false;
             }
         }
 
@@ -48,16 +49,10 @@ internal static class RefreshSelectionResolver
             var lookupParent = current.ParentPath;
             var lookupName = current.Entry.Name;
 
-            if (pathRename is { } rename &&
-                current.FullPath == rename.OldPath)
+            if (allowRenameTracking && rewrites is not null && rewrites.TryRewrite(current.FullPath, out var updated))
             {
-                lookupParent = PathComparison.GetParentPath(rename.NewPath) ?? lookupParent;
-                lookupName = PathComparison.GetEntryName(rename.NewPath);
-            }
-            else if (pathRename is { } prefixRename &&
-                     PathComparison.TryRewritePrefix(lookupParent, prefixRename.OldPath, prefixRename.NewPath, out var newParent))
-            {
-                lookupParent = newParent;
+                lookupParent = PathComparison.GetParentPath(updated) ?? lookupParent;
+                lookupName = PathComparison.GetEntryName(updated);
             }
 
             if (tree.FindRow(lookupParent, lookupName) is int preservedRow)

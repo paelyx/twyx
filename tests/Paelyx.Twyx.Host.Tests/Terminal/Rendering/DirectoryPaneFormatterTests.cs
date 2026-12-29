@@ -9,6 +9,15 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Rendering;
 
 public class DirectoryPaneFormatterTests
 {
+    private static string Entry(PaneEntry entry, int width, bool selected, TimeZoneInfo? timeZone = null)
+    {
+        var layout = PaneColumnLayout.Create(width);
+        var cachedUtcMinute = long.MinValue;
+        var cachedDate = "";
+        var parts = FormatRowParts(entry, layout, timeZone, ref cachedUtcMinute, ref cachedDate);
+        return BuildRow(parts, layout, selected);
+    }
+
     [Theory]
     [InlineData("folder", true, 2, " \\")]
     [InlineData("folder", true, 3, " …\\")]
@@ -21,7 +30,7 @@ public class DirectoryPaneFormatterTests
     public void Entry_ClipsWholeGraphemesAndFillsSelectedRow(
         string name, bool directory, int width, string expected)
     {
-        var entry = new DirectoryEntry(name, directory);
+        var entry = new PaneEntry("", new(name, directory));
 
         Entry(entry, width, selected: true).Should().Be(expected);
         Entry(entry, width, selected: false).Should().Be(expected.Trim());
@@ -99,7 +108,7 @@ public class DirectoryPaneFormatterTests
     {
         var pane = new DirectoryNavigation(@"C:\文x").Left;
 
-        Title(pane, width).Should().Be(expected);
+        Header(pane, width + 4).Title.Should().Be(expected);
     }
 
     [Fact]
@@ -111,11 +120,11 @@ public class DirectoryPaneFormatterTests
         navigation.InitialRead.Complete(new DirectoryListing([new("folder", true)]));
         var request = navigation.Execute(NavigationCommand.Open, 5)!;
 
-        Title(pane, 40).Should().Be(request.Path);
+        Header(pane, 40).Title.Should().Be(request.Path);
         Status(pane).Should().Be("Loading…");
         request.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
-        Title(pane, 40).Should().Be("Access denied");
-        Title(pane, 5).Should().Be("Acce…");
+        Header(pane, 40).Title.Should().Be("Access denied");
+        Header(pane, 9).Title.Should().Be("Acce…");
         Status(pane).Should().BeNull();
     }
 
@@ -128,7 +137,7 @@ public class DirectoryPaneFormatterTests
         var navigation = new DirectoryNavigation("root");
         navigation.InitialRead.Complete(error is { } failure ? DirectoryListing.Failure(failure) : new DirectoryListing([]));
 
-        Title(navigation.Left, 40).Should().Be("root");
+        Header(navigation.Left, 40).Title.Should().Be("root");
         Status(navigation.Left).Should().Be(expected);
     }
 
@@ -299,5 +308,43 @@ public class DirectoryPaneFormatterTests
         selected.Substring(layout.SizeX, layout.SizeWidth).Should().Be(expectedSizeCell);
         unselected.Should().EndWith(expectedSizeCell.TrimStart());
         unselected.Should().NotContain("…");
+    }
+
+    [Fact]
+    public void Header_ShowsMarkedAndHiddenCountsInFullOnWideAndCompactOnNarrowPanes()
+    {
+        var nav = new DirectoryNavigation(@"D:\Work");
+        nav.InitialRead.Complete(new DirectoryListing([new("Sub", true), new("a.txt", false), new("b.txt", false)]));
+        var pane = nav.Left;
+
+        // Expand Sub, mark child, collapse Sub, mark a.txt -> 2 marked, 1 hidden
+        nav.Execute(NavigationCommand.Expand, 10)!.Complete(new DirectoryListing([new("child.txt", false)]));
+        nav.Execute(NavigationCommand.Down, 10); // child.txt
+        nav.Execute(NavigationCommand.ToggleMark, 10);
+        nav.Execute(NavigationCommand.Up, 10); // Sub
+        nav.Execute(NavigationCommand.Collapse, 10);
+        nav.Execute(NavigationCommand.Down, 10); // a.txt
+        nav.Execute(NavigationCommand.ToggleMark, 10);
+
+        pane.MarkCount.Should().Be(2);
+        pane.HiddenMarkCount.Should().Be(1);
+
+        var wide = Header(pane, 100);
+        wide.Columns.Select(c => c.Text).Should().Contain(" 2 marked · 1 hidden ");
+
+        var medium = Header(pane, 45);
+        medium.Columns.Select(c => c.Text).Should().Contain(" M2 H1 ");
+
+        var narrow = Header(pane, 16);
+        narrow.Columns.Select(c => c.Text).Should().Contain(" M2 H1 ");
+
+        pane.PrepareFullRefresh().Single().Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+        var error = Header(pane, 24, "Ctrl+R");
+        error.Title.Should().StartWith("Access");
+        error.Columns.Select(c => c.Text).Should().Contain(" M2 H1 ");
+
+        pane.PrepareFullRefresh().Single().Complete(new DirectoryListing([new("Sub", true), new("a.txt", false)]));
+        pane.RefreshError.Should().BeNull();
+        Header(pane, 24).Columns.Select(c => c.Text).Should().Contain(" M2 H1 ");
     }
 }

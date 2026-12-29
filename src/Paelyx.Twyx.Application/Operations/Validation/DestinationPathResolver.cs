@@ -4,6 +4,38 @@ namespace Paelyx.Twyx.Application.Operations.Validation;
 
 public static class DestinationPathResolver
 {
+    internal static bool TryResolveInputPath(
+        string baseDirectory,
+        string? rawInput,
+        out string resolvedPath,
+        out FileOperationErrorCode errorCode)
+    {
+        resolvedPath = "";
+        if (string.IsNullOrWhiteSpace(rawInput))
+        {
+            errorCode = FileOperationErrorCode.InvalidPath;
+            return false;
+        }
+
+        var input = rawInput.Replace('/', '\\');
+        if (Path.IsPathRooted(input) && !Path.IsPathFullyQualified(input))
+        {
+            errorCode = FileOperationErrorCode.InvalidPath;
+            return false;
+        }
+
+        var candidate = PathComparison.ResolveSegments(Path.Combine(baseDirectory, input));
+        if (candidate is null)
+        {
+            errorCode = FileOperationErrorCode.InvalidPath;
+            return false;
+        }
+
+        resolvedPath = PathComparison.Normalize(candidate);
+        errorCode = FileOperationErrorCode.None;
+        return true;
+    }
+
     public static DestinationResolution Resolve(
         string sourcePath,
         string baseDirectory,
@@ -17,16 +49,12 @@ public static class DestinationPathResolver
             return probe(path);
         }
 
-        if (string.IsNullOrWhiteSpace(rawInput))
-            return Invalid(FileOperationErrorCode.InvalidPath);
+        if (!TryResolveInputPath(baseDirectory, rawInput, out var candidate, out var inputError))
+            return Invalid(inputError);
 
-        var input = rawInput.Replace('/', '\\');
-        if (Path.IsPathRooted(input) && !Path.IsPathFullyQualified(input))
-            return Invalid(FileOperationErrorCode.InvalidPath);
-
-        var candidate = PathComparison.ResolveSegments(Path.Combine(baseDirectory, input));
+        var input = rawInput!.Replace('/', '\\');
         var sourceName = PathComparison.GetEntryName(sourcePath);
-        if (candidate is null || string.IsNullOrEmpty(sourceName))
+        if (string.IsNullOrEmpty(sourceName))
             return Invalid(FileOperationErrorCode.InvalidPath);
 
         var candidateKind = Probe(candidate);

@@ -2,6 +2,8 @@ using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Navigation.Loading;
 using Paelyx.Twyx.Application.Navigation.Refresh;
+using Paelyx.Twyx.Application.Operations;
+using Paelyx.Twyx.Application.Operations.Batch;
 using Paelyx.Twyx.Application.Paths;
 using Paelyx.Twyx.Host.Tests.Infrastructure;
 using Xunit;
@@ -11,6 +13,43 @@ namespace Paelyx.Twyx.Host.Tests.Application.Navigation;
 
 public class SilentRefreshTests
 {
+    private static void SetFollowUpEnqueuer(DirectoryPane pane, List<DirectoryReadRequest> followUps) =>
+        pane.SetBackgroundEnqueuers(followUps.Add, _ => throw new InvalidOperationException(), _ => throw new InvalidOperationException());
+
+    [Theory]
+    [InlineData(ToggleMark)]
+    [InlineData(ToggleMarkAndAdvance)]
+    [InlineData(ToggleMarkAndRetreat)]
+    [InlineData(MarkAll)]
+    public void Refresh_MarkingReplacementBeforeFollowUpReplacesHiddenId(NavigationCommand command)
+    {
+        var nav = new DirectoryNavigation(@"X:\");
+        nav.InitialRead.Complete(new([new("item", false), new("other", false)]));
+        var pane = nav.Active;
+        nav.Execute(MarkAll, 10);
+        var original = pane.GetMarksSnapshot()[0];
+        var pending = pane.OpenPath(pane.Path);
+        var followUps = new List<DirectoryReadRequest>();
+        pane.PrepareSilentRefresh(new RefreshScope(new([pane.Path])), followUps.Add).Should().BeEmpty();
+        var changed = new DirectoryListing([new("item", true), new("other", false)]);
+        pending.Complete(changed);
+        var before = new BatchSelection(FileOperationKind.Copy, pane.CaptureAnchor(), @"D:\");
+        before.HiddenMarkCount.Should().Be(1);
+        pane.IsMarked(pane.EntryAt(0)).Should().BeFalse();
+
+        nav.Execute(command, 10);
+
+        pane.IsMarked(pane.EntryAt(0)).Should().BeTrue();
+        pane.GetMarksSnapshot().Should().HaveCount(2).And.NotContain(mark => mark.Id == original.Id);
+        pane.HiddenMarkCount.Should().Be(0);
+        var after = new BatchSelection(FileOperationKind.Copy, pane.CaptureAnchor(), @"D:\");
+        after.HiddenMarkCount.Should().Be(0);
+        after.Prepare().HiddenMarkCount.Should().Be(0);
+        before.Prepare().HiddenMarkCount.Should().Be(1);
+        followUps.Single().Complete(changed);
+        pane.MarkCount.Should().Be(2);
+    }
+
     [Fact]
     public void Refresh_FailedExpansionDiscardsDeferredRefresh()
     {
@@ -43,7 +82,7 @@ public class SilentRefreshTests
         var rename = new PathRename(@"D:\root\src\item", @"D:\root\dst\item");
         var scope = new RefreshScope(new([@"D:\root\src", @"D:\root\dst"], pane.CaptureAnchor(),
             RefreshSelectionKind.KeepPositionAfterRemoval, RenamedPath: rename));
-        pane.ApplyPathRewrite(rename);
+        pane.ApplyPathRewrites(new PathRewriteIndex([rename]));
         var reads = pane.PrepareSilentRefresh(scope, _ => { });
         var source = reads.Single(r => r.Path == @"D:\root\src");
         var destination = reads.Single(r => r.Path == @"D:\root\dst");
@@ -55,6 +94,164 @@ public class SilentRefreshTests
             destination.Complete(new([new("item", false)]));
 
         pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\src\next");
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public void Refresh_MoveWhileReopeningReconcilesHiddenMarkBeforeListing(bool pending, bool failed, bool otherRoot)
+    {
+        var nav = new DirectoryNavigation(@"X:\");
+        var listing = new DirectoryListing([new("dst", true), new("src", true)]);
+        nav.InitialRead.Complete(listing);
+        var pane = nav.Active;
+        nav.Execute(Down, 10);
+        nav.Execute(Expand, 10)!.Complete(new([new("item", false)]));
+        nav.Execute(Down, 10);
+        nav.Execute(ToggleMark, 10);
+        nav.Execute(Up, 10);
+        nav.Execute(Collapse, 10);
+        var mark = pane.GetMarksSnapshot().Single();
+        var rename = new PathRename(mark.NormalizedPath, @"X:\dst\item");
+        var scope = new RefreshScope(new([@"X:\src", @"X:\dst"], pane.CaptureAnchor(), RenamedPath: rename));
+        var read = pane.OpenPath(otherRoot ? @"Y:\" : pane.Path);
+        if (!pending)
+            read.Complete(listing);
+
+        pane.ApplyPathRewrites(scope.Rewrites!);
+        pane.PrepareSilentRefresh(scope, _ => { }).Should().BeEmpty();
+        if (pending)
+            read.Complete(failed ? DirectoryListing.Failure(DirectoryReadError.AccessDenied) : listing);
+
+        if (otherRoot)
+            pane.HasMarks.Should().BeFalse();
+        else
+            pane.GetMarksSnapshot().Should().Equal(mark with { NormalizedPath = rename.NewPath });
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void Refresh_MoveIntoReopeningRootKeepsMarkUntilFreshListing(bool alreadyVisible, bool refreshFails)
+    {
+        var nav = new DirectoryNavigation(@"X:\");
+        var before = new DirectoryListing([new("src", true)]);
+        var after = new DirectoryListing([new("src", true), new("item", false)]);
+        nav.InitialRead.Complete(before);
+        nav.Execute(Expand, 10)!.Complete(new([new("item", false)]));
+        nav.Execute(Down, 10);
+        nav.Execute(ToggleMark, 10);
+        nav.Execute(Up, 10);
+        nav.Execute(Collapse, 10);
+        var pane = nav.Active;
+        var mark = pane.GetMarksSnapshot().Single();
+        var rename = new PathRename(mark.NormalizedPath, @"X:\item");
+        var scope = new RefreshScope(new([@"X:\src", pane.Path], pane.CaptureAnchor(), RenamedPath: rename));
+        var followUps = new List<DirectoryReadRequest>();
+        var pending = pane.OpenPath(pane.Path);
+        pane.PrepareSilentRefresh(scope, followUps.Add).Should().BeEmpty();
+
+        pending.Complete(alreadyVisible ? after : before);
+
+        var moved = mark with { NormalizedPath = rename.NewPath };
+        pane.GetMarksSnapshot().Should().Equal(moved);
+        var refresh = followUps.Single();
+        refresh.Path.Should().Be(pane.Path);
+        refresh.Complete(refreshFails ? DirectoryListing.Failure(DirectoryReadError.AccessDenied) : after);
+
+        pane.GetMarksSnapshot().Should().Equal(moved);
+        if (refreshFails)
+            pane.RefreshError.Should().Be(DirectoryReadError.AccessDenied);
+        else
+            pane.IsMarked(pane.EntryAt(1)).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Refresh_ReopeningRootDoesNotRedirectMarkAddedAfterMoveStarted()
+    {
+        var nav = new DirectoryNavigation(@"X:\");
+        var listing = new DirectoryListing([new("folder", true), new("item", false)]);
+        nav.InitialRead.Complete(listing);
+        var pane = nav.Active;
+        nav.Execute(Down, 10);
+        nav.Execute(ToggleMark, 10);
+        var scope = new RefreshScope(new([pane.Path], pane.CaptureAnchor(),
+            RenamedPath: new PathRename(@"X:\item", @"X:\folder\item")));
+        nav.Execute(ToggleMark, 10);
+        nav.Execute(ToggleMark, 10);
+        var replacement = pane.GetMarksSnapshot().Single();
+        var pending = pane.OpenPath(pane.Path);
+        var followUps = new List<DirectoryReadRequest>();
+
+        pane.PrepareSilentRefresh(scope, followUps.Add);
+        pending.Complete(listing);
+        followUps.Single().Complete(listing);
+
+        pane.GetMarksSnapshot().Should().Equal(replacement);
+        pane.HiddenMarkCount.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Refresh_MoveIntoCaseDistinctDirectoryMarksOnlyExactDestination(bool destinationFirst)
+    {
+        var nav = new DirectoryNavigation(@"X:\");
+        nav.InitialRead.Complete(new([new("DST", true), new("dst", true), new("src", true)]));
+        var pane = nav.Active;
+        for (var i = 0; i < 2; i++)
+        {
+            nav.Execute(Expand, 10)!.Complete(new([new("item", false)]));
+            nav.Execute(Down, 10);
+            nav.Execute(Down, 10);
+        }
+        nav.Execute(Expand, 10)!.Complete(new([new("other", false)]));
+        nav.Execute(Down, 10);
+        nav.Execute(ToggleMark, 10);
+        var scope = new RefreshScope(new([@"X:\src", @"X:\dst"],
+            RenamedPath: new PathRename(@"X:\src\other", @"X:\dst\item2")));
+        pane.ApplyPathRewrites(scope.Rewrites!);
+        var reads = pane.PrepareSilentRefresh(scope, _ => { });
+        foreach (var read in reads.OrderBy(r => (r.Path == @"X:\src") == destinationFirst))
+            read.Complete(read.Path == @"X:\src" ? new([]) : new([new("item", false), new("item2", false)]));
+
+        pane.HiddenMarkCount.Should().Be(0);
+        pane.IsMarked(pane.EntryAt(2)).Should().BeFalse();
+        pane.IsMarked(pane.EntryAt(5)).Should().BeTrue();
+        nav.Execute(Home, 10);
+        for (var row = 0; row < 5; row++)
+            nav.Execute(Down, 10);
+        nav.Execute(ToggleMark, 10);
+        pane.HasMarks.Should().BeFalse();
+    }
+
+    [Fact]
+    public void Refresh_StaleDestinationExpansionDoesNotDiscardMovedMark()
+    {
+        var nav = new DirectoryNavigation(@"D:\root");
+        nav.InitialRead.Complete(new([new("d", true), new("a", false)]));
+        var pending = nav.Execute(Expand, 10)!;
+        nav.Execute(Down, 10);
+        nav.Execute(ToggleMark, 10);
+        var pane = nav.Active;
+        var mark = pane.GetMarksSnapshot().Single();
+        var rename = new PathRename(mark.NormalizedPath, @"D:\root\d\a");
+        var scope = new RefreshScope(new([pane.Path, pending.Path], RenamedPath: rename));
+        var followUps = new List<DirectoryReadRequest>();
+        pane.ApplyPathRewrites(scope.Rewrites!);
+        var refresh = pane.PrepareSilentRefresh(scope, followUps.Add).Single();
+
+        pending.Complete(new([]));
+        var moved = mark with { NormalizedPath = rename.NewPath };
+        pane.GetMarksSnapshot().Should().Equal(moved);
+        refresh.Complete(new([new("d", true)]));
+        followUps.Single().Complete(new([new("a", false)]));
+
+        pane.GetMarksSnapshot().Should().Equal(moved);
+        pane.IsMarked(pane.EntryAt(1)).Should().BeTrue();
     }
 
     [Fact]
@@ -572,7 +769,7 @@ public class SilentRefreshTests
         nav.InitialRead.Complete(new([new("old", true)]));
         var pane = nav.Active;
         var followUps = new List<DirectoryReadRequest>();
-        pane.SetFollowUpEnqueuer(followUps.Add);
+        SetFollowUpEnqueuer(pane, followUps);
         var old = nav.Execute(Expand, 10)!;
         if (!loading)
         {
@@ -581,7 +778,7 @@ public class SilentRefreshTests
         }
 
         var rename = new PathRename(old.Path, @"D:\root\renamed");
-        pane.ApplyPathRewrite(rename);
+        pane.ApplyPathRewrites(new PathRewriteIndex([rename]));
         var parent = pane.PrepareSilentRefresh(new(new([pane.Path], RenamedPath: rename)), followUps.Add).Single();
         parent.Complete(new([new("renamed", true)]));
         old.Complete(new([new("stale", false)])).Should().BeFalse();
@@ -642,12 +839,12 @@ public class SilentRefreshTests
         var nav = new DirectoryNavigation(@"D:\root");
         nav.InitialRead.Complete(new([new("old", true)]));
         var followUps = new List<DirectoryReadRequest>();
-        nav.Active.SetFollowUpEnqueuer(followUps.Add);
+        SetFollowUpEnqueuer(nav.Active, followUps);
         nav.Execute(Expand, 10)!.Complete(new([new("child", true)]));
         nav.Execute(Down, 10);
         var old = nav.Execute(Expand, 10)!;
 
-        nav.Active.ApplyPathRewrite(new(@"D:\root\old", @"D:\root\new"));
+        nav.Active.ApplyPathRewrites(new PathRewriteIndex([new(@"D:\root\old", @"D:\root\new")]));
 
         old.IsCancelled.Should().BeTrue();
         var restarted = followUps.Single();
@@ -682,7 +879,7 @@ public class SilentRefreshTests
         pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\dir\NEW");
 
         var rename = new PathRename(@"D:\root\dir", @"D:\root\renamed");
-        pane.ApplyPathRewrite(rename);
+        pane.ApplyPathRewrites(new PathRewriteIndex([rename]));
         var parent = pane.PrepareSilentRefresh(new(new([pane.Path], RenamedPath: rename)), _ => { }).Single();
         parent.Complete(new([new("renamed", true), new("DIR", true)]));
         pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\renamed\NEW");
@@ -721,7 +918,7 @@ public class SilentRefreshTests
         var pane = nav.Active;
         var rename = new PathRename(@"D:\root\dir\sub", @"D:\root\dir\new");
 
-        pane.ApplyPathRewrite(rename).Should().BeFalse();
+        pane.ApplyPathRewrites(new PathRewriteIndex([rename])).Should().BeFalse();
         var refresh = pane.PrepareSilentRefresh(new(new([@"D:\root\dir"], RenamedPath: rename)), _ => { });
         pane.EntryAt(1).FullPath.Should().Be(@"D:\root\DIR\sub\other");
         foreach (var request in refresh)
@@ -744,7 +941,7 @@ public class SilentRefreshTests
         var stale = pane.PrepareSilentRefresh(new(new([@"D:\root"], DeletedPath: pane.Path)), _ => { }).Single();
         var rename = renameParent ? new PathRename(@"D:\root", @"D:\other") : null;
         if (rename is not null)
-            pane.ApplyPathRewrite(rename);
+            pane.ApplyPathRewrites(new PathRewriteIndex([rename]));
         var current = pane.PrepareSilentRefresh(
             new(new([renameParent ? @"D:\" : @"D:\root"], RenamedPath: rename)), _ => { }).Single();
 

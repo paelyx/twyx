@@ -19,13 +19,15 @@ internal static class VerifiedFileRemover
         ref byte[]? dstBuf,
         Action<FileOperationProgress> reportProgress,
         CancellationToken token,
-        out int? win32Error)
+        out int? win32Error,
+        out string? invalidatedSource)
     {
         win32Error = null;
+        invalidatedSource = null;
         using var parents = new DirectoryGuard();
         if (record.Parent is not null &&
-            (record.Parent.VerifyAndHold(parents, destination: false) is not null ||
-             record.Parent.VerifyAndHold(parents, destination: true) is not null))
+            (record.Parent.VerifyAndHold(parents, destination: false, out invalidatedSource) is not null ||
+             record.Parent.VerifyAndHold(parents, destination: true, out _) is not null))
         {
             if (parents.OpenError != 0)
                 win32Error = parents.OpenError;
@@ -49,6 +51,8 @@ internal static class VerifiedFileRemover
         if (srcHandle.IsInvalid)
         {
             win32Error = Marshal.GetLastPInvokeError();
+            if (Win32ErrorMapper.IsMissing(win32Error))
+                invalidatedSource = record.SourcePath;
             return VerifiedFileRemovalOutcome.Failed;
         }
 
@@ -68,8 +72,11 @@ internal static class VerifiedFileRemover
         }
 
         // Verify both handles still refer to the exact same object IDs captured at copy time.
-        if (!FileIdentity.TryGetFromHandle(srcHandle, out var currentSrcId) ||
-            !FileIdentity.SameId(currentSrcId, record.SourceId) ||
+        var identified = FileIdentity.TryGetFromHandle(srcHandle, out var currentSrcId);
+        var replaced = identified && !FileIdentity.SameId(currentSrcId, record.SourceId);
+        if (replaced)
+            invalidatedSource = record.SourcePath;
+        if (!identified || replaced ||
             (currentSrcId.Attributes & Win32Constants.FileAttributeDirectory) != 0 ||
             !DirectoryGuard.IsSupported(record.SourcePath, currentSrcId) ||
             (currentSrcId.Attributes & Win32Constants.FileAttributeReadOnly) != 0)

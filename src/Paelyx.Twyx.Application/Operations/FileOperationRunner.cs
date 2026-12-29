@@ -43,24 +43,6 @@ public sealed class FileOperationRunner : IDisposable
         }
     }
 
-    public bool IsCancelling
-    {
-        get
-        {
-            lock (_sync)
-                return _isCancelling;
-        }
-    }
-
-    public FileOperationKind? ActiveKind
-    {
-        get
-        {
-            lock (_sync)
-                return _activeKind;
-        }
-    }
-
     public bool TryStart(
         FileOperationKind kind,
         Func<Action<FileOperationProgress>, CancellationToken, FileOperationResult> work,
@@ -186,7 +168,7 @@ public sealed class FileOperationRunner : IDisposable
                         return;
 
                     // If cancel was requested before a prepared-deletion confirmation reached the UI, turn it into Cancelled.
-                    if (_isCancelling && result.PreparedDeletion is not null)
+                    if (_isCancelling && (result.PreparedDeletion is not null || result.PreparedBatchDeletion is not null))
                         result = FileOperationResult.Failure(kind, FileOperationErrorCode.Cancelled, cancelled: true);
 
                     ResetActiveStateLocked();

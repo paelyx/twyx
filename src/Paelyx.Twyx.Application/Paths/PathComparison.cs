@@ -82,6 +82,20 @@ public static class PathComparison
         return normAncestor.EndsWith('\\') || normPath[normAncestor.Length] == '\\';
     }
 
+    internal static bool IsExactSameOrDescendant(string normalizedPath, string normalizedAncestor)
+    {
+        if (string.Equals(normalizedPath, normalizedAncestor, StringComparison.Ordinal))
+            return true;
+
+        if (normalizedPath.Length <= normalizedAncestor.Length ||
+            !normalizedPath.StartsWith(normalizedAncestor, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return normalizedAncestor.EndsWith('\\') || normalizedPath[normalizedAncestor.Length] == '\\';
+    }
+
     public static bool TryRewritePrefix(string path, string oldPrefix, string newPrefix, out string rewritten)
     {
         var normPath = Normalize(path);

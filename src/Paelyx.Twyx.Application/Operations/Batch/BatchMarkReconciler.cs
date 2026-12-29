@@ -1,0 +1,45 @@
+using Paelyx.Twyx.Application.Navigation;
+
+namespace Paelyx.Twyx.Application.Operations.Batch;
+
+public static class BatchMarkReconciler
+{
+    internal static bool ReconcilePreview(NavigationSession session, BatchOperationSnapshot snapshot, IReadOnlySet<long> ids)
+    {
+        var roots = snapshot.EffectiveTargets
+            .Where(target => ids.Contains(target.RootMark.Id))
+            .Select(target => target.RootMark.NormalizedPath)
+            .ToHashSet(StringComparer.Ordinal);
+        return ClearInvalidated(session, snapshot, ids, roots);
+    }
+
+    public static bool ReconcileAfterBatch(NavigationSession session, BatchExecutionResult batchResult)
+    {
+        var snapshot = batchResult.Snapshot;
+        var clearedIds = new HashSet<long>();
+        var invalidated = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var outcome in batchResult.Items)
+        {
+            if (outcome.Result?.SourceInvalidated == true)
+                invalidated.Add(outcome.SourcePath);
+            else if (outcome.Status != BatchItemStatus.Succeeded)
+                continue;
+
+            foreach (var covered in outcome.Target.CoveredMarks)
+                clearedIds.Add(covered.MarkId);
+        }
+
+        // Confirmed deletions and moves are applied once by the shared refresh path.
+        return ClearInvalidated(session, snapshot, clearedIds, invalidated);
+    }
+
+    private static bool ClearInvalidated(NavigationSession session, BatchOperationSnapshot snapshot,
+        IReadOnlySet<long> clearedIds, IReadOnlySet<string> invalidated)
+    {
+        var source = snapshot.SourcePane;
+        var other = source == session.Left ? session.Right : session.Left;
+        var changed = source.ClearMarksByIds(clearedIds);
+        changed |= other.ReconcileInvalidatedPaths(invalidated, snapshot.Anchor.MarkLimitFor(other));
+        return changed;
+    }
+}

@@ -1,6 +1,7 @@
 using Paelyx.Twyx.Application.Navigation.Loading;
 using Paelyx.Twyx.Application.Navigation.Refresh;
 using Paelyx.Twyx.Application.Navigation.Sorting;
+using Paelyx.Twyx.Application.Operations.Batch;
 
 namespace Paelyx.Twyx.Application.Navigation;
 
@@ -148,6 +149,24 @@ public sealed class NavigationSession : IDisposable
             _onChanged?.Invoke();
     }
 
+    public PaneSelectionAnchor CaptureOperationAnchor() =>
+        Active.CaptureAnchor() with { OtherPaneLastMarkId = Inactive.LastMarkId };
+
+    public void ReconcileInvalidatedMarks(BatchOperationSnapshot snapshot, IReadOnlySet<long> ids)
+    {
+        if (!_disposed && BatchMarkReconciler.ReconcilePreview(this, snapshot, ids))
+            _onChanged?.Invoke();
+    }
+
+    public void ApplyBatchMarkReconciliation(BatchExecutionResult batchResult)
+    {
+        if (_disposed)
+            return;
+
+        if (BatchMarkReconciler.ReconcileAfterBatch(this, batchResult))
+            _onChanged?.Invoke();
+    }
+
     public Task RefreshAfterOperationAsync(OperationRefreshPlan plan)
     {
         if (_disposed || _loader is null)
@@ -155,15 +174,21 @@ public sealed class NavigationSession : IDisposable
 
         _operationRefreshVersion++;
         var loader = _loader;
-        if (plan.RenamedPath is { } rename)
+        var scope = new RefreshScope(plan);
+        bool ApplyChanges(DirectoryPane pane)
         {
-            var rewrote = Left.ApplyPathRewrite(rename);
-            rewrote |= Right.ApplyPathRewrite(rename);
-            if (rewrote)
-                _onChanged?.Invoke();
+            var limit = plan.OriginAnchor?.MarkLimitFor(pane) ?? long.MaxValue;
+            var changed = pane.ReconcileInvalidatedPaths(scope.InvalidatedMarkRoots, limit);
+            if (scope.Rewrites is { } renames)
+                changed |= pane.ApplyPathRewrites(renames, limit);
+            return changed;
         }
 
-        var scope = new RefreshScope(plan);
+        var panesChanged = ApplyChanges(Left);
+        panesChanged |= ApplyChanges(Right);
+        if (panesChanged)
+            _onChanged?.Invoke();
+
         var tasks = new List<Task>();
         EnqueuePaneRefresh(Left, scope, loader, tasks);
         EnqueuePaneRefresh(Right, scope, loader, tasks);
@@ -232,8 +257,8 @@ public sealed class NavigationSession : IDisposable
             _ = _loader.SortListingAsync(sortRequest);
     }
 
-    private (DirectoryPane Pane, long ContentVersion, bool ParentSelected, int? Cursor, int Top, DirectoryReadError? Error, DirectoryReadError? RefreshError, PaneSort Sort) Selection =>
-        (Active, Active.ContentVersion, Active.IsParentSelected, Active.Cursor, Active.Top, Active.OpenError, Active.RefreshError, Active.Sort);
+    private (DirectoryPane Pane, long ContentVersion, long MarkVersion, bool ParentSelected, int? Cursor, int Top, DirectoryReadError? Error, DirectoryReadError? RefreshError, PaneSort Sort) Selection =>
+        (Active, Active.ContentVersion, Active.MarkVersion, Active.IsParentSelected, Active.Cursor, Active.Top, Active.OpenError, Active.RefreshError, Active.Sort);
 
     public void Resize(int rows)
     {

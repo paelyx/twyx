@@ -11,6 +11,14 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Input;
 
 public class KeyBindingsTests
 {
+    private static readonly HashSet<FileCommand> AllFileCommands = Enum.GetValues<FileCommand>().ToHashSet();
+
+    private static NavigationCommand? ResolveNavigation(CommandKeyBindings bindings, Key key) =>
+        MainWindowInputResolver.Resolve(key, bindings, AllFileCommands, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true).Navigation;
+
+    private static FileCommand? ResolveFileCommand(CommandKeyBindings bindings, Key key) =>
+        MainWindowInputResolver.Resolve(key, bindings, AllFileCommands, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true).FileCommand;
+
     [Fact]
     public void EmbeddedDefaults_BindsEveryActionInCatalogWithExpectedRevisedDefaults()
     {
@@ -39,15 +47,59 @@ public class KeyBindingsTests
         bindings.TryGetAction(InputContext.Pane, new KeyGesture(KeyCode.D, Ctrl: true), out _).Should().BeFalse();
         bindings.TryGetAction(InputContext.Pane, new KeyGesture(KeyCode.D, Ctrl: true, Shift: true), out _).Should().BeFalse();
 
-        // Preserved file operation defaults
-        bindings.GetGesture(FileCommand.Rename)!.Value.Format().Should().Be("F2");
-        bindings.GetGesture(FileCommand.GoToPath)!.Value.Format().Should().Be("Ctrl+L");
-        bindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F5");
-        bindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F6");
-        bindings.GetGesture(FileCommand.NewFolder)!.Value.Format().Should().Be("F7");
-        bindings.GetGesture(FileCommand.Recycle)!.Value.Format().Should().Be("Del");
-        bindings.GetGesture(FileCommand.DeletePermanently)!.Value.Format().Should().Be("Shift+Del");
-        bindings.GetGesture(FileCommand.CancelOperation)!.Value.Format().Should().Be("Esc");
+        // Preserved file operation defaults (verify both primary gesture and dispatched FileCommand)
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Rename)!.Value.Format().Should().Be("F2");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.GoToPath)!.Value.Format().Should().Be("Ctrl+L");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("F5");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Move)!.Value.Format().Should().Be("F6");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.NewFolder)!.Value.Format().Should().Be("F7");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Recycle)!.Value.Format().Should().Be("Del");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.DeletePermanently)!.Value.Format().Should().Be("Shift+Del");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CancelOperation)!.Value.Format().Should().Be("Esc");
+
+        ResolveFileCommand(bindings, new Key(KeyCode.F2)).Should().Be(FileCommand.Rename);
+        ResolveFileCommand(bindings, new Key(KeyCode.L | KeyCode.CtrlMask)).Should().Be(FileCommand.GoToPath);
+        ResolveFileCommand(bindings, new Key(KeyCode.F5)).Should().Be(FileCommand.Copy);
+        ResolveFileCommand(bindings, new Key(KeyCode.F6)).Should().Be(FileCommand.Move);
+        ResolveFileCommand(bindings, new Key(KeyCode.F7)).Should().Be(FileCommand.NewFolder);
+        ResolveFileCommand(bindings, new Key(KeyCode.Delete)).Should().Be(FileCommand.Recycle);
+        ResolveFileCommand(bindings, new Key(KeyCode.Delete | KeyCode.ShiftMask)).Should().Be(FileCommand.DeletePermanently);
+        ResolveFileCommand(bindings, new Key(KeyCode.N | KeyCode.CtrlMask)).Should().Be(FileCommand.NewFile);
+        ResolveFileCommand(bindings, new Key(KeyCode.Esc)).Should().Be(FileCommand.CancelOperation);
+
+        // Marking defaults
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMark)!.Value.Format().Should().Be("Space");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndAdvance)!.Value.Format().Should().Be("Shift+Down");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndRetreat)!.Value.Format().Should().Be("Shift+Up");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.MarkAll)!.Value.Format().Should().Be("Ctrl+A");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ClearMarks)!.Value.Format().Should().Be("Ctrl+Shift+A");
+
+        // Insert is free in Pane; Shift+Down and Shift+Up dispatch in Pane
+        bindings.TryGetAction(InputContext.Pane, new Key(KeyCode.Insert), out _).Should().BeFalse();
+        ResolveNavigation(bindings, new Key(KeyCode.CursorDown | KeyCode.ShiftMask)).Should().Be(NavigationCommand.ToggleMarkAndAdvance);
+        ResolveNavigation(bindings, new Key(KeyCode.CursorUp | KeyCode.ShiftMask)).Should().Be(NavigationCommand.ToggleMarkAndRetreat);
+
+        // Russian physical layout Ctrl+Ф -> MarkAll, Ctrl+Shift+Ф -> ClearMarks
+        var ruCtrlA = new Key((KeyCode)'ф' | KeyCode.CtrlMask) { BaseLayoutKeyCode = (KeyCode)'a' };
+        ResolveNavigation(bindings, ruCtrlA).Should().Be(NavigationCommand.MarkAll);
+        var ruCtrlShiftA = new Key((KeyCode)'ф' | KeyCode.CtrlMask | KeyCode.ShiftMask) { BaseLayoutKeyCode = (KeyCode)'a' };
+        ResolveNavigation(bindings, ruCtrlShiftA).Should().Be(NavigationCommand.ClearMarks);
+
+        // Mark actions must NOT be bound in DriveSelector, DialogTextField, or GoToPath;
+        // DialogList keeps Shift+Up / Shift+Down for listUp / listDown
+        bindings.TryGetAction(InputContext.DriveSelector, new Key(KeyCode.Space), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.DriveSelector, new Key(KeyCode.CursorDown | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.DriveSelector, new Key(KeyCode.CursorUp | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.DialogTextField, new Key(KeyCode.Space), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.DialogTextField, new Key(KeyCode.A | KeyCode.CtrlMask), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.DialogTextField, new Key(KeyCode.CursorDown | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.DialogTextField, new Key(KeyCode.CursorUp | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.GoToPath, new Key(KeyCode.CursorDown | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.GoToPath, new Key(KeyCode.CursorUp | KeyCode.ShiftMask), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.DialogList, new Key(KeyCode.CursorUp | KeyCode.ShiftMask), out var listUpAction).Should().BeTrue();
+        listUpAction.Should().Be(KeyAction.ListUp);
+        bindings.TryGetAction(InputContext.DialogList, new Key(KeyCode.CursorDown | KeyCode.ShiftMask), out var listDownAction).Should().BeTrue();
+        listDownAction.Should().Be(KeyAction.ListDown);
     }
 
     [Theory]
@@ -102,8 +154,8 @@ public class KeyBindingsTests
         warning.Should().BeNull();
         bindings.GetGestures(InputContext.Pane, KeyAction.ShowKeybindings)
             .Select(g => g.Format()).Should().Equal("F4", "Ctrl+H");
-        bindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F9");
-        bindings.GetGesture(FileCommand.DeletePermanently).Should().BeNull();
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("F9");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.DeletePermanently).Should().BeNull();
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Quit)!.Value.Format().Should().Be("F10");
 
         // Old triggers removed
@@ -117,8 +169,7 @@ public class KeyBindingsTests
         help1.Should().Be(KeyAction.ShowKeybindings);
         bindings.TryGetAction(InputContext.Pane, new Key(KeyCode.H | KeyCode.CtrlMask), out var help2).Should().BeTrue();
         help2.Should().Be(KeyAction.ShowKeybindings);
-        bindings.TryGetCommand(new Key(KeyCode.F9), out var copyCmd).Should().BeTrue();
-        copyCmd.Should().Be(FileCommand.Copy);
+        ResolveFileCommand(bindings, new Key(KeyCode.F9)).Should().Be(FileCommand.Copy);
     }
 
     [Fact]
@@ -128,21 +179,18 @@ public class KeyBindingsTests
 
         // Russian layout Ctrl+Т (physical Ctrl+N) -> NewFile
         var ruCtrlN = new Key((KeyCode)'т' | KeyCode.CtrlMask) { BaseLayoutKeyCode = (KeyCode)'n' };
-        bindings.TryGetCommand(ruCtrlN, out var newFileCmd).Should().BeTrue();
-        newFileCmd.Should().Be(FileCommand.NewFile);
+        ResolveFileCommand(bindings, ruCtrlN).Should().Be(FileCommand.NewFile);
 
         // Russian layout Alt+Т (physical Alt+N) -> SortByName
         var ruAltN = new Key((KeyCode)'т' | KeyCode.AltMask) { BaseLayoutKeyCode = (KeyCode)'n' };
-        bindings.TryGetNavigationCommand(ruAltN, out var sortCmd).Should().BeTrue();
-        sortCmd.Should().Be(NavigationCommand.SortByName);
+        ResolveNavigation(bindings, ruAltN).Should().Be(NavigationCommand.SortByName);
 
         // Extra modifiers must not match
-        bindings.TryGetCommand(new Key(KeyCode.N | KeyCode.CtrlMask | KeyCode.ShiftMask), out _).Should().BeFalse();
-        bindings.TryGetCommand(new Key(KeyCode.N | KeyCode.CtrlMask | KeyCode.AltMask), out _).Should().BeFalse();
-        bindings.TryGetCommand(new Key(KeyCode.Delete | KeyCode.CtrlMask), out _).Should().BeFalse();
-        bindings.TryGetCommand(new Key(KeyCode.Delete | KeyCode.ShiftMask | KeyCode.CtrlMask), out _).Should().BeFalse();
-        bindings.TryGetCommand(new Key(KeyCode.Delete | KeyCode.ShiftMask), out var perm).Should().BeTrue();
-        perm.Should().Be(FileCommand.DeletePermanently);
+        ResolveFileCommand(bindings, new Key(KeyCode.N | KeyCode.CtrlMask | KeyCode.ShiftMask)).Should().BeNull();
+        ResolveFileCommand(bindings, new Key(KeyCode.N | KeyCode.CtrlMask | KeyCode.AltMask)).Should().BeNull();
+        ResolveFileCommand(bindings, new Key(KeyCode.Delete | KeyCode.CtrlMask)).Should().BeNull();
+        ResolveFileCommand(bindings, new Key(KeyCode.Delete | KeyCode.ShiftMask | KeyCode.CtrlMask)).Should().BeNull();
+        ResolveFileCommand(bindings, new Key(KeyCode.Delete | KeyCode.ShiftMask)).Should().Be(FileCommand.DeletePermanently);
     }
 
     [Fact]
@@ -156,8 +204,8 @@ public class KeyBindingsTests
             """, out var warning);
 
         warning.Should().BeNull();
-        bindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("F6");
-        bindings.GetGesture(FileCommand.Move)!.Value.Format().Should().Be("F5");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("F6");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Move)!.Value.Format().Should().Be("F5");
     }
 
     [Fact]
@@ -247,7 +295,7 @@ public class KeyBindingsTests
         // Ctrl+D is free in Pane even though it is reserved in TextField contexts
         var bindings = TestSettings.WithKeybindings("""{ "copy": "Ctrl+D" }""", out var warning);
         warning.Should().BeNull();
-        bindings.GetGesture(FileCommand.Copy)!.Value.Format().Should().Be("Ctrl+D");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("Ctrl+D");
     }
 
     [Fact]
@@ -258,7 +306,7 @@ public class KeyBindingsTests
         warning.Should().NotBeNull();
         warning!.UsedDefaults.Should().BeFalse();
         warning.Reason.Should().ContainAll("Pane", "Alt+N", "newFile", "sortByName", "--reset-keybindings");
-        bindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Alt+N");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.NewFile)!.Value.Format().Should().Be("Alt+N");
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByName).Should().BeNull();
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByType)!.Value.Format().Should().Be("Alt+T");
     }
@@ -269,7 +317,7 @@ public class KeyBindingsTests
         var bindings = TestSettings.WithKeybindings("""{ "newFile": "Ctrl+N" }""", out var warning);
 
         warning.Should().BeNull();
-        bindings.GetGesture(FileCommand.NewFile)!.Value.Format().Should().Be("Ctrl+N");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.NewFile)!.Value.Format().Should().Be("Ctrl+N");
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByName)!.Value.Format().Should().Be("Alt+N");
     }
 
@@ -314,8 +362,66 @@ public class KeyBindingsTests
         warning!.UsedDefaults.Should().BeFalse();
         warning.Reason.Should().Contain(expectedSnippet);
         if (json.Contains("\"copy\"", StringComparison.Ordinal))
-            bindings.GetGesture(FileCommand.Copy).Should().BeNull();
+            bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy).Should().BeNull();
         // Unrelated commands keep their defaults
-        bindings.GetGesture(FileCommand.Rename)!.Value.Format().Should().Be("F2");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Rename)!.Value.Format().Should().Be("F2");
+    }
+
+    [Fact]
+    public void Build_LegacyInsertBindingIsPreservedWhileOmittedRetreatInheritsShiftUp()
+    {
+        var bindings = TestSettings.WithKeybindings("""
+            {
+              "toggleMarkAndAdvance": "Insert"
+            }
+            """, out var warning);
+
+        warning.Should().BeNull();
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndAdvance)!.Value.Format().Should().Be("Ins");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndRetreat)!.Value.Format().Should().Be("Shift+Up");
+        ResolveNavigation(bindings, new Key(KeyCode.Insert)).Should().Be(NavigationCommand.ToggleMarkAndAdvance);
+        ResolveNavigation(bindings, new Key(KeyCode.CursorDown | KeyCode.ShiftMask)).Should().BeNull();
+        ResolveNavigation(bindings, new Key(KeyCode.CursorUp | KeyCode.ShiftMask)).Should().Be(NavigationCommand.ToggleMarkAndRetreat);
+    }
+
+    [Fact]
+    public void Build_ToggleMarkAndMoveActionsSupportRemappingDisableAndConflicts()
+    {
+        // Remapping and null disable remove old Shift+Down / Shift+Up triggers
+        var custom = TestSettings.WithKeybindings("""
+            {
+              "toggleMarkAndAdvance": ["Insert", "Alt+Down"],
+              "toggleMarkAndRetreat": null
+            }
+            """, out var customWarning);
+        customWarning.Should().BeNull();
+        custom.GetGestures(InputContext.Pane, KeyAction.ToggleMarkAndAdvance)
+            .Select(g => g.Format()).Should().Equal("Ins", "Alt+Down");
+        custom.GetGestures(InputContext.Pane, KeyAction.ToggleMarkAndRetreat).Should().BeEmpty();
+        custom.TryGetAction(InputContext.Pane, new Key(KeyCode.CursorDown | KeyCode.ShiftMask), out _).Should().BeFalse();
+        custom.TryGetAction(InputContext.Pane, new Key(KeyCode.CursorUp | KeyCode.ShiftMask), out _).Should().BeFalse();
+
+        // Explicit user binding on Shift+Up wins over inherited toggleMarkAndRetreat with a warning
+        var inheritedConflict = TestSettings.WithKeybindings("""
+            {
+              "moveUp": "Shift+Up"
+            }
+            """, out var inheritedWarning);
+        inheritedWarning.Should().NotBeNull();
+        inheritedWarning!.Reason.Should().ContainAll("Pane", "Shift+Up", "moveUp", "toggleMarkAndRetreat", "--reset-keybindings");
+        inheritedConflict.GetPrimaryGesture(InputContext.Pane, KeyAction.MoveUp)!.Value.Format().Should().Be("Shift+Up");
+        inheritedConflict.GetGestures(InputContext.Pane, KeyAction.ToggleMarkAndRetreat).Should().BeEmpty();
+
+        // Explicit conflict between toggleMarkAndAdvance and toggleMarkAndRetreat disables disputed key for both
+        var explicitConflict = TestSettings.WithKeybindings("""
+            {
+              "toggleMarkAndAdvance": "F9",
+              "toggleMarkAndRetreat": "F9"
+            }
+            """, out var explicitWarning);
+        explicitWarning.Should().NotBeNull();
+        explicitWarning!.Reason.Should().ContainAll("Pane", "F9", "toggleMarkAndAdvance", "toggleMarkAndRetreat");
+        explicitConflict.GetGestures(InputContext.Pane, KeyAction.ToggleMarkAndAdvance).Should().BeEmpty();
+        explicitConflict.GetGestures(InputContext.Pane, KeyAction.ToggleMarkAndRetreat).Should().BeEmpty();
     }
 }

@@ -10,7 +10,7 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Rendering;
 
 public class EntryColorClassifierTests
 {
-    private static readonly Color Background = new(0x10, 0x13, 0x1A);
+    private static readonly Color Background = new(0x18, 0x16, 0x16);
 
     [Theory]
     [InlineData("src", true, nameof(EntryColorCategory.Directory))]
@@ -95,15 +95,33 @@ public class EntryColorClassifierTests
     }
 
     [Fact]
+    public void TerminalTheme_HintsAndDriveLabelsFollowThePaneBackground()
+    {
+        var background = new Color(0x20, 0x24, 0x28);
+        var theme = TerminalTheme.Default with { Text = TerminalTheme.Default.Text with { Background = background } };
+
+        theme.HintKey.Background.Should().Be(background);
+        theme.HintLabel.Background.Should().Be(background);
+        theme.ActiveDrive.Foreground.Should().Be(background);
+        theme.InactiveDrive.Foreground.Should().Be(background);
+    }
+
+    [Fact]
     public void TerminalTheme_DimsHiddenEntriesOnceBy85PercentAndKeepsColumnsAndServiceTextSeparate()
     {
         var theme = TerminalTheme.Default;
 
-        theme.Text.Should().Be(new Attribute(new Color(0xE5, 0xE1, 0xFF), Background));
-        theme.DefaultName.Should().Be(new Attribute(new Color(0xE0, 0xE0, 0xE8), Background));
-        theme.Type.Should().Be(new Attribute(new Color(0x92, 0x96, 0xA6), Background));
-        theme.Date.Should().Be(new Attribute(new Color(0xA8, 0xAC, 0xBC), Background));
-        theme.Size.Should().Be(new Attribute(new Color(0xBE, 0xC2, 0xD0), Background));
+        theme.Frame.Should().Be(new Attribute(new Color(0x4B, 0x47, 0x45), Background));
+        theme.HintKey.Should().Be(new Attribute(new Color(0xE5, 0xD5, 0x9A), Background));
+        theme.HintLabel.Should().Be(new Attribute(new Color(0xAD, 0xA7, 0x9D), Background));
+        theme.ActiveDrive.Should().Be(new Attribute(Background, new Color(0xF4, 0xE3, 0xA1)));
+        theme.InactiveDrive.Should().Be(new Attribute(Background, new Color(0x8F, 0x82, 0x60)));
+        theme.Title.Should().Be(new Attribute(new Color(0xC8, 0xBD, 0xA9), Background));
+        theme.Text.Should().Be(new Attribute(new Color(0xDC, 0xD6, 0xC9), Background));
+        theme.DefaultName.Should().Be(new Attribute(new Color(0xE0, 0xDD, 0xD5), Background));
+        theme.Type.Should().Be(new Attribute(new Color(0x9A, 0x94, 0x8C), Background));
+        theme.Date.Should().Be(new Attribute(new Color(0xB0, 0xAB, 0xA2), Background));
+        theme.Size.Should().Be(new Attribute(new Color(0xC6, 0xC1, 0xB8), Background));
 
         // Directory #D6C990 -> 85% rounded = (182, 171, 122) = #B6AB7A
         var expectedHiddenDir = new Attribute(new Color(0xB6, 0xAB, 0x7A), Background);

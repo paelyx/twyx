@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using Paelyx.Twyx.Application.Navigation.Refresh;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.Application.Paths;
@@ -27,31 +26,38 @@ internal static class DeletionTargetValidator
                 error,
                 sourcePath: display,
                 win32Error: win32,
+                sourceInvalidated: error == FileOperationErrorCode.NotFound,
                 refreshPlan: new OperationRefreshPlan([parent]));
 
         using var parents = new DirectoryGuard();
         var parentError = parents.HoldChain(parent);
         if (parentError != FileOperationErrorCode.None)
-            return Failure(parentError);
+            return parents.OpenError is Win32Constants.ErrorFileNotFound or Win32Constants.ErrorPathNotFound
+                ? Failure(FileOperationErrorCode.NotFound, parents.OpenError)
+                : Failure(parentError);
 
         var inspection = ReparsePointInspector.Inspect(display);
         if (!inspection.Exists)
         {
             return Failure(
-                inspection.Win32Error == Win32Constants.ErrorAccessDenied
-                    ? FileOperationErrorCode.AccessDenied
-                    : FileOperationErrorCode.NotFound,
+                inspection.Win32Error switch
+                {
+                    Win32Constants.ErrorAccessDenied => FileOperationErrorCode.AccessDenied,
+                    Win32Constants.ErrorFileNotFound or Win32Constants.ErrorPathNotFound => FileOperationErrorCode.NotFound,
+                    _ => FileOperationErrorCode.IoError
+                },
                 inspection.Win32Error);
         }
 
         if (inspection.IsUnsupportedReparsePoint)
             return Failure(FileOperationErrorCode.UnsupportedReparsePoint);
 
-        if (!FileIdentity.TryGet(display, out var id))
-            return Failure(FileOperationErrorCode.IoError, Marshal.GetLastPInvokeError());
+        if (!FileIdentity.TryGet(display, out var id, out var openError))
+            return Failure(Win32ErrorMapper.IsMissing(openError) ? FileOperationErrorCode.NotFound : FileOperationErrorCode.IoError,
+                openError == 0 ? null : openError);
 
         if (inspection.IsDirectory != isDirectory || ((id.Attributes & Win32Constants.FileAttributeDirectory) != 0) != isDirectory)
-            return Failure(FileOperationErrorCode.VerificationMismatch);
+            return Failure(FileOperationErrorCode.VerificationMismatch) with { SourceInvalidated = true };
 
         if (kind == FileOperationKind.DeletePermanently && !isDirectory && (id.Attributes & Win32Constants.FileAttributeReadOnly) != 0)
             return Failure(FileOperationErrorCode.ReadOnlyProtected);
@@ -76,6 +82,7 @@ internal static class DeletionTargetValidator
                 kind,
                 FileOperationErrorCode.VerificationMismatch,
                 sourcePath: target.Path,
+                sourceInvalidated: true,
                 refreshPlan: new OperationRefreshPlan([PathComparison.GetParentPath(target.Path)!]));
     }
 }

@@ -21,12 +21,16 @@ internal static class TransferPreconditions
         {
             return FileOperationResult.Failure(
                 kind,
-                sourceInspection.Win32Error == Win32Constants.ErrorAccessDenied
-                    ? FileOperationErrorCode.AccessDenied
-                    : FileOperationErrorCode.NotFound,
+                sourceInspection.Win32Error switch
+                {
+                    Win32Constants.ErrorAccessDenied => FileOperationErrorCode.AccessDenied,
+                    Win32Constants.ErrorFileNotFound or Win32Constants.ErrorPathNotFound => FileOperationErrorCode.NotFound,
+                    _ => FileOperationErrorCode.IoError
+                },
                 sourcePath: displaySource,
                 targetPath: displayDest,
-                win32Error: sourceInspection.Win32Error);
+                win32Error: sourceInspection.Win32Error,
+                sourceInvalidated: sourceInspection.Win32Error is Win32Constants.ErrorFileNotFound or Win32Constants.ErrorPathNotFound);
         }
 
         if (sourceInspection.IsUnsupportedReparsePoint)
@@ -75,10 +79,14 @@ internal static class TransferPreconditions
         if (error != FileOperationErrorCode.None)
             return FileOperationResult.Failure(kind, error, sourcePath: displaySource);
 
-        if (!FileIdentity.TryGet(displaySource, out sourceId) ||
-            !DirectoryGuard.IsSupported(displaySource, sourceId) ||
-            ((sourceId.Attributes & Win32Constants.FileAttributeDirectory) != 0) != sourceInspection.IsDirectory)
-            return FileOperationResult.Failure(kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource);
+        if (!FileIdentity.TryGet(displaySource, out sourceId, out var openError))
+            return FileOperationResult.Failure(kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource,
+                sourceInvalidated: Win32ErrorMapper.IsMissing(openError));
+
+        var typeChanged = ((sourceId.Attributes & Win32Constants.FileAttributeDirectory) != 0) != sourceInspection.IsDirectory;
+        if (typeChanged || !DirectoryGuard.IsSupported(displaySource, sourceId))
+            return FileOperationResult.Failure(kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource,
+                sourceInvalidated: typeChanged);
 
         error = parents.HoldChain(destParent, sourceInspection.IsDirectory ? sourceId : null);
         if (error == FileOperationErrorCode.None && sourceInspection.IsDirectory)
@@ -97,13 +105,21 @@ internal static class TransferPreconditions
         if (error != FileOperationErrorCode.None)
             return FileOperationResult.Failure(kind, error, sourcePath: displaySource, targetPath: displayDest);
 
-        if (ReparsePointInspector.Inspect(displayDest).Exists)
+        var destination = ReparsePointInspector.Inspect(displayDest);
+        if (destination.Exists)
         {
             return FileOperationResult.Failure(
                 kind,
                 FileOperationErrorCode.NameAlreadyExists,
                 sourcePath: displaySource,
                 targetPath: displayDest);
+        }
+
+        if (!Win32ErrorMapper.IsMissing(destination.Win32Error))
+        {
+            return FileOperationResult.Failure(kind, FileOperationErrorCode.DestinationInspectionFailed,
+                sourcePath: displaySource, targetPath: displayDest, win32Error: destination.Win32Error,
+                failedPhase: FileOperationPhase.Scanning);
         }
 
         return null;

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="./assets/readme-banner.svg" width="640" alt="Twyx — A Paelyx Project. Dual-pane terminal file manager." />
+  <img src="./assets/readme-banner.svg" width="640" alt="Twyx — Dual-pane terminal file manager" />
 </p>
 
 Twyx is a dual-pane terminal file manager for Windows inspired by Total Commander and Yazi.
@@ -24,19 +24,36 @@ Every Twyx shortcut is configurable under `keybindings` in `settings.json`, with
 | `Alt+T` | Sort active pane by Type (`Type ↑` A–Z, then `Type ↓` Z–A; folders at end A–Z) |
 | `Alt+D` | Sort active pane by Date (`Date ↓` newest first, then `Date ↑` oldest first; folders with files) |
 | `Alt+S` | Sort active pane by Size (`Size ↓` largest first, then `Size ↑` smallest first; folders at end A–Z) |
-| `F2` | Rename selected file or folder (selects file stem before extension) |
-| `F5` | Copy selected file or folder to the other pane's directory |
-| `F6` | Move selected file or folder (same-volume atomic move or verified cross-volume move) |
+| `Space` | Toggle mark on the focused entry without moving the cursor |
+| `Shift+Down` | Toggle mark on the focused entry and move to the next eligible row |
+| `Shift+Up` | Toggle mark on the focused entry and move to the previous eligible row |
+| `Ctrl+A` | Mark all eligible entries in the active pane's current view (including off-screen rows), preserving existing marks |
+| `Ctrl+Shift+A` | Clear all marks in the active pane, including hidden marks |
+| `F2` | Rename selected file or folder (selects file stem before extension; cursor-only) |
+| `F5` | Copy marked items (or selected item when no marks exist) to the other pane's directory |
+| `F6` | Move marked items (or selected item when no marks exist; same-volume atomic move or verified cross-volume move) |
 | `F7` | Create a new empty folder in the active directory or selected item's parent |
 | `Ctrl+N` | Create a new empty file in the active directory or selected item's parent |
-| `Del` | Move selected item to Windows Recycle Bin (with confirmation) |
-| `Shift+Del` | Permanently delete selected item (with explicit confirmation) |
+| `Del` | Move marked items (or selected item) to Windows Recycle Bin (with confirmation) |
+| `Shift+Del` | Permanently delete marked items (or selected item; with explicit confirmation) |
 | `Esc` | Close dialog, cancel drive selection, or request cancellation of the active background operation |
 | `Ctrl+Q` | Exit Twyx (prompts to stay or cancel if an operation is running) |
 
 `Ctrl+D` and `Ctrl+Shift+D` are intentionally unbound in the default pane keybindings.
 
-A horizontal drive bar sits above each pane, highlighting each pane's current open drive (for example `[C:]`) with the cursor color. Press `Alt+1` or `Alt+2` to focus the left or right drive bar. A thin border in the cursor color frames the drive letters on that side, the selected drive changes to `‹C:›`, and the file cursor disappears until you leave the selector. Use `←` / `→` and `Enter` to open a drive root, or press a drive letter directly to jump immediately—even when reselecting the current drive (for example `C:\Work` → `C:\`). Press `Esc` to cancel without changing directory or canceling an in-flight file operation. Inside subdirectories, a pinned `[..]` row appears at the top of the list for navigating to the parent directory (hidden at drive and UNC share roots).
+A horizontal drive bar sits above each pane, highlighting the active pane's current drive (for example `[C:]`) in yellow and the other pane's current drive in muted gold. Press `Alt+1` or `Alt+2` to focus the left or right drive bar. A thin border in the cursor color frames the drive letters on that side, the selected drive changes to `‹C:›`, and the file cursor disappears until you leave the selector. Use `←` / `→` and `Enter` to open a drive root, or press a drive letter directly to jump immediately—even when reselecting the current drive (for example `C:\Work` → `C:\`). Press `Esc` to cancel without changing directory or canceling an in-flight file operation. Inside subdirectories, a pinned `[..]` row appears at the top of the list for navigating to the parent directory (hidden at drive and UNC share roots).
+
+### Marking and batch operations
+
+Each pane maintains an independent set of marked files and folders identified by full path (not row index or basename). Marked rows show a `*` indicator in the left margin regardless of cursor highlight or colors, and the pane header shows the total and hidden counts (for example `5 marked · 2 hidden`, or `M5 H2` in narrow panes).
+
+- **Eligible items:** Only real files and directories can be marked; `[..]`, placeholders, error rows, and filter-context ancestors are excluded. `Shift+Down` and `Shift+Up` toggle the mark on the row under the cursor before moving to the next or previous eligible row (staying on the current row at either edge). `Ctrl+A` marks all eligible rows in the current view without scanning collapsed folders on disk and preserves any earlier hidden marks.
+- **Persistence and clearing:** Marks stay intact across cursor movement, pane switching, scrolling, sorting, branch collapse, failed navigation, and reopening the same root. Confirmed removals or type changes are reconciled on refresh and branch re-expansion. Navigating successfully to a different root directory clears that pane's marks. Moving a marked item outside the pane's root also removes its mark. When a collapsed branch reopens, only exact names retain their marks.
+- **Targeting rules:** When the active pane has at least one mark, `F5` (Copy), `F6` (Move), `Del` (Recycle), and `Shift+Del` (Delete permanently) target **only** the marked items of the active pane—the unfocused cursor item is never implicitly added, and operations work even when the cursor is on `[..]`. With no marks, all four commands keep single-item behavior (including renaming the destination in Copy/Move). `F2` (Rename), `Enter`, `F7`, and `Ctrl+N` always remain cursor-based.
+- **Deduplication and recursive scope:** If both a directory and its descendant are marked, Twyx collapses them into one effective target for the outer directory (using path components, so `src` never matches `src-old`) and lists covered descendants in the review dialog. Marked directories are always processed recursively with all contents, including hidden or filtered descendants.
+- **Hidden marks and confirmation:** Marks that are currently outside the visible rows (for example inside a collapsed branch) are counted as hidden (the Windows `Hidden` file attribute does not affect this count). Before execution, a single scrollable review dialog lists sources and resolved destinations for Copy/Move. Use Prev and Next above the list to browse up to 64 items per page, including covered marks or conflicts. If the review does not fit, enlarge the terminal before confirming. In narrow windows, the permanent deletion button may read `Erase (64 hidden)`. If the count does not fit on the button, the warning above the list still shows the full hidden count. Press `F3` to inspect the full text of the selected line. If `showFullPath` is disabled, long lines wrap. With no hidden marks, press `Enter` in the destination field to confirm Copy or Move. If validation is still running, Twyx waits for it to succeed. Editing the destination or leaving the field cancels the pending confirmation. With hidden marks, activate the action button explicitly. Pressing `Enter` in the review list never starts an operation. Deletion dialogs always focus `Cancel` by default and keep Recycle Bin strictly separate from permanent deletion with no fallback.
+- **Conflict checking, cancellation, and retries:** For batch Copy/Move, each effective target is placed under its own basename inside the chosen existing destination directory. Duplicate destinations within the batch, existing targets, missing or replaced sources, unsupported junctions/reparse points, self-targets, and destinations inside any marked folder are validated before writing and revalidated again before the first write at execution time; any conflict blocks the batch without merging or overwriting. A batch runs as one cancellable background job showing item progress (for example `2/5 · Copy · report.csv`). On cancellation or the first error/partial completion, Twyx stops scheduling remaining items, reports succeeded, failed, partial, cancelled, and not-started paths without claiming rollback, clears marks for succeeded items (and covered descendants), and keeps remaining valid sources marked so you can review or retry. When a check confirms that a source disappeared or was replaced, Twyx clears its original mark and any marks covered by it in both panes. This includes changes detected during transfer preview or after a permanent deletion has already removed some files. Review and explicitly mark a replacement before retrying. An access error alone keeps the marks intact.
+- **Results and retries:** A fully successful batch shows the number of completed targets in the status bar. Cancelling with targets still waiting opens the detailed report even if the first target never finished. Use Prev and Next to browse up to 64 targets or remaining originals per page. Each page shows why the batch stopped. For failures inside a folder, the report includes the affected path and the phase when available. Both panes drop hidden marks for confirmed removals, including individual files removed before cancellation. If a check detects a missing or replaced item inside a folder, Twyx clears the old marks on that item and its descendants. The unchanged parent stays marked. If you refresh and mark a replacement while a job is running, the earlier job leaves that new mark on the replacement.
 
 ### Go to path
 
@@ -83,7 +100,7 @@ Both interactive startup and CLI recovery resolve the settings file using the sa
 2. Otherwise, if `TWYX_CONFIG_DIR` is set and non-empty, it must be an absolute directory path and Twyx uses `<TWYX_CONFIG_DIR>\settings.json`.
 3. Otherwise, Twyx uses `%APPDATA%\Paelyx\Twyx\settings.json`.
 
-If the selected file is missing on startup, Twyx creates it from the shipped defaults. Existing files are never overwritten on interactive startup. Top-level sections (`keybindings`, `ui`, `colors`) are validated independently: an error in one section falls back only that section while preserving valid settings in sibling sections, and unknown top-level properties are ignored with a warning. Malformed JSON, duplicate properties, or an unsupported `schemaVersion` fall back to built-in defaults with a warning.
+If the selected file is missing on startup, Twyx creates it from the shipped defaults (including the marking shortcuts `toggleMark`, `toggleMarkAndAdvance`, `toggleMarkAndRetreat`, `markAll`, and `clearMarks`). Existing files (including portable `settings.json` beside the executable) are never overwritten on interactive startup: explicit bindings such as `"toggleMarkAndAdvance": "Insert"` remain intact, while omitted actions (such as `toggleMarkAndRetreat` in an older file) automatically inherit their shipped defaults, or can be remapped/disabled per action. To switch an existing or portable `settings.json` from `"toggleMarkAndAdvance": "Insert"` to `Shift+Down` while keeping all other custom keybindings, `ui`, and `colors`, change `"toggleMarkAndAdvance"` to `"Shift+Down"` or remove that property so it inherits the shipped default. Top-level sections (`keybindings`, `ui`, `colors`) are validated independently: an error in one section falls back only that section while preserving valid settings in sibling sections, and unknown top-level properties are ignored with a warning. Malformed JSON, duplicate properties, or an unsupported `schemaVersion` fall back to built-in defaults with a warning.
 
 To restore all default shortcuts from the command line (even if navigation or quit have been disabled or `keybindings` contains invalid values):
 
@@ -91,7 +108,7 @@ To restore all default shortcuts from the command line (even if navigation or qu
 twyx --reset-keybindings
 ```
 
-`--reset-keybindings` runs before launching the TUI, atomically replaces only the root `keybindings` section with the shipped defaults (or creates `settings.json` if absent), preserves `ui`, `colors`, comments, trailing commas, and unknown properties, prints the absolute path of the updated file to `stdout`, and exits with code `0`. It accepts valid JSON objects with `schemaVersion: 1` and preserves the original encoding for UTF-8 and BOM-marked UTF-16 or UTF-32 files.
+`--reset-keybindings` runs before launching the TUI, atomically replaces the entire root `keybindings` section with the shipped defaults (removing all custom keybindings, or creating `settings.json` if absent), preserves `ui`, `colors`, comments, trailing commas, and unknown properties, prints the absolute path of the updated file to `stdout`, and exits with code `0`. It accepts valid JSON objects with `schemaVersion: 1` and preserves the original encoding for UTF-8 and BOM-marked UTF-16 or UTF-32 files.
 
 Errors before replacement leave the original file untouched. If replacement is interrupted, Twyx attempts to restore the displaced file without overwriting a concurrent save. If verification fails after replacement, the reset may already be active. On failure, Twyx exits nonzero and prints diagnostics to `stderr`. Check `settings.json` and any reported backup paths for recent edits before retrying. Run `twyx --help` to view CLI usage.
 
@@ -108,11 +125,11 @@ Both panes colorize entry names by category and use muted colors for metadata co
 | `configuration` | `#A3BBD8` | `.json`, `.yaml`, `.yml`, and exact file names `.editorconfig` and `.gitignore` |
 | `executable` | `#E9BF83` | `.exe`, `.ps1`, `.cmd`, `.bat` |
 | `archive` | `#D59B98` | `.zip`, `.7z`, `.rar` |
-| `media` | `#BDA6D6` | `.png`, `.jpg`, `.mp3`, `.mp4` |
-| `default` | `#E0E0E8` | All other files (including documents, text, and extensionless files) |
-| `type` | `#9296A6` | `Type` column values |
-| `date` | `#A8ACBC` | `Date` column values |
-| `size` | `#BEC2D0` | `Size` column values |
+| `media` | `#DDAFA6` | `.png`, `.jpg`, `.mp3`, `.mp4` |
+| `default` | `#E0DDD5` | All other files (including documents, text, and extensionless files) |
+| `type` | `#9A948C` | `Type` column values |
+| `date` | `#B0ABA2` | `Date` column values |
+| `size` | `#C6C1B8` | `Size` column values |
 
 Name and extension matching is case-insensitive and uses the original entry name even when clipped or when `Type` is hidden. Tree markers and inline branch labels (such as `Loading…`) keep the standard UI text color. Entries whose name starts with `.` or that have the Windows `Hidden` attribute have their effective name color dimmed once to 85% per RGB channel (rounded to the nearest integer); `type`, `date`, and `size` are not dimmed. The selected row in the active pane always keeps the uniform cursor highlight (`#10131A` text on `#F4E3A1`) across its full width.
 

@@ -38,6 +38,8 @@ public class ResetKeybindingsProcessTests
             kb.GetProperty("sortByType").GetString().Should().Be("Alt+T");
             kb.GetProperty("sortByDate").GetString().Should().Be("Alt+D");
             kb.GetProperty("sortBySize").GetString().Should().Be("Alt+S");
+            kb.GetProperty("toggleMarkAndAdvance").GetString().Should().Be("Shift+Down");
+            kb.GetProperty("toggleMarkAndRetreat").GetString().Should().Be("Shift+Up");
             kb.GetProperty("newFile").GetString().Should().Be("Ctrl+N");
         }
 

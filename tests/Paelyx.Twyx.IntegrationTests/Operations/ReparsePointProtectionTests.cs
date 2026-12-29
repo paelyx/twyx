@@ -59,9 +59,10 @@ public class ReparsePointProtectionTests : IDisposable
         FileIdentity.TryGet(_temp.RootPath, out var parentId).Should().BeTrue();
         var item = new DeletePlanItem(junction, _temp.RootPath, true, id, parentId);
 
-        var deleted = VerifiedItemDeleter.TryDelete(item, out var error, out _);
+        var deleted = VerifiedItemDeleter.TryDelete(item, out var error, out _, out var invalidated);
 
         deleted.Should().BeFalse();
+        invalidated.Should().BeNull();
         error.Should().Be(FileOperationErrorCode.UnsupportedReparsePoint);
         Directory.Exists(junction).Should().BeTrue();
         Directory.Exists(target).Should().BeTrue();
@@ -140,6 +141,7 @@ public class ReparsePointProtectionTests : IDisposable
             ? MoveEngine.ExecuteCrossVolumeMove(src, target, true, Replace, CancellationToken.None)
             : _ops.Copy(src, target, Replace, CancellationToken.None);
 
+        result.SourceInvalidated.Should().BeFalse();
         result.ErrorCode.Should().Be(replacement == "junction"
             ? FileOperationErrorCode.UnsupportedReparsePoint
             : FileOperationErrorCode.VerificationMismatch);

@@ -61,7 +61,7 @@ internal abstract class NamePromptDialog : TwyxDialog
         };
 
         Add(_errorLabel);
-        AddActionButton(submitButton);
+        AddActionButton(submitButton, _input);
         AddActionButton(cancelButton);
 
         IsRunningChanged += (_, args) =>

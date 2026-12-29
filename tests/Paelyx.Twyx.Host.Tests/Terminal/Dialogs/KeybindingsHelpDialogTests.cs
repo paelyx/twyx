@@ -51,18 +51,19 @@ public class KeybindingsHelpDialogTests
 
         settings.Warning.Should().BeNull();
         var available = new HashSet<FileCommand> { FileCommand.NewFile, FileCommand.Copy, FileCommand.GoToPath };
-        var lines = KeybindingsHelpFormatter.BuildLines(settings.KeyBindings, available, innerWidth: 72);
-        var text = string.Join('\n', lines);
+        var entries = KeybindingsHelpFormatter.BuildEntries(settings.KeyBindings, available, innerWidth: 72);
+        var text = string.Join('\n', entries.Select(e => e.Text));
 
         text.Should().Contain("General:");
-        text.Should().Contain("F4, Ctrl+H");
-        text.Should().Contain("F10");
-        text.Should().Contain("Alt+N");
-        text.Should().Contain("Ctrl+N");
-        text.Should().Contain("Enter, Space");
-        text.Should().Contain("Up, Ctrl+P");
-        text.Should().NotContain("Copy selected item");
-        text.Should().NotContain("Rename selected item");
+        entries.Where(e => e.Action == KeyAction.ShowKeybindings).Should().ContainSingle().Which.Text.Should().Contain("F4, Ctrl+H");
+        entries.Where(e => e.Action == KeyAction.Quit).Should().ContainSingle().Which.Text.Should().Contain("F10");
+        entries.Where(e => e.Action == KeyAction.SortByName).Should().ContainSingle().Which.Text.Should().Contain("Alt+N");
+        entries.Where(e => e.Action == KeyAction.NewFile).Should().ContainSingle().Which.Text.Should().Contain("Ctrl+N");
+        entries.Where(e => e.Action == KeyAction.DialogActivate).Should().ContainSingle().Which.Text.Should().Contain("Enter, Space");
+        entries.Where(e => e.Action == KeyAction.ListUp).Select(e => e.Text.Trim())
+            .Should().Contain(line => line.Contains("Up, Ctrl+P", StringComparison.Ordinal));
+        entries.Should().NotContain(e => e.Action == KeyAction.Copy);
+        entries.Should().NotContain(e => e.Action == KeyAction.Rename);
         text.Should().NotContain("F1 ");
         text.Should().NotContain("Ctrl+Q");
     }
@@ -74,12 +75,12 @@ public class KeybindingsHelpDialogTests
             { "schemaVersion": 1, "keybindings": { "showKeybindings": ["F4", "F8"], "copy": "F4" } }
             """);
         var bindings = settings.KeyBindings;
-        var general = KeybindingsHelpFormatter.BuildSections(bindings, AllCommands)
-            .Single(section => section.GroupTitle == "General");
-        general.Entries.Where(entry => entry.Description.StartsWith("Show keyboard shortcuts", StringComparison.Ordinal))
-            .Should().Equal(
-                ("F8", "Show keyboard shortcuts (Pane)"),
-                ("F4, F8", "Show keyboard shortcuts (Drive selector, Dialog buttons, Dialog text field, Scrollable list, Go to path)"));
+        var entries = KeybindingsHelpFormatter.BuildEntries(bindings, AllCommands, innerWidth: 200);
+        entries.Where(entry => entry.Action == KeyAction.ShowKeybindings)
+            .Select(entry => entry.Text.Trim())
+            .Should().SatisfyRespectively(
+                pane => pane.Should().MatchRegex(@"^F8\s+Show keyboard shortcuts \(Pane\)$"),
+                others => others.Should().MatchRegex(@"^F4, F8\s+Show keyboard shortcuts \(Drive selector, Dialog buttons, Dialog text field, Scrollable list, Go to path\)$"));
 
         MainWindowInputResolver.Resolve(new Key(KeyCode.F4), bindings, AllCommands, true, false, true)
             .Kind.Should().Be(MainWindowResolutionKind.Unhandled);
@@ -377,21 +378,20 @@ public class KeybindingsHelpDialogTests
             """, @"C:\cfg\settings.json");
 
         // copy & move conflicted on F5 in Pane -> both excluded from Pane and omitted from Help!
-        var linesNarrow = KeybindingsHelpFormatter.BuildLines(settings.KeyBindings, AllCommands, innerWidth: 22);
-        foreach (var line in linesNarrow)
-            TerminalText.MeasureColumns(line).Should().BeLessThanOrEqualTo(22);
+        var entriesNarrow = KeybindingsHelpFormatter.BuildEntries(settings.KeyBindings, AllCommands, innerWidth: 22);
+        foreach (var line in entriesNarrow)
+            TerminalText.MeasureColumns(line.Text).Should().BeLessThanOrEqualTo(22);
 
-        var joined = string.Join('\n', linesNarrow);
+        var joined = string.Join('\n', entriesNarrow.Select(l => l.Text));
         joined.Should().Contain("F4");
         joined.Should().Contain("Ctrl+H");
         joined.Should().Contain("Enter, Space, F9");
-        joined.Should().NotContain("Copy selected item");
-        joined.Should().NotContain("Delete selected item permanently");
+        entriesNarrow.Should().NotContain(e => e.Action == KeyAction.Copy);
+        entriesNarrow.Should().NotContain(e => e.Action == KeyAction.Move);
+        entriesNarrow.Should().NotContain(e => e.Action == KeyAction.DeletePermanently);
 
         // Every displayed shortcut in every group must actually dispatch to its action in that context
-        var sections = KeybindingsHelpFormatter.BuildSections(settings.KeyBindings, AllCommands);
-        sections.SelectMany(s => s.Entries).Should().NotContain(e => e.Description == "Move selected item");
-        sections.Should().NotBeEmpty();
+        entriesNarrow.Should().NotBeEmpty();
         foreach (var descriptor in KeyActionCatalog.All)
         {
             if (descriptor.FileCommand is { } fc && fc != FileCommand.CancelOperation && !AllCommands.Contains(fc))
@@ -400,9 +400,7 @@ public class KeybindingsHelpDialogTests
             var anyActive = KeyActionCatalog.LeafContexts
                 .Where(c => descriptor.Contexts.HasFlag(c))
                 .Any(c => settings.KeyBindings.GetGestures(c, descriptor.Action).Count > 0);
-            var inHelp = sections.SelectMany(s => s.Entries).Any(e =>
-                e.Description == descriptor.Description ||
-                e.Description.StartsWith(descriptor.Description + " (", StringComparison.Ordinal));
+            var inHelp = entriesNarrow.Any(e => e.Action == descriptor.Action);
             inHelp.Should().Be(anyActive, $"Help presence for '{descriptor.Id}' must match active dispatch");
         }
     }
@@ -587,6 +585,100 @@ public class KeybindingsHelpDialogTests
 
         stayedOpenAfterCtrlD.Should().BeTrue();
         textAfterCtrlD.Should().Be("Flder");
+    }
+
+    [Fact]
+    public void HelpAndDialogs_ShowShiftArrowMarkBindingsWhenHintsHiddenAndPreserveListAndTextFieldInput()
+    {
+        var hiddenHintsSettings = SettingsLoader.Parse("""
+            {
+              "schemaVersion": 1,
+              "ui": { "showKeyHints": false }
+            }
+            """, @"C:\cfg\settings.json");
+        hiddenHintsSettings.Warning.Should().BeNull();
+
+        var entries = KeybindingsHelpFormatter.BuildEntries(hiddenHintsSettings.KeyBindings, AllCommands, innerWidth: 90);
+        var advanceLine = entries.Where(e => e.Action == KeyAction.ToggleMarkAndAdvance).Should().ContainSingle().Which.Text;
+        advanceLine.Should().Contain("Shift+Down").And.Contain("Toggle mark and move to next item").And.NotContain("Shift+Up").And.NotContain("Ins");
+        var retreatLine = entries.Where(e => e.Action == KeyAction.ToggleMarkAndRetreat).Should().ContainSingle().Which.Text;
+        retreatLine.Should().Contain("Shift+Up").And.Contain("Toggle mark and move to previous item").And.NotContain("Shift+Down");
+
+        // Legacy explicit Insert binding appears on ToggleMarkAndAdvance while ToggleMarkAndRetreat inherits Shift+Up
+        var legacySettings = SettingsLoader.Parse("""
+            {
+              "schemaVersion": 1,
+              "keybindings": { "toggleMarkAndAdvance": "Insert" },
+              "ui": { "showKeyHints": false }
+            }
+            """, @"C:\cfg\settings.json");
+        legacySettings.Warning.Should().BeNull();
+        var legacyEntries = KeybindingsHelpFormatter.BuildEntries(legacySettings.KeyBindings, AllCommands, innerWidth: 90);
+        legacyEntries.Where(e => e.Action == KeyAction.ToggleMarkAndAdvance).Should().ContainSingle().Which.Text
+            .Should().Contain("Ins").And.Contain("Toggle mark and move to next item").And.NotContain("Shift+Down");
+        legacyEntries.Where(e => e.Action == KeyAction.ToggleMarkAndRetreat).Should().ContainSingle().Which.Text
+            .Should().Contain("Shift+Up").And.Contain("Toggle mark and move to previous item");
+
+        // Disabled mark-move action is omitted from F1 Help entries
+        var disabledSettings = SettingsLoader.Parse("""
+            {
+              "schemaVersion": 1,
+              "keybindings": { "toggleMarkAndRetreat": null },
+              "ui": { "showKeyHints": false }
+            }
+            """, @"C:\cfg\settings.json");
+        disabledSettings.Warning.Should().BeNull();
+        var disabledEntries = KeybindingsHelpFormatter.BuildEntries(disabledSettings.KeyBindings, AllCommands, innerWidth: 90);
+        disabledEntries.Should().ContainSingle(e => e.Action == KeyAction.ToggleMarkAndAdvance);
+        disabledEntries.Should().NotContain(e => e.Action == KeyAction.ToggleMarkAndRetreat);
+
+        // F1 Help list still scrolls with Shift+Down (listDown) and Shift+Up (listUp) when hints are hidden
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(72, 16);
+        var selectedAfterShiftDown = -1;
+        var selectedAfterShiftUp = -1;
+        app.Invoke(() =>
+        {
+            var dialog = (KeybindingsHelpDialog)app.TopRunnableView!;
+            dialog.ListView.SelectedItem.Should().Be(0);
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorDown | KeyCode.ShiftMask));
+            selectedAfterShiftDown = dialog.ListView.SelectedItem!.Value;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorUp | KeyCode.ShiftMask));
+            selectedAfterShiftUp = dialog.ListView.SelectedItem!.Value;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+        KeybindingsHelpDialog.Show(app, hiddenHintsSettings, AllCommands);
+        selectedAfterShiftDown.Should().Be(1);
+        selectedAfterShiftUp.Should().Be(0);
+
+        // TextField in dialogs preserves native text editing and does not intercept Shift+Up / Shift+Down
+        string? typedText = null;
+        string? selectedBeforeReplace = null;
+        var stayedInField = false;
+        app.Invoke(() =>
+        {
+            var dialog = (NewFolderDialog)app.TopRunnableView!;
+            dialog.InputField.Text = "abc";
+            dialog.InputField.SelectedStart = -1;
+            dialog.InputField.InsertionPoint = 3;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorDown | KeyCode.ShiftMask));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorUp | KeyCode.ShiftMask));
+            stayedInField = ReferenceEquals(app.TopRunnableView, dialog) && dialog.InputField.HasFocus;
+
+            dialog.InputField.SelectedStart = -1;
+            dialog.InputField.InsertionPoint = 3;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorLeft | KeyCode.ShiftMask));
+            selectedBeforeReplace = dialog.InputField.SelectedText;
+            app.Keyboard.RaiseKeyDownEvent(new Key((KeyCode)'x'));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Backspace));
+            app.Keyboard.RaiseKeyDownEvent(new Key((KeyCode)'e'));
+            typedText = dialog.InputField.Text;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+        NewFolderDialog.Show(app, @"D:\Work", hiddenHintsSettings).Should().BeNull();
+        stayedInField.Should().BeTrue();
+        selectedBeforeReplace.Should().Be("c");
+        typedText.Should().Be("abe");
     }
 
     private static IApplication CreateApp() =>

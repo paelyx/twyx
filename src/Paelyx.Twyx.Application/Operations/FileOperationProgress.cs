@@ -10,4 +10,6 @@ public sealed record FileOperationProgress(
     int TotalItems = 0,
     bool IsIndeterminate = false,
     bool CanCancel = true,
-    double? BytesPerSecond = null);
+    double? BytesPerSecond = null,
+    int BatchCurrentTarget = 0,
+    int BatchTotalTargets = 0);

@@ -29,11 +29,16 @@ internal sealed record TerminalTheme(
     Attribute Size)
 {
     private const int HiddenDimPercent = 85;
-    private static readonly Color BackgroundColor = new(0x10, 0x13, 0x1A);
-    private static readonly Attribute DefaultText = new(new Color(0xE5, 0xE1, 0xFF), BackgroundColor);
-    private static readonly Attribute DefaultFrame = new(new Color(0xA9, 0xA0, 0xFF), BackgroundColor);
-    private static readonly Attribute DefaultTitle = new(new Color(0xA9, 0xA0, 0xFF), BackgroundColor);
-    private static readonly Attribute DefaultCursor = new(BackgroundColor, new Color(0xF4, 0xE3, 0xA1));
+    private static readonly Color BackgroundColor = new(0x18, 0x16, 0x16);
+    private static readonly Attribute DefaultText = new(new Color(0xDC, 0xD6, 0xC9), BackgroundColor);
+    private static readonly Attribute DefaultFrame = new(new Color(0x4B, 0x47, 0x45), BackgroundColor);
+    private static readonly Attribute DefaultTitle = new(new Color(0xC8, 0xBD, 0xA9), BackgroundColor);
+    private static readonly Attribute DefaultCursor = new(new Color(0x10, 0x13, 0x1A), new Color(0xF4, 0xE3, 0xA1));
+
+    public Attribute HintKey => new(new Color(0xE5, 0xD5, 0x9A), Text.Background);
+    public Attribute HintLabel => new(new Color(0xAD, 0xA7, 0x9D), Text.Background);
+    public Attribute ActiveDrive => new(Text.Background, Cursor.Background);
+    public Attribute InactiveDrive => new(Text.Background, new Color(0x8F, 0x82, 0x60));
 
     public Attribute Accent => new(Cursor.Background, Text.Background);
 

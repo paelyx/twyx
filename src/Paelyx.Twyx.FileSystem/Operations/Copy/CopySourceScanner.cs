@@ -24,10 +24,12 @@ internal static class CopySourceScanner
         {
             token.ThrowIfCancellationRequested();
             if (!TryInspectFileMetadata(displaySource, out var size, out var lastWrite, out var id, out var isRo, out var metaErr))
-                return CopyScanResult.Failed(Win32ErrorMapper.MapFailure(kind, metaErr, displaySource, null, FileOperationPhase.Scanning));
+                return CopyScanResult.Failed(Win32ErrorMapper.MapFailure(kind, metaErr, displaySource, null, FileOperationPhase.Scanning)
+                    with
+                { SourceInvalidated = Win32ErrorMapper.IsMissing(metaErr) });
 
             if (!FileIdentity.SameId(id, rootId))
-                return CopyScanResult.Failed(FileOperationResult.Failure(kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource));
+                return CopyScanResult.Failed(FileOperationResult.Failure(kind, FileOperationErrorCode.VerificationMismatch, sourcePath: displaySource, sourceInvalidated: true));
             if (kind == FileOperationKind.Move && isRo)
                 return CopyScanResult.Failed(FileOperationResult.Failure(kind, FileOperationErrorCode.ReadOnlyProtected, sourcePath: displaySource));
 
@@ -89,15 +91,15 @@ internal static class CopySourceScanner
                     return false;
                 }
 
-                if (!FileIdentity.TryGet(fullChild, out var childId))
+                if (!FileIdentity.TryGet(fullChild, out var childId, out var idErr))
                 {
-                    var idErr = Marshal.GetLastPInvokeError();
                     entryError = Win32ErrorMapper.MapFailure(
                         kind,
                         idErr == 0 ? Win32Constants.ErrorAccessDenied : idErr,
                         fullChild,
                         null,
-                        FileOperationPhase.Scanning);
+                        FileOperationPhase.Scanning)
+                        .WithInvalidatedSource(Win32ErrorMapper.IsMissing(idErr) ? fullChild : null, isRoot: false);
                     return false;
                 }
 
@@ -173,9 +175,8 @@ internal static class CopySourceScanner
         lastWriteUtc = data.ftLastWriteTime.ToDateTimeUtc();
         isReadOnly = (data.dwFileAttributes & Win32Constants.FileAttributeReadOnly) != 0;
 
-        if (!FileIdentity.TryGet(path, out id))
+        if (!FileIdentity.TryGet(path, out id, out error))
         {
-            error = Marshal.GetLastPInvokeError();
             if (error == 0)
                 error = Win32Constants.ErrorAccessDenied;
             return false;
