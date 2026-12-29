@@ -1,3 +1,4 @@
+using System.Reflection;
 using Paelyx.Twyx.Host.Settings;
 
 namespace Paelyx.Twyx.Host;
@@ -18,6 +19,13 @@ internal static class HostCli
     {
         if (args.Length == 0)
             return runInteractive();
+
+        if (args is ["--version"])
+        {
+            var version = typeof(HostCli).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+            stdout.WriteLine($"twyx {version.Split('+', 2)[0]}");
+            return 0;
+        }
 
         if (args.Length == 1 && args[0] is HelpFlag or ShortHelpFlag)
         {
@@ -55,6 +63,7 @@ internal static class HostCli
 
         Usage:
           twyx                     Launch Twyx interactive file manager
+          twyx --version           Print the application version and exit
           twyx --reset-keybindings Restore default keybindings in settings.json and exit
           twyx --help, -h          Show this help message and exit
 

@@ -25,6 +25,13 @@ Run `dotnet test Paelyx.Twyx.slnx -c Release`. Use `Paelyx.Twyx.Host.Tests` for 
 
 Use English throughout all tests. Use another language only when needed to verify how Twyx handles that language.
 
+## User configuration guide
+
+Review [the portable configuration guide](packaging/portable/AGENTS.md) whenever you change settings paths, portable mode,
+the schema, defaults, keybindings, input contexts, validation, or reset behavior. Update it in the same PR to match
+the runtime and the shipped `settings.example.json` derived from [the embedded defaults](src/Paelyx.Twyx.Host/settings.json).
+Package only the user guide as `AGENTS.md` in both portable ZIPs. Keep these developer instructions out of release packages.
+
 ## Terminal behavior
 
 - Use English only for all Twyx UI text, including menus, dialogs, prompts, status messages, and errors, regardless of system language. Preserve file names, paths, and user input in their original language.

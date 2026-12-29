@@ -543,6 +543,20 @@ public class SettingsPathAndResetTests : IDisposable
     }
 
     [Fact]
+    public void HostCli_VersionSkipsMarkerDetectionAndInteractiveStartup()
+    {
+        var env = SettingsPathEnvironment.ForTest(_appDir, null, null, _ => throw new InvalidOperationException("Marker accessed"));
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        var result = HostCli.Run(["--version"], stdout, stderr, () => throw new InvalidOperationException("TUI started"), env);
+
+        result.Should().Be(0);
+        stderr.ToString().Should().BeEmpty();
+        stdout.ToString().Should().MatchRegex(@"\Atwyx \d+\.\d+\.\d+(-[a-z]+\.\d+)?\r?\n\z");
+    }
+
+    [Fact]
     public void HostCli_HandlesHelpResetAndInvalidArgsWithoutLaunchingInteractiveTui()
     {
         var env = SettingsPathEnvironment.ForTest(_appDir, _overrideDir, _appDataDir);

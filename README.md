@@ -6,7 +6,44 @@ Twyx is a dual-pane terminal file manager for Windows inspired by Total Commande
 
 File operations run in the background while keeping both panes responsive. Progress and status messages appear on the bottom pane border, above a single configurable key hints bar.
 
+## Install on Windows
+
+Open [Releases](https://github.com/paelyx/twyx/releases) and choose a version. Pre-releases are for testing.
+Check **Settings → System → About → System type**. Use **x64** for Intel or AMD and **ARM64** for Windows on Arm.
+Both packages include the .NET runtime. You can run Twyx from PowerShell in Windows Terminal or WezTerm.
+
+| Download | Settings |
+| --- | --- |
+| `twyx-win-x64.exe` or `twyx-win-arm64.exe` | User profile by default |
+| `twyx-win-x64-portable.zip` or `twyx-win-arm64-portable.zip` | Beside the executable in a writable folder |
+
+Download `SHA256SUMS.txt` from the same release. In PowerShell, set the exact downloaded filename and verify it before use.
+
+```powershell
+$file = 'twyx-win-x64.exe'
+$digest = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+if ((Get-Content -LiteralPath SHA256SUMS.txt) -cnotcontains "$digest  $file") {
+    throw 'Checksum mismatch. Do not run this download.'
+}
+```
+
+For a standalone installation, rename the verified file to `twyx.exe` and place it in a dedicated folder.
+For portable mode, extract the ZIP into its own writable folder. Keep the empty `portable` file beside `twyx.exe`.
+On first launch Twyx creates `settings.json`. Edit that file and restart. Use `settings.example.json` as a reference.
+To upgrade, close Twyx and extract the new verified ZIP over the old folder. Your `settings.json` stays in place.
+
+Run `.\twyx.exe --version` in the installation folder, then `.\twyx.exe`. To launch from anywhere, add the folder
+to **Environment Variables → User variables → Path → New**, open a new PowerShell session and run `twyx --version`.
+Check `Get-Command twyx` if you have multiple copies. Press `F1` for help and `Ctrl+Q` to exit with default settings.
+
 ## Keybindings and settings
+
+To configure Twyx with an AI agent, share the [configuration guide](packaging/portable/AGENTS.md)
+for your version and specify the executable you use. In a portable installation, open the folder containing
+`twyx.exe` in your agent and try this request.
+
+> Read AGENTS.md and configure Twyx in this folder. Add Insert as a second way to mark an item and move down.
+> Make folder names light blue (#80C8FF). Keep my other settings and tell me how to verify the changes.
 
 Every Twyx shortcut is configurable under `keybindings` in `settings.json`, with all shipped defaults defined in [settings.json](src/Paelyx.Twyx.Host/settings.json). Default shortcuts (bound to physical keys across keyboard layouts):
 
@@ -155,6 +192,37 @@ Both the `colors` section and individual keys are optional and merge over the de
   "colors": { "directory": "#80C8FF" }
 }
 ```
+
+## Build and publish releases
+
+Use the .NET 10 SDK and PowerShell 7.3 or later on Windows. Choose a new or empty output directory.
+
+```powershell
+./scripts/publish.ps1 -Version 0.1.0-beta.1 -OutputDirectory ./artifacts/beta
+./scripts/verify-assets.ps1 -Directory ./artifacts/beta
+./artifacts/beta/twyx-win-x64.exe --version
+```
+
+The default build creates both EXEs, both portable ZIPs and one manifest. To build just one architecture,
+add `-Runtime win-x64` or `-Runtime win-arm64` to both scripts. Cross-builds check the PE header and package
+contents. The release workflow also runs each EXE and its extracted copy on matching hardware.
+
+1. In **Actions → Release → Run workflow**, select the intended commit's branch and enter a version without
+   the leading `v`, such as `0.1.0-beta.1`. Download the verified `twyx-release` artifact. Manual runs never publish.
+2. Check both WezTerm and Windows Terminal. Launch from a temporary working directory with isolated settings,
+   switch panes, enter a test folder and go back. Quit, check that the PowerShell cursor returns and type a command.
+   Verify that upgrading an existing portable copy preserves custom settings.
+3. Tag the tested commit, for example `git tag v0.1.0-beta.1 <commit>` followed by
+   `git push origin refs/tags/v0.1.0-beta.1`. Tags use `vMAJOR.MINOR.PATCH` with optional `-alpha.N`, `-beta.N`
+   or `-rc.N`. Use decimal integers without leading zeros. A stable tag such as `v0.1.0` updates Latest.
+   Pre-releases leave the latest stable version unchanged.
+4. The tag run repeats CI, verifies the packages and checks the remote tag before staging and publishing.
+   Inspect the five uploaded assets and the version-specific guide link on the release page.
+
+If publication fails, check the tag, run logs and Releases page. With no draft or published release, rerun the
+failed jobs for the same commit. For an incomplete draft, verify it belongs to this run, save any manual notes,
+then discard only that unpublished draft, keep the tag and rerun. A rerun refuses to replace an existing release.
+For code fixes or corrections to a published build, use a new version and tag. Never move a published tag.
 
 ## Architecture
 

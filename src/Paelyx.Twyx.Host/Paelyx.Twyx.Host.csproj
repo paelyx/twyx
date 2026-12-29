@@ -2,6 +2,8 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <Product>Twyx</Product>
+    <Company>Paelyx</Company>
   </PropertyGroup>
 
   <ItemGroup>

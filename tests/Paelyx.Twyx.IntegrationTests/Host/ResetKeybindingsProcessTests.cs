@@ -11,6 +11,26 @@ public class ResetKeybindingsProcessTests
 {
     private static readonly TimeSpan ProcessTimeout = TimeSpan.FromSeconds(15);
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Version_FromDifferentWorkingDirectoryExitsWithoutCreatingSettings(bool portable)
+    {
+        using var temp = new TempTestDirectory();
+        var app = CopyHostBuildTo(Path.Combine(temp.RootPath, "app"));
+        var config = Path.Combine(temp.RootPath, "config");
+        if (portable)
+            File.WriteAllText(Path.Combine(app, "portable"), "");
+        var version = FileVersionInfo.GetVersionInfo(Path.Combine(app, "Paelyx.Twyx.Host.dll")).ProductVersion!.Split('+')[0];
+
+        var result = RunHost(app, temp.RootPath, ["--version"], config);
+
+        result.Should().Be((0, $"twyx {version}{Environment.NewLine}", ""));
+        File.Exists(Path.Combine(app, "settings.json")).Should().BeFalse();
+        File.Exists(Path.Combine(temp.RootPath, "settings.json")).Should().BeFalse();
+        Directory.Exists(config).Should().BeFalse();
+    }
+
     [Fact]
     public void ResetKeybindings_RealProcessCreatesDefaultsFromDifferentCwdAndIsIdempotent()
     {

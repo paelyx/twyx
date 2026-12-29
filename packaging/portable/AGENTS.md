@@ -1,0 +1,247 @@
+# Configure Twyx for Windows
+
+Use this guide when a user asks about Twyx settings or shortcuts. For questions, read the current settings and
+explain the effective behavior. For changes, edit only the requested values in the active `settings.json`.
+Use the guide for the installed release. The portable package also includes `settings.example.json` with that
+release's defaults. A standalone executable works without the example file.
+
+## Find the active file
+
+Identify the executable the user actually launches. If several copies are plausible, ask which one to configure.
+Use its directory and the user's launch environment. The shell's working directory does not select the settings file.
+
+Apply the first matching rule, just as Twyx does on startup and during shortcut recovery.
+
+1. A file named `portable` beside the executable selects `settings.json` beside that executable.
+   The portable ZIP includes this empty, extensionless marker. Twyx ignores even an invalid `TWYX_CONFIG_DIR` here.
+2. With no marker and a nonempty `TWYX_CONFIG_DIR`, use `<TWYX_CONFIG_DIR>\settings.json`.
+   The variable must contain a fully qualified directory path.
+3. Otherwise use `%APPDATA%\Paelyx\Twyx\settings.json` in the user's roaming application data folder.
+
+If marker detection, path resolution, reading or creation fails, stop and report the problem. Never try another location.
+Interactive startup warns and uses in-memory defaults on these failures. Leave the marker and environment unchanged.
+If the user expects portable mode but the marker is missing, clarify before editing a shared profile.
+
+## Make a minimal change
+
+1. Read the selected file. If it is missing, first interactive launch creates it from embedded defaults.
+   To configure before first launch, create a new UTF-8 file with `{"schemaVersion": 1}` and the requested overrides.
+   Use create-only mode. Treat `settings.example.json` as a read-only reference. Upgrades can replace it.
+2. Check the current values, including inherited defaults, and look for conflicts in every affected context below.
+   If a shortcut is taken, explain what would stop working and offer a free alternative. Keep a way to quit,
+   cancel dialogs and open help unless the user specifically requests otherwise.
+3. Patch the existing properties in place. Add missing sections only as needed. Preserve comments, formatting,
+   encoding, unknown properties and unrelated shortcuts. If the file changed during editing, re-read it before saving.
+4. Re-read the result, validate it against the rules below and compare the changes with the request.
+   Report the absolute file path, old and new values, any unresolved warnings and how to undo the edit.
+5. Changes take effect on the next launch. Let the user finish any background operations before restarting.
+   Check startup warnings and open Keyboard Shortcuts (`showKeybindings`, normally `F1`) to verify effective bindings.
+   Verify destructive commands through help without executing them. Say which checks you actually performed.
+
+### Example
+
+“Add Insert to mark and move down, and make folders light blue.” Starting from the defaults, the following
+minimal file keeps `Shift+Down` as the primary shortcut. In an existing file, append `Insert` to the current
+shortcuts if absent and change only `colors.directory`. If the action is disabled, use `"Insert"` alone.
+
+```json
+{
+    "schemaVersion": 1,
+    "keybindings": {
+        "toggleMarkAndAdvance": ["Shift+Down", "Insert"]
+    },
+    "colors": {
+        "directory": "#80C8FF"
+    }
+}
+```
+
+For “replace Shift+Down with Insert”, use `"toggleMarkAndAdvance": "Insert"` if it was the only shortcut.
+To restore the shipped binding for this action, remove just its property. To disable it, set it to `null`.
+
+## Settings and validation
+
+The root must be a JSON object with integer `"schemaVersion": 1`. Property names and action IDs are case-sensitive.
+The three optional sections are `keybindings`, `ui` and `colors`. Omitted values inherit embedded defaults.
+Comments and trailing commas are allowed. Never add duplicate properties.
+
+- Malformed JSON, duplicate properties, a non-object root or a missing or unsupported version cause a warning
+  and whole-file fallback to defaults. Preserve the file and explain the error before attempting a repair.
+- A non-object section falls back independently. An unknown or invalid member of `ui` or `colors` resets that
+  entire section in memory. Unknown root properties and unknown action IDs are ignored with warnings.
+- An invalid individual binding leaves that action unbound with a warning. Startup leaves existing files intact.
+
+### Interface and colors
+
+| Property | Default | Effect |
+| --- | --- | --- |
+| `ui.showKeyHints` | `true` | Show the bottom shortcut bar. Hiding it keeps status, progress and help available. |
+| `ui.typeToFilter` | `true` | Start a name-prefix filter when typing unbound printable text in a pane. |
+
+Use JSON booleans for both switches. Each `colors` value must be a quoted `#RRGGBB` string, in either letter case.
+
+| Key under `colors` | Default | Applies to |
+| --- | --- | --- |
+| `directory` | `#D6C990` | All folder names |
+| `source` | `#A6BFA1` | .cs, .csproj, .sln, .slnx |
+| `configuration` | `#A3BBD8` | .json, .yaml, .yml and the names .editorconfig and .gitignore |
+| `executable` | `#E9BF83` | .exe, .ps1, .cmd, .bat |
+| `archive` | `#D59B98` | .zip, .7z, .rar |
+| `media` | `#DDAFA6` | .png, .jpg, .mp3, .mp4 |
+| `default` | `#E0DDD5` | Other file names |
+| `type` | `#9A948C` | Type column |
+| `date` | `#B0ABA2` | Date column |
+| `size` | `#C6C1B8` | Size column |
+
+Matching ignores case. Hidden and dot-prefixed names are dimmed. The active cursor has its own fixed highlight.
+This schema has no settings for custom file categories, fonts, backgrounds, cursor or dialog colors, column layout,
+initial sort order, startup folders, confirmation rules, macros or new commands. Explain unsupported requests
+without adding speculative properties.
+
+## Shortcut syntax and conflicts
+
+Each property under `keybindings` replaces that action's complete binding across its supported contexts.
+
+- Use one string, a nonempty ordered array of distinct strings, or `null` to disable. Arrays give alternatives.
+  Short hints use the first active shortcut. Help lists active shortcuts. There are no multi-step sequences.
+- Join one key and optional modifiers `Ctrl` (or `Control`), `Alt`, `Shift` with `+`, as in `Ctrl+Shift+A`.
+  Tokens ignore case. Each modifier may appear once. Duplicate equivalents such as `Del` and `Delete` invalidate an array.
+- Keys are `A`–`Z`, `0`–`9`, `F1`–`F12`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp` (`PgUp`),
+  `PageDown` (`PgDn`), `Insert` (`Ins`), `Del` (`Delete`), `Backspace`, `Enter` (`Return`), `Tab`, `Space` and `Esc` (`Escape`).
+- Commands use physical keys across keyboard layouts. Typed text follows the current layout. AltGr text stays text.
+  In text fields and Go to path, Twyx skips bindings reserved for typing or native editing and warns.
+
+Compare shortcuts **per context**. An explicit shortcut wins over an inherited default with a warning.
+If two explicit actions claim a shortcut, Twyx disables that shortcut for all claimants in the shared context
+and warns. Other shortcuts and contexts survive. Every binding written in the file counts as explicit,
+including unchanged values in a file created on first launch.
+
+For example, assigning `Alt+N` to `newFile` conflicts with `sortByName` in the pane and filter.
+If the file still contains `"sortByName": "Alt+N"`, neither command gets that key. If `sortByName` is omitted,
+`newFile` gets the key and sorting by name loses its default shortcut.
+Reusing `Ctrl+N` to create a file in a pane and scroll down in a dialog list works because the contexts are separate.
+
+## Default shortcuts by context
+
+### General
+
+| Default | Action ID | Effect and scope |
+| --- | --- | --- |
+| `F1` | `showKeybindings` | Show shortcuts in panes, filters, drive selection and dialogs |
+| `Ctrl+Q` | `quit` | Exit from a pane, filter or drive selector. A running operation prompts first. |
+| `Alt+1` | `selectLeftDrive` | Focus the left drive selector from a pane, filter or either selector |
+| `Alt+2` | `selectRightDrive` | Focus the right drive selector from a pane, filter or either selector |
+
+### Pane and active filter
+
+| Default | Action ID | Effect |
+| --- | --- | --- |
+| `Up` | `moveUp` | Move up one row |
+| `Down` | `moveDown` | Move down one row |
+| `Home` | `moveHome` | Jump to the first selectable row |
+| `End` | `moveEnd` | Jump to the last selectable row |
+| `PageUp` | `pageUp` | Move up one page |
+| `PageDown` | `pageDown` | Move down one page |
+| `Tab` | `switchPane` | Switch panes, preserving each filter |
+| `Enter` | `open` | Enter a folder, follow [..] or run the Windows default action for a file |
+| `Right` | `expand` | Expand a folder inline. On a matching folder this clears the filter. |
+| `Left` | `collapse` | Collapse a branch. Bound but inactive while filtering. |
+| `Shift+Left` | `collapseAll` | Collapse all expanded branches and clear the filter if any collapse |
+| `Ctrl+Up` | `branchUp` | Jump to the previous expanded branch |
+| `Ctrl+Down` | `branchDown` | Jump to the next expanded branch |
+| `Ctrl+R` | `refresh` | Refresh the pane or retry a failed refresh |
+| `Alt+N` | `sortByName` | Sort by name, initially A to Z |
+| `Alt+T` | `sortByType` | Sort by extension, initially A to Z |
+| `Alt+D` | `sortByDate` | Sort by creation date, newest first |
+| `Alt+S` | `sortBySize` | Sort by size, largest first |
+| `Shift+Down` | `toggleMarkAndAdvance` | Toggle the mark and move to the next eligible row |
+| `Shift+Up` | `toggleMarkAndRetreat` | Toggle the mark and move to the previous eligible row |
+| `Ctrl+A` | `markAll` | Mark eligible entries in the current view, including off-screen matches |
+| `Ctrl+Shift+A` | `clearMarks` | Clear all marks in this pane, including hidden marks |
+| `Ctrl+L` | `goToPath` | Enter a folder path or locate a file without launching it |
+| `F2` | `rename` | Rename the focused item |
+| `F5` | `copy` | Copy to the other pane's directory by default |
+| `F6` | `move` | Move to the other pane's directory by default |
+| `F7` | `newFolder` | Create a folder |
+| `Ctrl+N` | `newFile` | Create an empty file |
+| `Del` | `recycle` | Ask to move items to the Windows Recycle Bin |
+| `Shift+Del` | `deletePermanently` | Ask to delete items permanently, bypassing the Recycle Bin |
+
+Repeat a sort command to reverse its direction. Copy, move and both deletion commands target **all marks in the active
+pane**, including hidden marks. With no marks they target the focused item. Keep the two deletion actions distinct.
+Opening an executable or script may run it.
+
+### Keys that change with filtering
+
+| Default | Action ID | Scope and effect |
+| --- | --- | --- |
+| `Backspace` | `parent` | Unfiltered pane only. Go to the parent directory. |
+| `Space` | `toggleMark` | Unfiltered pane only. Toggle a mark without moving. |
+| `Esc` | `cancelOperation` | Unfiltered pane only. Request cancellation of the running operation. |
+| `Backspace` | `filterBackspace` | Filter only. Remove the last character. |
+| `Esc` | `filterClear` | Filter only. Clear the query and restore the earlier selection. |
+
+Bound commands take priority over filter text. With defaults, `Space` inserts a space while filtering.
+The first `Esc` clears the filter and a second can request operation cancellation.
+
+### Drive selector
+
+| Default | Action ID | Effect |
+| --- | --- | --- |
+| `Left` | `drivePrevious` | Highlight the previous drive |
+| `Right` | `driveNext` | Highlight the next drive |
+| `Enter` | `driveConfirm` | Open the highlighted drive root |
+| `Esc` | `driveCancel` | Leave the selector without changing directories |
+| `A`–`Z` | `driveA`–`driveZ` | Open that drive root immediately, e.g. `driveD` opens `D:\` |
+
+Unmodified `1`–`9` highlight a drive by its position from the left. This built-in input has no action ID.
+A configured selector command on that digit takes priority.
+
+### Dialogs
+
+| Default | Action ID | Effect and scope |
+| --- | --- | --- |
+| `Tab` | `dialogNextControl` | Focus the next control from a button, field or list |
+| `Shift+Tab` | `dialogPreviousControl` | Focus the previous control from a button, field or list |
+| `Left` | `dialogPreviousButton` | Focus the previous button from a button |
+| `Right` | `dialogNextButton` | Focus the next button from a button |
+| `Enter`, `Space` | `dialogActivate` | Activate the focused button |
+| `Enter` | `dialogSubmit` | Submit a dialog text field |
+| `F3` | `showFullPath` | Preview a path or full review line where available, from a field, button or list |
+| `Esc` | `dialogCancel` | Cancel or close any dialog, including Go to path |
+
+### Go to path
+
+This field uses its own commands alongside `dialogCancel` and `showKeybindings`.
+
+| Default | Action ID | Effect |
+| --- | --- | --- |
+| `Up` | `goToPathPreviousMatch` | Highlight the previous matching folder |
+| `Down` | `goToPathNextMatch` | Highlight the next matching folder |
+| `PageUp` | `goToPathPageUp` | Move up a page of matches |
+| `PageDown` | `goToPathPageDown` | Move down a page of matches |
+| `Tab` | `goToPathComplete` | Complete the highlighted folder and append a backslash |
+| `Enter` | `goToPathSubmit` | Use the path in the field |
+
+### Scrollable dialog lists and help
+
+| Defaults in order | Action ID | Effect |
+| --- | --- | --- |
+| `Up`, `Ctrl+P`, `Shift+Up`, `Ctrl+Shift+P` | `listUp` | Move up |
+| `Down`, `Ctrl+N`, `Shift+Down`, `Ctrl+Shift+N`, `Shift+Space` | `listDown` | Move down |
+| `PageUp`, `Shift+PageUp` | `listPageUp` | Move up a page |
+| `PageDown`, `Ctrl+V`, `Shift+PageDown` | `listPageDown` | Move down a page |
+| `Home`, `Ctrl+Home`, `Shift+Home`, `Ctrl+Shift+Home` | `listHome` | Jump to the top |
+| `End`, `Ctrl+End`, `Shift+End`, `Ctrl+Shift+End` | `listEnd` | Jump to the bottom |
+| `Enter` | `listClose` | Close from the list where allowed. Batch review lists never confirm operations. |
+
+## Recovery
+
+Undo a single change by restoring its previous value or removing the property if it was previously absent.
+For an explicit request to restore **all** shortcuts, run `.\twyx.exe --reset-keybindings` from the intended
+portable installation directory. This is a write operation. Never use it to discover the path or validate a file.
+
+The command replaces the entire `keybindings` section with defaults and preserves other sections.
+It creates the full default file if missing. An existing file must be a valid schema version 1 object,
+even when its bindings are invalid. Success prints the updated path and exits with code 0.
+On a nonzero exit, inspect the diagnostic, current file and any reported backup before retrying.

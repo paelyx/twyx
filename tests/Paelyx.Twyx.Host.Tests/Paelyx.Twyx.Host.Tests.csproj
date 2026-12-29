@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <EmbeddedResource Include="../../packaging/portable/AGENTS.md" LogicalName="PortableGuide" />
     <ProjectReference Include="../../src/Paelyx.Twyx.Application/Paelyx.Twyx.Application.csproj" />
     <ProjectReference Include="../../src/Paelyx.Twyx.Host/Paelyx.Twyx.Host.csproj" />
     <ProjectReference Include="../../src/Paelyx.Twyx.Terminal/Paelyx.Twyx.Terminal.csproj" />
