@@ -7,10 +7,11 @@ internal static class KeybindingsHelpFormatter
     public static List<KeybindingsHelpLine> BuildEntries(
         CommandKeyBindings bindings,
         IReadOnlySet<FileCommand> availableCommands,
-        int innerWidth)
+        int innerWidth,
+        bool typeToFilter = true)
     {
         var width = Math.Max(8, innerWidth);
-        var sections = BuildDetailedSections(bindings, availableCommands);
+        var sections = BuildDetailedSections(bindings, availableCommands, typeToFilter);
         var lines = new List<KeybindingsHelpLine>();
 
         if (sections.Count == 0)
@@ -43,7 +44,8 @@ internal static class KeybindingsHelpFormatter
 
     private static List<(string GroupTitle, List<(KeyAction Action, string KeysText, string Description)> Entries)> BuildDetailedSections(
         CommandKeyBindings bindings,
-        IReadOnlySet<FileCommand> availableCommands)
+        IReadOnlySet<FileCommand> availableCommands,
+        bool typeToFilter)
     {
         var hasAnyOperation = availableCommands.Any(static c => c != FileCommand.GoToPath);
         var sections = new List<(string, List<(KeyAction, string, string)>)>();
@@ -70,7 +72,7 @@ internal static class KeybindingsHelpFormatter
                     }
                 }
 
-                AppendActionEntries(entries, bindings, descriptor);
+                AppendActionEntries(entries, bindings, descriptor, typeToFilter);
             }
 
             if (entries.Count > 0)
@@ -83,13 +85,17 @@ internal static class KeybindingsHelpFormatter
     private static void AppendActionEntries(
         List<(KeyAction Action, string KeysText, string Description)> entries,
         CommandKeyBindings bindings,
-        KeyActionDescriptor descriptor)
+        KeyActionDescriptor descriptor,
+        bool typeToFilter)
     {
         var applicableContexts = new List<InputContext>();
         var activeByContext = new List<(InputContext Context, string KeysText)>();
 
         foreach (var leaf in KeyActionCatalog.LeafContexts)
         {
+            if (!typeToFilter && leaf == InputContext.Filter)
+                continue;
+
             if (!descriptor.Contexts.HasFlag(leaf))
                 continue;
 

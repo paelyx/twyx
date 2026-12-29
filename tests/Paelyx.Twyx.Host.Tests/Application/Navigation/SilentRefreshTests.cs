@@ -132,8 +132,10 @@ public class SilentRefreshTests
         expandRequest!.Path.Should().Be(@"D:\root\src\rep2");
     }
 
-    [Fact]
-    public void Refresh_FilteredMoveTracksRenameAfterFilterQueryChangesBeforeResponses()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Refresh_FilteredMoveTracksRenameAfterFilterQueryChangesBeforeResponses(bool destinationFirst)
     {
         var nav = new DirectoryNavigation(@"D:\root");
         nav.InitialRead.Complete(new([new("dst", true), new("src", true)]));
@@ -155,10 +157,50 @@ public class SilentRefreshTests
 
         // User changes filter query before refresh replies arrive (OriginAnchor becomes stale).
         pane.AppendFilterText("e", 10).Should().BeTrue();
-        destination.Complete(new([new("rep1", true)]));
+        if (destinationFirst)
+            destination.Complete(new([new("rep1", true)]));
         source.Complete(new([new("rep2", true)]));
+        if (!destinationFirst)
+            destination.Complete(new([new("rep1", true)]));
 
         pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\dst\rep1");
+        var expandRequest = nav.Execute(Expand, 10);
+        pane.IsFilterActive.Should().BeFalse();
+        expandRequest.Should().NotBeNull();
+        expandRequest!.Path.Should().Be(@"D:\root\dst\rep1");
+    }
+
+    [Fact]
+    public void Refresh_FilteredMoveRespectsUserCursorMovementBetweenResponses()
+    {
+        var nav = new DirectoryNavigation(@"D:\root");
+        nav.InitialRead.Complete(new([new("dst", true), new("src", true)]));
+        var pane = nav.Active;
+        nav.Execute(Expand, 10)!.Complete(new([]));
+        nav.Execute(Down, 10);
+        nav.Execute(Expand, 10)!.Complete(new([new("rep1", true), new("rep2", true), new("rep3", true)]));
+
+        pane.AppendFilterText("r", 10).Should().BeTrue();
+        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\src\rep1");
+
+        var rename = new PathRename(@"D:\root\src\rep1", @"D:\root\dst\rep1");
+        var scope = new RefreshScope(new([@"D:\root\src", @"D:\root\dst"], pane.CaptureAnchor(),
+            RefreshSelectionKind.KeepPositionAfterRemoval, RenamedPath: rename));
+        pane.ApplyPathRewrites(new PathRewriteIndex([rename]));
+        var reads = pane.PrepareSilentRefresh(scope, _ => { });
+        var source = reads.Single(r => r.Path == @"D:\root\src");
+        var destination = reads.Single(r => r.Path == @"D:\root\dst");
+
+        pane.AppendFilterText("e", 10).Should().BeTrue();
+        source.Complete(new([new("rep2", true), new("rep3", true)]));
+        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\src\rep2");
+
+        // User explicitly moves cursor to rep3 before destination refreshes -> must stay on rep3
+        nav.Execute(Down, 10);
+        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\src\rep3");
+
+        destination.Complete(new([new("rep1", true)]));
+        pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\src\rep3");
     }
 
     [Theory]

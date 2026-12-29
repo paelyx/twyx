@@ -1092,6 +1092,96 @@ public class MainWindowTests : IDisposable
         HeaderText(layout.Left).Should().Contain("Ctrl+R retry");
     }
 
+    [Fact]
+    public async Task Draw_HeightFiveWithRefreshErrorStillShowsFilterQueryAndUpdatesOnTyping()
+    {
+        var failRefresh = false;
+        using var session = new NavigationSession(
+            @"C:\files",
+            (_, _) => failRefresh
+                ? DirectoryListing.Failure(DirectoryReadError.AccessDenied)
+                : new DirectoryListing([new("rep1", true), new("rep2", true)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = _app };
+        var driver = _app.Driver!;
+        driver.SetScreenSize(80, 5);
+        window.Frame = driver.Screen;
+        window.Layout();
+
+        await session.StartAsync(_posted.Enqueue, window.NavigationChanged);
+        while (_posted.Count > 0)
+            _posted.Dequeue()();
+
+        failRefresh = true;
+        await session.ExecuteAsync(Refresh);
+        while (_posted.Count > 0)
+            _posted.Dequeue()();
+
+        string RowText(int y) =>
+            string.Concat(Enumerable.Range(1, 38).Select(x => Buffer.Contents![y, x].Grapheme));
+
+        session.AppendFilterText("r");
+        window.SetClipToScreen();
+        window.Draw();
+        RowText(1).Should().Contain("Access denied").And.Contain("Filter: r · 2");
+        RowText(2).Should().Contain("rep1");
+
+        session.AppendFilterText("e");
+        window.SetClipToScreen();
+        window.Draw();
+        RowText(1).Should().Contain("Access denied").And.Contain("Filter: re · 2");
+    }
+
+    [Theory]
+    [InlineData(12, 2, 3)]
+    [InlineData(5, 1, 2)]
+    public async Task Draw_PendingOpenWithFilterShowsLoadingWithoutFalseZeroOrNoMatches(int height, int filterRow, int statusRow)
+    {
+        var gate = new ManualResetEventSlim(false);
+        var started = new ManualResetEventSlim(false);
+        var folderPath = @"C:\files\folder";
+        using var session = new NavigationSession(
+            @"C:\files",
+            (path, _) =>
+            {
+                if (path.Equals(folderPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    started.Set();
+                    gate.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+                    return new DirectoryListing([new("inside.txt", false)]);
+                }
+
+                return new DirectoryListing([new("folder", true), new("file.txt", false)]);
+            });
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = _app };
+        var driver = _app.Driver!;
+        driver.SetScreenSize(80, height);
+        window.Frame = driver.Screen;
+        window.Layout();
+
+        await session.StartAsync(_posted.Enqueue, window.NavigationChanged);
+        while (_posted.Count > 0)
+            _posted.Dequeue()();
+
+        session.AppendFilterText("fol");
+        var openTask = session.ExecuteAsync(Open);
+        started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+        window.SetClipToScreen();
+        window.Draw();
+
+        string RowText(int y) =>
+            string.Concat(Enumerable.Range(1, 38).Select(x => Buffer.Contents![y, x].Grapheme));
+
+        var filterText = RowText(filterRow);
+        filterText.Should().Contain("Filter: fol").And.NotContain("No matches").And.NotContain("· 0");
+        RowText(statusRow).Should().Contain("Loading");
+
+        gate.Set();
+        await openTask;
+        while (_posted.Count > 0)
+            _posted.Dequeue()();
+    }
+
     private void CompareFrame(params Rectangle[] dirty)
     {
         var buffer = Buffer;

@@ -15,6 +15,14 @@ public sealed class DirectoryPane
     private readonly PaneFilterState _filter = new();
     private readonly PaneMarks _marks = new();
     private readonly DirectoryReadRequest _initialRead;
+    private PendingFilteredMove? _pendingFilteredMove;
+
+    private readonly record struct PendingFilteredMove(
+        DirectoryTree Tree,
+        string ExpectedPath,
+        bool IsDirectory,
+        string Query,
+        long NavigationVersion);
     private int? _lastSingleToggledRow;
     private long _lastSingleToggledMarkVersion = -1;
     private long _cachedTreeMarkVersion = -1;
@@ -100,6 +108,22 @@ public sealed class DirectoryPane
     public IReadOnlyList<PaneMark> GetMarksSnapshot() =>
         _marks.Snapshot();
 
+    private void ResetMarkCaches()
+    {
+        _cachedTreeVisibleMarks = [];
+        _cachedTreeHiddenIds = null;
+        _cachedTreeMarkVersion = _marks.Version;
+        _cachedTreeContentVersion = ContentVersion;
+        _cachedFilterCountMarkVersion = _marks.Version;
+        _cachedFilterCountContentVersion = ContentVersion;
+        _cachedFilterCountViewVersion = ViewVersion;
+        _cachedFilterHiddenCount = 0;
+        _cachedHiddenMarkIds = null;
+        _cachedHiddenMarkVersion = _marks.Version;
+        _cachedHiddenContentVersion = ContentVersion;
+        _cachedHiddenViewVersion = ViewVersion;
+    }
+
     private void EnsureTreeVisibilityCache()
     {
         if (_cachedTreeMarkVersion == _marks.Version && _cachedTreeContentVersion == ContentVersion)
@@ -116,7 +140,11 @@ public sealed class DirectoryPane
     private int GetHiddenMarkCount()
     {
         if (_marks.IsEmpty)
+        {
+            if (_cachedTreeVisibleMarks.Length > 0 || _cachedTreeHiddenIds is not null || _cachedHiddenMarkIds is not null)
+                ResetMarkCaches();
             return 0;
+        }
 
         EnsureTreeVisibilityCache();
         var treeHiddenCount = _cachedTreeHiddenIds?.Count ?? 0;
@@ -150,9 +178,8 @@ public sealed class DirectoryPane
     {
         if (_marks.IsEmpty)
         {
-            _cachedTreeVisibleMarks = [];
-            _cachedTreeHiddenIds = null;
-            _cachedHiddenMarkIds = null;
+            if (_cachedTreeVisibleMarks.Length > 0 || _cachedTreeHiddenIds is not null || _cachedHiddenMarkIds is not null)
+                ResetMarkCaches();
             return null;
         }
 
@@ -193,6 +220,8 @@ public sealed class DirectoryPane
         if (!_marks.RemoveByIds(markIds))
             return false;
 
+        if (_marks.IsEmpty)
+            ResetMarkCaches();
         _lastSingleToggledRow = null;
         return true;
     }
@@ -202,6 +231,8 @@ public sealed class DirectoryPane
         if (!_marks.RemoveInvalidatedSubtrees(paths, lastId))
             return false;
 
+        if (_marks.IsEmpty)
+            ResetMarkCaches();
         _lastSingleToggledRow = null;
         return true;
     }
@@ -377,11 +408,11 @@ public sealed class DirectoryPane
         if (rows > 0)
             _viewport.ContentRows = rows;
 
-        if (_pendingRead is not null || VisibleListing is not { Error: null } || string.IsNullOrEmpty(text))
+        if ((_pendingRead is not null && !_filter.IsActive) || _tree?.Listing is not { Error: null } || string.IsNullOrEmpty(text))
             return false;
 
-        var currentEntry = SelectedEntry;
-        var currentTreeRow = Cursor is int c ? _projection.ToTreeRow(c) : (int?)null;
+        var currentEntry = _viewport.Cursor is int idx ? _projection.EntryAt(idx) : (PaneEntry?)null;
+        var currentTreeRow = _viewport.Cursor is int c ? _projection.ToTreeRow(c) : (int?)null;
 
         if (!_filter.AppendText(
                 text,
@@ -394,7 +425,9 @@ public sealed class DirectoryPane
             return false;
         }
 
-        OpenError = null;
+        if (_pendingRead is null)
+            OpenError = null;
+        _pendingFilteredMove = null;
         _projection.SetQuery(_filter.Query);
         ApplySelectionAfterFilterEdit(currentEntry, rows);
         ViewVersion++;
@@ -407,14 +440,16 @@ public sealed class DirectoryPane
         if (rows > 0)
             _viewport.ContentRows = rows;
 
-        if (_pendingRead is not null || !_filter.IsActive)
+        if (!_filter.IsActive)
             return false;
 
-        var currentEntry = SelectedEntry;
+        var currentEntry = _viewport.Cursor is int idx ? _projection.EntryAt(idx) : (PaneEntry?)null;
         if (!_filter.DeleteLastGrapheme(out var clearedOrigin))
             return false;
 
-        OpenError = null;
+        if (_pendingRead is null)
+            OpenError = null;
+        _pendingFilteredMove = null;
         if (clearedOrigin is { } origin)
         {
             RestoreSelectionAfterFilterClear(origin, rows);
@@ -441,6 +476,7 @@ public sealed class DirectoryPane
         if (_pendingRead is null)
             OpenError = null;
 
+        _pendingFilteredMove = null;
         var origin = _filter.Clear();
         RestoreSelectionAfterFilterClear(origin, rows);
         ViewVersion++;
@@ -704,7 +740,7 @@ public sealed class DirectoryPane
                 return;
             }
 
-            _viewport.EnsureVisible(_projection.Count, entryRows);
+            _viewport.EnsureVisibleWithContext(cursor, _projection.Count, entryRows, _projection);
             return;
         }
 
@@ -738,6 +774,7 @@ public sealed class DirectoryPane
 
         CancelPendingSort();
         CancelPendingFallbackRead();
+        _pendingFilteredMove = null;
         _tree?.CancelAllPendingReads();
         _deferredCompletions.Clear();
         RefreshError = null;
@@ -775,6 +812,8 @@ public sealed class DirectoryPane
 
         if (_marks.Version != version)
             _lastSingleToggledRow = null;
+        if (_marks.IsEmpty)
+            ResetMarkCaches();
 
         var hasParent = !string.IsNullOrEmpty(_parentPath);
         _viewport.Reset(!listing.Entries.IsEmpty, hasParent);
@@ -1051,12 +1090,14 @@ public sealed class DirectoryPane
                 _projection.FindRow(plan.TargetParentPath, plan.TargetEntryName) is int targetRow &&
                 _projection.IsEligible(targetRow))
             {
+                _pendingFilteredMove = null;
                 _viewport.MoveToMatchWithContext(targetRow, _projection.Count, entryRows, _projection);
                 return;
             }
 
             if (keepPositionAfterRemoval)
             {
+                _pendingFilteredMove = null;
                 var nearest = _projection.FindNearestEligible(oldCursor ?? 0);
                 if (nearest is int nearestRow)
                     _viewport.MoveToMatchWithContext(nearestRow, _projection.Count, entryRows, _projection);
@@ -1066,11 +1107,41 @@ public sealed class DirectoryPane
             }
         }
 
+        if (_pendingFilteredMove is { } pending)
+        {
+            if (pending.Tree == _tree &&
+                _filter.IsActive &&
+                string.Equals(pending.Query, _filter.Query, StringComparison.Ordinal) &&
+                pending.NavigationVersion == UserNavigationVersion)
+            {
+                if (_projection.FindEligibleRowByPath(pending.ExpectedPath, pending.IsDirectory) is int pendingRow)
+                {
+                    _pendingFilteredMove = null;
+                    _viewport.MoveToMatchWithContext(pendingRow, _projection.Count, entryRows, _projection);
+                    return;
+                }
+
+                if (refreshedPath is not null &&
+                    PathComparison.Normalize(refreshedPath) == PathComparison.GetParentPath(pending.ExpectedPath))
+                {
+                    _pendingFilteredMove = null;
+                }
+            }
+            else
+            {
+                _pendingFilteredMove = null;
+            }
+        }
+
         if (previousEntry is { } current)
         {
             var lookupPath = current.FullPath;
-            if (allowRenameTracking && rewrites is not null && rewrites.TryRewrite(lookupPath, out var rewritten))
-                lookupPath = rewritten;
+            var rewritten = false;
+            if (allowRenameTracking && rewrites is not null && rewrites.TryRewrite(lookupPath, out var updatedPath))
+            {
+                lookupPath = updatedPath;
+                rewritten = true;
+            }
 
             if (_projection.FindEligibleRowByPath(lookupPath, current.Entry.IsDirectory) is int preservedRow)
             {
@@ -1078,6 +1149,20 @@ public sealed class DirectoryPane
                 _viewport.SetSelection(preservedRow, _viewport.Top);
                 _viewport.EnsureVisible(_projection.Count, entryRows);
                 return;
+            }
+
+            // If the source refreshed before the destination, remember the moved path until the destination arrives.
+            if (rewritten &&
+                _tree is not null &&
+                refreshedPath is not null &&
+                PathComparison.Normalize(refreshedPath) != PathComparison.GetParentPath(lookupPath))
+            {
+                _pendingFilteredMove = new PendingFilteredMove(
+                    _tree,
+                    lookupPath,
+                    current.Entry.IsDirectory,
+                    _filter.Query,
+                    UserNavigationVersion);
             }
         }
 
@@ -1512,18 +1597,7 @@ public sealed class DirectoryPane
         if (!_marks.Clear())
             return;
 
-        _cachedTreeVisibleMarks = [];
-        _cachedTreeHiddenIds = null;
-        _cachedTreeMarkVersion = _marks.Version;
-        _cachedTreeContentVersion = ContentVersion;
-        _cachedFilterCountMarkVersion = _marks.Version;
-        _cachedFilterCountContentVersion = ContentVersion;
-        _cachedFilterCountViewVersion = ViewVersion;
-        _cachedFilterHiddenCount = 0;
-        _cachedHiddenMarkIds = null;
-        _cachedHiddenMarkVersion = _marks.Version;
-        _cachedHiddenContentVersion = ContentVersion;
-        _cachedHiddenViewVersion = ViewVersion;
+        ResetMarkCaches();
         _lastSingleToggledRow = null;
     }
 

@@ -25,11 +25,19 @@ internal static class DirectoryPaneFormatter
         var candidates = BuildHeaderSegments(layout, sort, width);
 
         var hasError = pane.OpenError is not null || pane.RefreshError is not null;
+        var isLoading = pane.LoadingPath is not null;
         if (hasError)
         {
             var rawError = pane.OpenError is { } openError
                 ? ErrorMessage(openError)
                 : FormatRefreshError(pane.RefreshError!.Value, retryKeyText);
+
+            if (filterInHeader && pane.IsFilterActive)
+            {
+                var errorNoHint = pane.OpenError is { } oe ? ErrorMessage(oe) : ErrorMessage(pane.RefreshError!.Value);
+                return FormatErrorAndFilterHeader(rawError, errorNoHint, pane.FilterQuery, pane.FilterMatchCount, width - TitlePaddingWidth, isLoading);
+            }
+
             var minHeaderOffset = TerminalText.MeasureColumns(rawError) + TitlePaddingWidth;
             var fitting = candidates.Where(segment => segment.Offset >= minHeaderOffset).ToList();
             if (pane.MarkCount > 0)
@@ -51,7 +59,7 @@ internal static class DirectoryPaneFormatter
             var filterMaxWidth = filterCandidates.Count > 0
                 ? Math.Max(0, filterCandidates[0].Offset - TitlePaddingWidth)
                 : width - TitlePaddingWidth;
-            var filterTitle = FormatFilterBar(pane.FilterQuery, pane.FilterMatchCount, filterMaxWidth, includeNoMatchesLabel: true);
+            var filterTitle = FormatFilterBar(pane.FilterQuery, pane.FilterMatchCount, filterMaxWidth, includeNoMatchesLabel: true, isLoading: isLoading);
             return new(filterTitle, filterCandidates);
         }
 
@@ -79,15 +87,45 @@ internal static class DirectoryPaneFormatter
         _ => null
     };
 
-    public static string FormatFilterBar(string query, int matchCount, int width, bool includeNoMatchesLabel = false)
+    private static PaneHeaderLayout FormatErrorAndFilterHeader(
+        string errorWithHint,
+        string errorWithoutHint,
+        string query,
+        int matchCount,
+        int maxWidth,
+        bool isLoading)
+    {
+        if (maxWidth <= 0)
+            return PaneHeaderLayout.Empty;
+
+        const string separator = " · ";
+        var sepCols = TerminalText.MeasureColumns(separator);
+        var fullFilter = FormatFilterBar(query, matchCount, maxWidth, includeNoMatchesLabel: true, isLoading: isLoading);
+        var fullFilterCols = TerminalText.MeasureColumns(fullFilter);
+
+        if (TerminalText.MeasureColumns(errorWithHint) + sepCols + fullFilterCols <= maxWidth)
+            return new($"{errorWithHint}{separator}{fullFilter}", []);
+
+        if (TerminalText.MeasureColumns(errorWithoutHint) + sepCols + fullFilterCols <= maxWidth)
+            return new($"{errorWithoutHint}{separator}{fullFilter}", []);
+
+        var filterBudget = Math.Min(fullFilterCols, Math.Max(1, maxWidth - sepCols - Math.Min(TerminalText.MeasureColumns(errorWithoutHint), maxWidth / 2)));
+        var clippedFilter = FormatFilterBar(query, matchCount, filterBudget, includeNoMatchesLabel: true, isLoading: isLoading);
+        var errorBudget = Math.Max(0, maxWidth - sepCols - TerminalText.MeasureColumns(clippedFilter));
+        if (errorBudget == 0)
+            return new(FormatFilterBar(query, matchCount, maxWidth, includeNoMatchesLabel: true, isLoading: isLoading), []);
+
+        return new($"{TerminalText.Clip(errorWithoutHint, errorBudget)}{separator}{clippedFilter}", []);
+    }
+
+    public static string FormatFilterBar(string query, int matchCount, int width, bool includeNoMatchesLabel = false, bool isLoading = false)
     {
         if (width <= 0)
             return "";
 
-        var countText = matchCount == 0 && includeNoMatchesLabel
-            ? "No matches"
-            : matchCount.ToString(CultureInfo.InvariantCulture);
-        var suffix = $" · {countText}";
+        var suffix = isLoading
+            ? ""
+            : $" · {(matchCount == 0 && includeNoMatchesLabel ? "No matches" : matchCount.ToString(CultureInfo.InvariantCulture))}";
         const string prefix = "Filter: ";
 
         var full = prefix + query + suffix;
@@ -95,21 +133,27 @@ internal static class DirectoryPaneFormatter
             return full;
 
         var suffixCols = TerminalText.MeasureColumns(suffix);
+        var queryCols = TerminalText.MeasureColumns(query);
+        var minTailCols = queryCols > 0 ? TerminalText.LastGraphemeColumns(query) + 1 : 0;
+
         var prefixCols = TerminalText.MeasureColumns(prefix);
         var queryBudget = width - prefixCols - suffixCols;
-        if (queryBudget >= 3)
+        if (queryBudget >= 3 && CanShowTail(queryCols, minTailCols, queryBudget))
             return prefix + TerminalText.Clip(query, queryBudget, keepEnd: true) + suffix;
 
         const string compactPrefix = "Filter:";
         var compactQueryBudget = width - TerminalText.MeasureColumns(compactPrefix) - suffixCols;
-        if (compactQueryBudget >= 2)
+        if (compactQueryBudget >= 2 && CanShowTail(queryCols, minTailCols, compactQueryBudget))
             return compactPrefix + TerminalText.Clip(query, compactQueryBudget, keepEnd: true) + suffix;
 
-        if (width > suffixCols + 1)
+        if (width > suffixCols + 1 && CanShowTail(queryCols, minTailCols, width - suffixCols))
             return TerminalText.Clip(query, width - suffixCols, keepEnd: true) + suffix;
 
         return TerminalText.Clip(full, width, keepEnd: true);
     }
+
+    private static bool CanShowTail(int queryCols, int minTailCols, int budget) =>
+        budget >= queryCols || budget >= minTailCols;
 
     public static string FormatType(DirectoryEntry entry) =>
         EntryExtension.Get(entry.Name, entry.IsDirectory);

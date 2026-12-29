@@ -35,6 +35,7 @@ internal sealed class DirectoryPaneRenderer(
         bool IsFilterActive,
         bool FilterFocused,
         bool FilterInHeader,
+        bool IsLoading,
         string FilterQuery,
         int FilterMatchCount,
         int Top,
@@ -49,7 +50,7 @@ internal sealed class DirectoryPaneRenderer(
             HiddenMarkCount != other.HiddenMarkCount ||
             IsFilterActive != other.IsFilterActive ||
             FilterInHeader != other.FilterInHeader ||
-            (FilterInHeader && (FilterQuery != other.FilterQuery || FilterMatchCount != other.FilterMatchCount));
+            (FilterInHeader && (IsLoading != other.IsLoading || FilterQuery != other.FilterQuery || FilterMatchCount != other.FilterMatchCount));
 
         public bool SameVisibleWindow(Snapshot other) =>
             Top == other.Top &&
@@ -107,6 +108,7 @@ internal sealed class DirectoryPaneRenderer(
             pane.IsFilterActive,
             active && pane.IsFilterActive,
             pane.IsFilterActive && expectedRows == 1,
+            pane.LoadingPath is not null,
             pane.FilterQuery,
             pane.FilterMatchCount,
             pane.Top,
@@ -206,7 +208,8 @@ internal sealed class DirectoryPaneRenderer(
             current.FilterQuery,
             current.FilterMatchCount,
             Math.Max(0, bounds.Width - 1),
-            includeNoMatchesLabel);
+            includeNoMatchesLabel,
+            isLoading: current.IsLoading);
         _canvas.DrawFilterBar(bounds, text, active: current.FilterFocused);
     }
 

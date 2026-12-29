@@ -30,7 +30,7 @@ internal sealed class KeybindingsHelpDialog : TwyxDialog
     {
         var initialWidth = Math.Max(8, width - 6);
         _renderedWidth = initialWidth;
-        _lines = KeybindingsHelpFormatter.BuildEntries(settings.KeyBindings, availableCommands, initialWidth);
+        _lines = KeybindingsHelpFormatter.BuildEntries(settings.KeyBindings, availableCommands, initialWidth, settings.TypeToFilter);
         var texts = _lines.ConvertAll(static line => line.Text);
 
         _list = (ListView)AddMessage(texts, height, alwaysScrollable: true);
@@ -130,7 +130,7 @@ internal sealed class KeybindingsHelpDialog : TwyxDialog
             ? _lines[oldSelected]
             : (KeybindingsHelpLine?)null;
 
-        var newLines = KeybindingsHelpFormatter.BuildEntries(Settings.KeyBindings, AvailableCommands, targetWidth);
+        var newLines = KeybindingsHelpFormatter.BuildEntries(Settings.KeyBindings, AvailableCommands, targetWidth, Settings.TypeToFilter);
         var texts = newLines.ConvertAll(static line => line.Text);
         _renderedWidth = targetWidth;
         _lines = newLines;

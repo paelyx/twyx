@@ -1128,6 +1128,176 @@ public sealed class PaneFilterTests
         readCalls.Should().Be(0);
     }
 
+    [Fact]
+    public async Task Filter_ResizeTallerPullsContextParentBackIntoView()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [RootPath] = new([new("src", true)]),
+            [Path.Combine(RootPath, "src")] = new([
+                new("rep1.txt", false),
+                new("rep2.txt", false),
+                new("rep3.txt", false),
+                new("rep4.txt", false)
+            ])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(RootPath, (path, _) => fs[path]);
+        session.Resize(2); // 1 filter row + 1 entry row
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+
+        var pane = session.Left;
+        session.AppendFilterText("rep");
+        pane.Cursor.Should().Be(1);
+        pane.Top.Should().Be(1);
+
+        // Growing viewport leaves enough rows below cursor (rep2..rep4), so only context pulling shifts Top to 0
+        session.Resize(4); // 1 filter row + 3 entry rows
+        pane.Cursor.Should().Be(1);
+        pane.Top.Should().Be(0);
+        pane.EntryAt(pane.Top).Entry.Name.Should().Be("src");
+    }
+
+    [Fact]
+    public async Task Filter_RootSwitchReleasesCachedVisibleMarkNames()
+    {
+        var weakName = await PopulateAndSwitchRootAsync();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        weakName.IsAlive.Should().BeFalse();
+
+        static async Task<WeakReference> PopulateAndSwitchRootAsync()
+        {
+            var uniqueName = string.Create(null, $"marked-{Guid.NewGuid():N}.txt");
+            var weak = new WeakReference(uniqueName);
+            var posted = new Queue<Action>();
+            using var session = new NavigationSession(
+                RootPath,
+                (path, _) => path.Equals(RootPath, StringComparison.OrdinalIgnoreCase)
+                    ? new DirectoryListing([new(uniqueName, false)])
+                    : new DirectoryListing([new("other.txt", false)]));
+            session.Resize(10);
+            await session.StartAsync(posted.Enqueue, () => { });
+            Drain(posted);
+
+            await session.ExecuteAsync(MarkAll);
+            session.Left.MarkCount.Should().Be(1);
+            session.Left.HiddenMarkCount.Should().Be(0);
+            uniqueName = null!;
+
+            var target = Path.Combine(RootPath, "sub");
+            var openReq = session.Left.OpenPath(target);
+            openReq.Complete(new DirectoryListing([new("other.txt", false)]));
+            session.Left.MarkCount.Should().Be(0);
+            session.Left.HiddenMarkCount.Should().Be(0);
+            session.Left.CaptureHiddenMarkIds().Should().BeNull();
+            return weak;
+        }
+    }
+
+    [Fact]
+    public async Task Filter_ZeroMatchTypoCorrectionReusesProjectionDictionary()
+    {
+        var entries = new DirectoryEntry[10_000];
+        for (var i = 0; i < entries.Length; i++)
+            entries[i] = new($"report-{i:D6}.txt", false);
+
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(RootPath, (_, _) => new DirectoryListing([.. entries]));
+        session.Resize(20);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        // Warm up r -> rx (0 matches) -> Backspace -> r
+        session.AppendFilterText("r");
+        session.AppendFilterText("x");
+        session.Left.FilterMatchCount.Should().Be(0);
+        session.DeleteFilterGrapheme();
+        session.Left.FilterMatchCount.Should().Be(entries.Length);
+
+        // Second cycle must reuse _treeToProjection capacity instead of reallocating dictionary
+        session.AppendFilterText("x");
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        session.DeleteFilterGrapheme();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        session.Left.FilterMatchCount.Should().Be(entries.Length);
+        allocated.Should().BeLessThan(150_000);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Filter_EditAndBackspaceDuringPendingOpenWorkForBothOutcomes(bool failOpen)
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [RootPath] = new([new("folder", true), new("file.txt", false)]),
+            [Path.Combine(RootPath, "folder")] = failOpen
+                ? DirectoryListing.Failure(DirectoryReadError.AccessDenied)
+                : new DirectoryListing([new("inside.txt", false)])
+        };
+        var gate = new ManualResetEventSlim(false);
+        var started = new ManualResetEventSlim(false);
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(
+            RootPath,
+            (path, _) =>
+            {
+                if (path.Equals(Path.Combine(RootPath, "folder"), StringComparison.OrdinalIgnoreCase))
+                {
+                    started.Set();
+                    gate.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+                }
+
+                return fs[path];
+            });
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        var pane = session.Left;
+        await session.ExecuteAsync(Home);
+        pane.IsParentSelected.Should().BeTrue();
+
+        session.AppendFilterText("f");
+        var openTask = session.ExecuteAsync(Open);
+        started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        pane.LoadingPath.Should().Be(Path.Combine(RootPath, "folder"));
+
+        // Append and delete characters while open is pending
+        session.AppendFilterText("i").Should().BeTrue();
+        pane.FilterQuery.Should().Be("fi");
+        session.DeleteFilterGrapheme().Should().BeTrue();
+        pane.FilterQuery.Should().Be("f");
+        session.DeleteFilterGrapheme().Should().BeTrue();
+        pane.IsFilterActive.Should().BeFalse();
+
+        gate.Set();
+        await openTask;
+        Drain(posted);
+
+        if (failOpen)
+        {
+            pane.Path.Should().Be(RootPath);
+            pane.OpenError.Should().Be(DirectoryReadError.AccessDenied);
+            pane.IsParentSelected.Should().BeTrue();
+            pane.Cursor.Should().BeNull();
+        }
+        else
+        {
+            pane.Path.Should().Be(Path.Combine(RootPath, "folder"));
+            pane.IsFilterActive.Should().BeFalse();
+            pane.SelectedEntry!.Value.Entry.Name.Should().Be("inside.txt");
+        }
+    }
+
     private static string[] Names(DirectoryPane pane) =>
         Enumerable.Range(0, pane.EntryCount).Select(i => pane.EntryAt(i).Entry.Name).ToArray();
 

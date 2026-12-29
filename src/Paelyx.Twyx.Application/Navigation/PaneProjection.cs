@@ -59,7 +59,7 @@ internal sealed class PaneProjection
         _matchCount = _tree.BuildFilterProjection(_query, _treeRows, _isDirectMatch);
         if (_treeRows.Count == 0)
         {
-            _treeToProjection = null;
+            _treeToProjection?.Clear();
             return;
         }
 

@@ -238,4 +238,30 @@ public sealed class FilterInputTests
             isFilterActive: true, typeToFilter: true)
             .Kind.Should().Be(MainWindowResolutionKind.Unhandled);
     }
+
+    [Theory]
+    [InlineData(12)]
+    [InlineData(13)]
+    [InlineData(14)]
+    public void FormatFilterBar_PreservesTrailingWideGraphemeAtNarrowWidths(int width)
+    {
+        var formatted = Paelyx.Twyx.Terminal.Rendering.DirectoryPaneFormatter.FormatFilterBar("abcdef中", 1, width);
+        formatted.Should().EndWith("中 · 1");
+        Paelyx.Twyx.Terminal.Rendering.TerminalText.MeasureColumns(formatted).Should().BeLessThanOrEqualTo(width);
+    }
+
+    [Fact]
+    public void Help_HidesFilterActionsWhenTypeToFilterIsDisabled()
+    {
+        var entries = KeybindingsHelpFormatter.BuildEntries(
+            TestSettings.DefaultBindings,
+            AllCommands,
+            innerWidth: 200,
+            typeToFilter: false);
+
+        entries.Should().NotContain(e => e.Action == KeyAction.FilterBackspace);
+        entries.Should().NotContain(e => e.Action == KeyAction.FilterClear);
+        entries.Where(e => e.Action == KeyAction.Parent)
+            .Should().ContainSingle().Which.Text.Should().NotContain("(Pane)");
+    }
 }
