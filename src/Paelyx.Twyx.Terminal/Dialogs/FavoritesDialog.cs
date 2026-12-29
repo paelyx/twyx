@@ -21,7 +21,7 @@ internal sealed class FavoritesDialog : TwyxDialog
     private readonly NavigationSession _session;
     private readonly FavoritesRunner _runner;
     private readonly ListView _list;
-    private readonly ObservableCollection<string> _rowTexts = [];
+    private ObservableCollection<string> _rowTexts = [];
     private readonly Label _emptyLabel;
     private readonly Label _detailLabel;
     private readonly Label _statusLabel;
@@ -654,9 +654,13 @@ internal sealed class FavoritesDialog : TwyxDialog
     private void RebuildAllRows()
     {
         var selected = _list.SelectedItem;
-        _rowTexts.Clear();
+        var rows = new string[_favorites.Length];
         for (var i = 0; i < _favorites.Length; i++)
-            _rowTexts.Add(FormatRow(_favorites[i]));
+            rows[i] = FormatRow(_favorites[i]);
+
+        // Replace the source once instead of calling Add per item (which fires O(N^2) CollectionChanged work in ListView).
+        _rowTexts = new ObservableCollection<string>(rows);
+        _list.SetSource(_rowTexts);
 
         if (_favorites.Length > 0 && selected is int idx)
             _list.SelectedItem = Math.Clamp(idx, 0, _favorites.Length - 1);
