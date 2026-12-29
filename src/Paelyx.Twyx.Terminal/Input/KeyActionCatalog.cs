@@ -121,7 +121,7 @@ public static class KeyActionCatalog
             new(KeyAction.PageUp, "pageUp", "Move one page up", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.PageUp),
             new(KeyAction.PageDown, "pageDown", "Move one page down", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.PageDown),
             new(KeyAction.SwitchPane, "switchPane", "Switch active pane", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SwitchPane),
-            new(KeyAction.Open, "open", "Open folder", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Open),
+            new(KeyAction.Open, "open", "Open file or folder", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Open),
             new(KeyAction.Parent, "parent", "Go to parent folder", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Parent),
             new(KeyAction.Expand, "expand", "Expand folder branch", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Expand),
             new(KeyAction.Collapse, "collapse", "Collapse folder branch", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Collapse),

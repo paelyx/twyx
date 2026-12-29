@@ -13,7 +13,8 @@ static int RunInteractive()
     var settings = SettingsLoader.Load();
     var operations = new FileSystemOperations();
     var recycleBin = new WindowsRecycleBin();
-    var session = new NavigationSession(Directory.GetCurrentDirectory(), DirectoryReader.Read, DriveReader.Read, DirectoryReader.Probe);
+    var fileLauncher = new WindowsFileLauncher();
+    var session = new NavigationSession(Directory.GetCurrentDirectory(), DirectoryReader.Read, DriveReader.Read, DirectoryReader.Probe, fileLauncher);
     TerminalApp.Run(session, settings, operations, recycleBin);
     return 0;
 }

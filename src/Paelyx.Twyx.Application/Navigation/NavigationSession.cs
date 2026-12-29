@@ -10,10 +10,12 @@ public sealed class NavigationSession : IDisposable
     private readonly ReadDirectory _read;
     private readonly ReadDrives? _readDrives;
     private readonly ProbePath? _probe;
+    private readonly IFileLauncher? _fileLauncher;
     private Action<Action>? _post;
     private readonly DirectoryNavigation _navigation;
     private DirectoryLoader? _loader;
     private DriveLoader? _driveLoader;
+    private FileLaunchRunner? _fileLaunchRunner;
     private Action? _onChanged;
     private long _operationRefreshVersion;
     private int _rows;
@@ -23,11 +25,13 @@ public sealed class NavigationSession : IDisposable
         string path,
         ReadDirectory read,
         ReadDrives? readDrives = null,
-        ProbePath? probe = null)
+        ProbePath? probe = null,
+        IFileLauncher? fileLauncher = null)
     {
         _read = read;
         _probe = probe;
         _readDrives = readDrives;
+        _fileLauncher = fileLauncher;
         _navigation = new DirectoryNavigation(path);
         if (readDrives is null)
             _navigation.ApplyDriveListing(DriveListing.Empty);
@@ -41,7 +45,7 @@ public sealed class NavigationSession : IDisposable
     public DriveBarState DriveBar => _navigation.DriveBar;
 
     // Called on the UI thread after the first frame. Post must enqueue without waiting for the UI.
-    public Task StartAsync(Action<Action> post, Action onChanged)
+    public Task StartAsync(Action<Action> post, Action onChanged, Action<FileLaunchFailure>? onFileLaunchFailed = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_loader is not null)
@@ -50,6 +54,8 @@ public sealed class NavigationSession : IDisposable
         _onChanged = onChanged;
         _post = post;
         _loader = new DirectoryLoader(_read, post, onChanged);
+        if (_fileLauncher is not null)
+            _fileLaunchRunner = new FileLaunchRunner(_fileLauncher, post, onFileLaunchFailed);
         Left.SetBackgroundEnqueuers(EnqueueFollowUp, EnqueueTreeSort, EnqueueListingSort);
         Right.SetBackgroundEnqueuers(EnqueueFollowUp, EnqueueTreeSort, EnqueueListingSort);
 
@@ -80,6 +86,26 @@ public sealed class NavigationSession : IDisposable
     {
         if (_disposed || _loader is null)
             return Task.CompletedTask;
+
+        if (command == NavigationCommand.Open)
+        {
+            var openErrorBefore = Active.OpenError;
+            var openTarget = _navigation.ExecuteOpen(_rows);
+            if (openTarget.DirectoryRead is { } readRequest)
+            {
+                _onChanged?.Invoke();
+                return _loader.LoadAsync(readRequest);
+            }
+
+            if (openTarget.FileLaunch is { } fileLaunch)
+            {
+                if (Active.OpenError != openErrorBefore)
+                    _onChanged?.Invoke();
+                return _fileLaunchRunner is null ? Task.CompletedTask : _fileLaunchRunner.OpenAsync(fileLaunch);
+            }
+
+            return Task.CompletedTask;
+        }
 
         if (command == NavigationCommand.Refresh)
             return RefreshPaneAsync(Active);
@@ -305,6 +331,7 @@ public sealed class NavigationSession : IDisposable
     public void Dispose()
     {
         _disposed = true;
+        _fileLaunchRunner?.Dispose();
         _driveLoader?.Dispose();
         _loader?.Dispose();
     }
