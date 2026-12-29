@@ -206,6 +206,354 @@ public sealed class DriveSelectionTests
     }
 
     [Fact]
+    public async Task SelectDriveByPosition_AcceptanceScenario_UpdatesHighlightOnlyUntilConfirmed()
+    {
+        var drives = new DriveListing([new('C', @"C:\"), new('D', @"D:\"), new('F', @"F:\")]);
+        var readCalls = new List<string>();
+        var redraws = 0;
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(
+            @"C:\Work",
+            (path, _) =>
+            {
+                readCalls.Add(path);
+                return new DirectoryListing([new("entry.txt", false)]);
+            },
+            _ => drives);
+        session.Resize(10);
+
+        await StartAndWaitForDrivesAsync(session, posted, () => redraws++);
+
+        // Open F:\ on Right pane, then return focus to Left (C:\Work)
+        await session.BeginDriveSelectionAsync(PaneSide.Right);
+        Drain(posted);
+        await session.ConfirmDriveLetterAsync('F');
+        Drain(posted);
+        await session.ExecuteAsync(SwitchPane);
+        session.Active.Should().BeSameAs(session.Left);
+        session.Left.Path.Should().Be(@"C:\Work");
+        session.Right.Path.Should().Be(@"F:\");
+        readCalls.Clear();
+
+        // Alt+2 opens selector on Right while Left remains active
+        await session.BeginDriveSelectionAsync(PaneSide.Right);
+        Drain(posted);
+        session.DriveBar.ActiveSide.Should().Be(PaneSide.Right);
+        session.Active.Should().BeSameAs(session.Left);
+        session.DriveBar.SelectedLetter.Should().Be('F');
+        var redrawsAfterOpen = redraws;
+
+        // 1 -> C
+        session.SelectDriveByPosition(1);
+        session.DriveBar.SelectedLetter.Should().Be('C');
+        session.DriveBar.ActiveSide.Should().Be(PaneSide.Right);
+        session.Active.Should().BeSameAs(session.Left);
+        session.Left.Path.Should().Be(@"C:\Work");
+        session.Right.Path.Should().Be(@"F:\");
+        redraws.Should().Be(redrawsAfterOpen + 1);
+
+        // 2 -> D immediately (no accumulation as 12)
+        session.SelectDriveByPosition(2);
+        session.DriveBar.SelectedLetter.Should().Be('D');
+        redraws.Should().Be(redrawsAfterOpen + 2);
+
+        // Repeat 2 -> no change, no extra notification
+        session.SelectDriveByPosition(2);
+        session.DriveBar.SelectedLetter.Should().Be('D');
+        redraws.Should().Be(redrawsAfterOpen + 2);
+
+        // Out-of-range 9 and 0 -> no change, no extra notification
+        session.SelectDriveByPosition(9);
+        session.SelectDriveByPosition(0);
+        session.SelectDriveByPosition(-1);
+        session.DriveBar.SelectedLetter.Should().Be('D');
+        redraws.Should().Be(redrawsAfterOpen + 2);
+
+        // Right arrow -> F, then 2 -> D (shared selection state)
+        session.MoveDriveSelection(1);
+        session.DriveBar.SelectedLetter.Should().Be('F');
+        session.SelectDriveByPosition(2);
+        session.DriveBar.SelectedLetter.Should().Be('D');
+        redraws.Should().Be(redrawsAfterOpen + 4);
+
+        // No directory reads occurred while moving highlight
+        readCalls.Should().BeEmpty();
+
+        // Enter confirms D:\ on Right, leaving Left at C:\Work
+        await session.ConfirmDriveSelectionAsync();
+        Drain(posted);
+        session.DriveBar.IsSelecting.Should().BeFalse();
+        session.Active.Should().BeSameAs(session.Right);
+        session.Right.Path.Should().Be(@"D:\");
+        session.Left.Path.Should().Be(@"C:\Work");
+        readCalls.Should().Equal(@"D:\");
+    }
+
+    [Fact]
+    public async Task SelectDriveByPosition_AfterPositionSelection_DriveLetterOpensImmediately()
+    {
+        var drives = new DriveListing([new('C', @"C:\"), new('D', @"D:\"), new('F', @"F:\")]);
+        var readCalls = new List<string>();
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(
+            @"C:\Work",
+            (path, _) =>
+            {
+                readCalls.Add(path);
+                return new DirectoryListing([new("entry.txt", false)]);
+            },
+            _ => drives);
+        session.Resize(10);
+
+        await StartAndWaitForDrivesAsync(session, posted, () => { });
+        readCalls.Clear();
+
+        await session.BeginDriveSelectionAsync(PaneSide.Right);
+        Drain(posted);
+        session.SelectDriveByPosition(2);
+        session.DriveBar.SelectedLetter.Should().Be('D');
+        readCalls.Should().BeEmpty();
+
+        await session.ConfirmDriveLetterAsync('F');
+        Drain(posted);
+        session.DriveBar.IsSelecting.Should().BeFalse();
+        session.Active.Should().BeSameAs(session.Right);
+        session.Right.Path.Should().Be(@"F:\");
+        session.Left.Path.Should().Be(@"C:\Work");
+        readCalls.Should().Equal(@"F:\");
+    }
+
+    [Theory]
+    [InlineData(PaneSide.Left)]
+    [InlineData(PaneSide.Right)]
+    public async Task SelectDriveByPosition_CancelWithEsc_RestoresFocusCursorScrollMarksAndFilterWithoutReads(PaneSide side)
+    {
+        var drives = new DriveListing([new('C', @"C:\"), new('D', @"D:\"), new('F', @"F:\")]);
+        var entries = Enumerable.Range(0, 20).Select(i => new DirectoryEntry($"item-{i:00}.txt", false)).ToArray();
+        var readCalls = new List<string>();
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(
+            @"C:\Work",
+            (path, _) =>
+            {
+                readCalls.Add(path);
+                return new DirectoryListing([.. entries]);
+            },
+            _ => drives);
+        session.Resize(5);
+
+        await StartAndWaitForDrivesAsync(session, posted, () => { });
+        await session.ExecuteAsync(SwitchPane);
+        session.Active.Should().BeSameAs(session.Right);
+        session.AppendFilterText("item-");
+        for (var i = 0; i < 8; i++)
+            await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(ToggleMark);
+
+        var expectedCursor = session.Right.Cursor;
+        var expectedTop = session.Right.Top;
+        var expectedMarks = session.Right.MarkCount;
+        var expectedFilter = session.Right.FilterQuery;
+        expectedTop.Should().BePositive();
+        expectedMarks.Should().Be(1);
+        readCalls.Clear();
+
+        await session.BeginDriveSelectionAsync(side);
+        Drain(posted);
+        session.SelectDriveByPosition(2);
+        session.DriveBar.SelectedLetter.Should().Be('D');
+        session.SelectDriveByPosition(3);
+        session.DriveBar.SelectedLetter.Should().Be('F');
+
+        session.CancelDriveSelection();
+        session.DriveBar.IsSelecting.Should().BeFalse();
+        session.Active.Should().BeSameAs(session.Right);
+        session.Left.Path.Should().Be(@"C:\Work");
+        session.Right.Path.Should().Be(@"C:\Work");
+        session.Right.Cursor.Should().Be(expectedCursor);
+        session.Right.Top.Should().Be(expectedTop);
+        session.Right.MarkCount.Should().Be(expectedMarks);
+        session.Right.FilterQuery.Should().Be(expectedFilter);
+        readCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task SelectDriveByPosition_MoreThanNineDrives_SelectsExactPositionsAndRejectsOutOfRange()
+    {
+        // Skip letters to ensure lookup uses list index rather than offset from 'A'
+        char[] letters = ['C', 'E', 'F', 'G', 'H', 'J', 'K', 'L', 'M', 'P', 'Z'];
+        var drives = new DriveListing([.. letters.Select(c => new DriveEntry(c, $@"{c}:\"))]);
+        var redraws = 0;
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(
+            @"C:\Work",
+            (_, _) => new DirectoryListing([]),
+            _ => drives);
+        session.Resize(10);
+
+        await StartAndWaitForDrivesAsync(session, posted, () => redraws++);
+
+        // Closed selector ignores position selection
+        var redrawsBefore = redraws;
+        session.SelectDriveByPosition(2);
+        session.DriveBar.IsSelecting.Should().BeFalse();
+        redraws.Should().Be(redrawsBefore);
+
+        await session.BeginDriveSelectionAsync(PaneSide.Left);
+        Drain(posted);
+        session.DriveBar.SelectedLetter.Should().Be('C');
+
+        // Verify all 9 positions in reverse/forward order
+        for (var pos = 9; pos >= 1; pos--)
+        {
+            session.SelectDriveByPosition(pos);
+            session.DriveBar.SelectedLetter.Should().Be(letters[pos - 1]);
+        }
+
+        // Position 10 (even though 11 drives exist) and 0 do not change selection
+        var redrawsAtFirst = redraws;
+        session.SelectDriveByPosition(10);
+        session.SelectDriveByPosition(0);
+        session.DriveBar.SelectedLetter.Should().Be('C');
+        redraws.Should().Be(redrawsAtFirst);
+    }
+
+    [Fact]
+    public async Task SelectDriveByPosition_EmptyFailedUnloadedAndDisposedStates_LeaveSelectionUnchanged()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var current = DriveListing.Empty;
+        var redraws = 0;
+        using var posted = new BlockingCollection<Action>();
+        var session = new NavigationSession(
+            @"C:\Work",
+            (_, _) => new DirectoryListing([]),
+            _ =>
+            {
+                if (!gate.Task.Wait(TimeSpan.FromSeconds(5)))
+                    throw new TimeoutException("Timed out waiting for test drive read gate.");
+                return current;
+            });
+        session.Resize(10);
+
+        try
+        {
+            // Before StartAsync
+            session.SelectDriveByPosition(1);
+            redraws.Should().Be(0);
+
+            await session.StartAsync(posted.Add, () => redraws++);
+            Drain(posted);
+
+            // While initial drive list is still unloaded
+            var initialDriveRefresh = session.BeginDriveSelectionAsync(PaneSide.Left);
+            session.DriveBar.HasLoaded.Should().BeFalse();
+            var redrawsWhileUnloaded = redraws;
+            session.SelectDriveByPosition(1);
+            session.DriveBar.SelectedLetter.Should().BeNull();
+            redraws.Should().Be(redrawsWhileUnloaded);
+
+            // Empty list loaded
+            gate.SetResult();
+            await initialDriveRefresh;
+            DrainUntil(posted, () => session.DriveBar.HasLoaded);
+            var redrawsEmpty = redraws;
+            session.SelectDriveByPosition(1);
+            session.DriveBar.SelectedLetter.Should().BeNull();
+            redraws.Should().Be(redrawsEmpty);
+
+            // Failed list loaded
+            current = DriveListing.Failure;
+            await session.BeginDriveSelectionAsync(PaneSide.Left);
+            Drain(posted);
+            var redrawsFailed = redraws;
+            session.SelectDriveByPosition(1);
+            session.DriveBar.Drives.Failed.Should().BeTrue();
+            session.DriveBar.SelectedLetter.Should().BeNull();
+            redraws.Should().Be(redrawsFailed);
+
+            // Disposed session ignores call without throwing or notifying
+            session.Dispose();
+            var redrawsDisposed = redraws;
+            session.Invoking(s => s.SelectDriveByPosition(1)).Should().NotThrow();
+            redraws.Should().Be(redrawsDisposed);
+        }
+        finally
+        {
+            gate.TrySetResult();
+            session.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task SelectDriveByPosition_DuringBackgroundRefresh_UsesCurrentListThenNewOrderWithoutQueueing()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blockNext = false;
+        var current = new DriveListing([new('C', @"C:\"), new('D', @"D:\"), new('F', @"F:\")]);
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(
+            @"C:\Work",
+            (_, _) => new DirectoryListing([]),
+            _ =>
+            {
+                if (blockNext && !Volatile.Read(ref gate).Task.Wait(TimeSpan.FromSeconds(5)))
+                    throw new TimeoutException("Timed out waiting for test drive refresh gate.");
+                return current;
+            });
+        session.Resize(10);
+
+        await StartAndWaitForDrivesAsync(session, posted, () => { });
+
+        try
+        {
+            // Start refresh that adds E and G (normalized order: C, D, E, F, G)
+            blockNext = true;
+            current = new DriveListing([new('C', @"C:\"), new('D', @"D:\"), new('E', @"E:\"), new('F', @"F:\"), new('G', @"G:\")]);
+            var refresh1 = session.BeginDriveSelectionAsync(PaneSide.Left);
+
+            // Position 3 selects F from the currently available list; 5 is unavailable and NOT queued (would pick G if queued)
+            session.SelectDriveByPosition(3);
+            session.DriveBar.SelectedLetter.Should().Be('F');
+            session.SelectDriveByPosition(5);
+            session.DriveBar.SelectedLetter.Should().Be('F');
+
+            gate.SetResult();
+            await refresh1;
+            Drain(posted);
+
+            // Selection stays on F (shifted to index 3), NOT jumped to G
+            session.DriveBar.SelectedLetter.Should().Be('F');
+
+            // Next press uses the refreshed order: 3 -> E, 5 -> G, 4 -> F
+            session.SelectDriveByPosition(3);
+            session.DriveBar.SelectedLetter.Should().Be('E');
+            session.SelectDriveByPosition(5);
+            session.DriveBar.SelectedLetter.Should().Be('G');
+            session.SelectDriveByPosition(4);
+            session.DriveBar.SelectedLetter.Should().Be('F');
+
+            // Start refresh removing E, F, G; re-select F from the still-current old list while refresh is in flight
+            var gate2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref gate, gate2);
+            current = new DriveListing([new('C', @"C:\"), new('D', @"D:\")]);
+            var refresh2 = session.BeginDriveSelectionAsync(PaneSide.Left);
+            session.SelectDriveByPosition(4);
+            session.DriveBar.SelectedLetter.Should().Be('F');
+
+            gate2.SetResult();
+            await refresh2;
+            Drain(posted);
+            // ApplyDriveListing falls back to current pane drive C once F disappears
+            session.DriveBar.SelectedLetter.Should().Be('C');
+        }
+        finally
+        {
+            Volatile.Read(ref gate).TrySetResult();
+        }
+    }
+
+    [Fact]
     public async Task EmptyAndFailedDriveReads_ExposeStateAndAllowEsc()
     {
         using var posted = new BlockingCollection<Action>();

@@ -95,7 +95,8 @@ public static class TerminalApp
                 settings.TypeToFilter,
                 text => _ = session.AppendFilterText(text),
                 () => _ = session.DeleteFilterGrapheme(),
-                () => _ = session.ClearFilter()));
+                () => _ = session.ClearFilter(),
+                session.SelectDriveByPosition));
 
         window.DrawComplete += OnFirstDraw;
         using (session)
@@ -186,7 +187,8 @@ public static class TerminalApp
         bool typeToFilter = false,
         Action<string>? onFilterText = null,
         Action? onFilterBackspace = null,
-        Action? onFilterClear = null)
+        Action? onFilterClear = null,
+        Action<int>? onSelectDriveByPosition = null)
     {
         var resolution = MainWindowInputResolver.Resolve(
             key,
@@ -215,6 +217,9 @@ public static class TerminalApp
                 break;
             case MainWindowResolutionKind.MoveDriveSelection:
                 onMoveDriveSelection?.Invoke(resolution.DriveDelta);
+                break;
+            case MainWindowResolutionKind.SelectDriveByPosition:
+                onSelectDriveByPosition?.Invoke(resolution.DrivePosition);
                 break;
             case MainWindowResolutionKind.ConfirmDriveSelection:
                 onConfirmDriveSelection?.Invoke();

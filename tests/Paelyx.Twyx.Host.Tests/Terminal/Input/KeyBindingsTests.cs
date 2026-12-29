@@ -475,4 +475,32 @@ public class KeyBindingsTests
         conflict.GetPrimaryGesture(InputContext.Pane, KeyAction.Collapse)!.Value.Format().Should().Be("Shift+Left");
         conflict.GetGestures(InputContext.Pane, KeyAction.CollapseAll).Should().BeEmpty();
     }
+
+    [Fact]
+    public void DrivePositionSelection_DoesNotAddCatalogActionsAndRespectsUserDriveSelectorBindingPriority()
+    {
+        // Positional digits 1..9 are built-in input and not registered in KeyActionCatalog
+        KeyActionCatalog.All.Should().NotContain(d => d.Id.Contains("Position", StringComparison.OrdinalIgnoreCase));
+        KeyActionCatalog.All.Select(d => d.Id).Should().NotContain(new[] { "drive1", "drive2", "drive3", "drive4", "drive5", "drive6", "drive7", "drive8", "drive9" });
+
+        // Binding a DriveSelector command to "3" takes priority over positional selection
+        var boundInSelector = TestSettings.WithKeybindings("""{ "driveNext": "3" }""", out var selectorWarning);
+        selectorWarning.Should().BeNull();
+        var key3 = new Key(KeyCode.D3) { BaseLayoutKeyCode = KeyCode.D3, AssociatedText = "3" };
+        var selectorResolution = MainWindowInputResolver.Resolve(
+            key3, boundInSelector, AllFileCommands, hasCoordinator: true, isSelectingDrive: true, canSelectDrive: true);
+        selectorResolution.Kind.Should().Be(MainWindowResolutionKind.MoveDriveSelection);
+        selectorResolution.DriveDelta.Should().Be(1);
+
+        // Binding "3" in another context (Pane) does not capture "3" inside DriveSelector
+        var boundInPane = TestSettings.WithKeybindings("""{ "moveDown": "3" }""", out var paneWarning);
+        paneWarning.Should().BeNull();
+        var paneResolution = MainWindowInputResolver.Resolve(
+            key3, boundInPane, AllFileCommands, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true);
+        paneResolution.Navigation.Should().Be(NavigationCommand.Down);
+        var unaffectedSelector = MainWindowInputResolver.Resolve(
+            key3, boundInPane, AllFileCommands, hasCoordinator: true, isSelectingDrive: true, canSelectDrive: true);
+        unaffectedSelector.Kind.Should().Be(MainWindowResolutionKind.SelectDriveByPosition);
+        unaffectedSelector.DrivePosition.Should().Be(3);
+    }
 }

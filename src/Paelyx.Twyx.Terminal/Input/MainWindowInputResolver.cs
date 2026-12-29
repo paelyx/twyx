@@ -26,7 +26,12 @@ internal static class MainWindowInputResolver
         if (!bindings.TryGetAction(context, key, out var action))
         {
             if (context == InputContext.DriveSelector)
+            {
+                if (TryExtractDrivePosition(key, out var position))
+                    return new(MainWindowResolutionKind.SelectDriveByPosition, DrivePosition: position);
+
                 return new(MainWindowResolutionKind.Swallowed);
+            }
 
             if ((typeToFilter || isFilterActive) && TryExtractFilterText(key, out var text))
                 return new(MainWindowResolutionKind.FilterText, FilterText: text);
@@ -81,6 +86,22 @@ internal static class MainWindowInputResolver
         }
 
         return new(MainWindowResolutionKind.Unhandled);
+    }
+
+    internal static bool TryExtractDrivePosition(Key key, out int position)
+    {
+        position = 0;
+        if (key is AltGrKey || key.IsCtrl || key.IsAlt || key.IsShift)
+            return false;
+
+        var physical = KeyGesture.NormalizePhysicalKey(key);
+        if (physical is >= KeyCode.D1 and <= KeyCode.D9)
+        {
+            position = (int)(physical - KeyCode.D0);
+            return true;
+        }
+
+        return false;
     }
 
     internal static bool TryExtractFilterText(Key key, out string text)

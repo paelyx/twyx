@@ -284,6 +284,137 @@ public class TerminalAppTests
         Send(new Key(KeyCode.Enter), selecting: true);
         confirms.Should().Be(0);
         navs.Should().Equal(NavigationCommand.SwitchPane, NavigationCommand.Down, NavigationCommand.Open);
+
+        var positions = new List<int>();
+        var filterTexts = new List<string>();
+        var digit1 = new Key(KeyCode.D1) { BaseLayoutKeyCode = KeyCode.D1, AssociatedText = "1" };
+        TerminalApp.HandleMainWindowKeyDown(
+            digit1,
+            TestSettings.DefaultBindings,
+            AllCommands,
+            hasCoordinator: true,
+            () => { },
+            navs.Add,
+            _ => { },
+            isSelectingDrive: true,
+            canSelectDrive: false,
+            typeToFilter: true,
+            onFilterText: filterTexts.Add,
+            onSelectDriveByPosition: positions.Add);
+        positions.Should().BeEmpty();
+        filterTexts.Should().Equal("1");
+    }
+
+    [Fact]
+    public void HandleMainWindowKeyDown_DriveSelectionMode_SelectsPositions1To9AndSwallowsZeroAndModifiedDigits()
+    {
+        var positions = new List<int>();
+        var beginSides = new List<PaneSide>();
+        var moves = new List<int>();
+        var letters = new List<char>();
+        var confirms = 0;
+        var cancels = 0;
+        var filterTexts = new List<string>();
+        var fileCommands = new List<FileCommand>();
+
+        void Send(Key key) => TerminalApp.HandleMainWindowKeyDown(
+            key,
+            TestSettings.DefaultBindings,
+            AllCommands,
+            hasCoordinator: true,
+            () => { },
+            _ => { },
+            fileCommands.Add,
+            isSelectingDrive: true,
+            onBeginDriveSelection: beginSides.Add,
+            onMoveDriveSelection: moves.Add,
+            onConfirmDriveSelection: () => confirms++,
+            onConfirmDriveLetter: letters.Add,
+            onCancelDriveSelection: () => cancels++,
+            typeToFilter: true,
+            onFilterText: filterTexts.Add,
+            onSelectDriveByPosition: positions.Add);
+
+        // Unmodified digits 1..9 dispatch positional selection (including BaseLayoutKeyCode mapping)
+        for (var i = 1; i <= 9; i++)
+        {
+            var code = (KeyCode)((uint)KeyCode.D0 + i);
+            var key = new Key(code) { BaseLayoutKeyCode = code, AssociatedText = i.ToString() };
+            Send(key);
+            key.Handled.Should().BeTrue();
+        }
+
+        positions.Should().Equal(1, 2, 3, 4, 5, 6, 7, 8, 9);
+
+        // 0, Shift+digits, Ctrl+digits, Alt+3, AltGr+2 are swallowed without selecting or filtering
+        foreach (var blocked in new[]
+        {
+            new Key(KeyCode.D0) { BaseLayoutKeyCode = KeyCode.D0, AssociatedText = "0" },
+            new Key(KeyCode.D1 | KeyCode.ShiftMask) { BaseLayoutKeyCode = KeyCode.D1, AssociatedText = "!" },
+            new Key(KeyCode.D2 | KeyCode.CtrlMask) { BaseLayoutKeyCode = KeyCode.D2 },
+            new Key(KeyCode.D3 | KeyCode.AltMask) { BaseLayoutKeyCode = KeyCode.D3 },
+            new AltGrKey('2')
+        })
+        {
+            Send(blocked);
+            blocked.Handled.Should().BeTrue();
+        }
+
+        positions.Should().HaveCount(9);
+        filterTexts.Should().BeEmpty();
+        moves.Should().BeEmpty();
+        letters.Should().BeEmpty();
+        confirms.Should().Be(0);
+        cancels.Should().Be(0);
+        fileCommands.Should().BeEmpty();
+
+        // Alt+1 and Alt+2 still switch selector side
+        Send(new Key(KeyCode.D1 | KeyCode.AltMask));
+        Send(new Key(KeyCode.D2 | KeyCode.AltMask));
+        beginSides.Should().Equal(PaneSide.Left, PaneSide.Right);
+    }
+
+    [Fact]
+    public void HandleMainWindowKeyDown_DriveSelectionMode_RespectsRemappedConfirmAndCancelAlongsideDigits()
+    {
+        var bindings = TestSettings.WithKeybindings("""
+            {
+              "driveConfirm": "F4",
+              "driveCancel": "F8"
+            }
+            """, out var warning);
+        warning.Should().BeNull();
+
+        var positions = new List<int>();
+        var confirms = 0;
+        var cancels = 0;
+        var fileCommands = new List<FileCommand>();
+
+        void Send(Key key) => TerminalApp.HandleMainWindowKeyDown(
+            key,
+            bindings,
+            AllCommands,
+            hasCoordinator: true,
+            () => { },
+            _ => { },
+            fileCommands.Add,
+            isSelectingDrive: true,
+            onConfirmDriveSelection: () => confirms++,
+            onCancelDriveSelection: () => cancels++,
+            onSelectDriveByPosition: positions.Add);
+
+        Send(new Key(KeyCode.D2));
+        Send(new Key(KeyCode.Enter)); // old confirm no longer triggers
+        Send(new Key(KeyCode.Esc));   // old cancel no longer triggers or cancels operation
+        positions.Should().Equal(2);
+        confirms.Should().Be(0);
+        cancels.Should().Be(0);
+        fileCommands.Should().BeEmpty();
+
+        Send(new Key(KeyCode.F4));
+        Send(new Key(KeyCode.F8));
+        confirms.Should().Be(1);
+        cancels.Should().Be(1);
     }
 
     private static (int QuitCount, int HelpCount, List<NavigationCommand> Navs, List<FileCommand> Files) Dispatch(

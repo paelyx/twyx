@@ -14,7 +14,7 @@ Every Twyx shortcut is configurable under `keybindings` in `settings.json`, with
 | --- | --- |
 | `F1` | Open scrollable keyboard shortcuts help (works even when `ui.showKeyHints` is `false`) |
 | `Tab` | Switch active pane |
-| `Alt+1` / `Alt+2` | Open drive selector above the left / right pane (`←`/`→` highlight, `Enter` or drive letter opens root, `Esc` cancels) |
+| `Alt+1` / `Alt+2` | Open drive selector above the left / right pane (`←`/`→` or `1`–`9` highlight, `Enter` or drive letter opens root, `Esc` cancels) |
 | `Enter` / `Backspace` | Open file with its default Windows application or open directory (or parent when `[..]` is selected) / go to parent directory |
 | `Right` / `Left` | Expand / collapse directory branch inline |
 | `Shift+Left` | Collapse all expanded directory branches in the active pane, selecting the containing top-level folder and keeping hidden marks (clears active filter if branches are collapsed) |
@@ -44,7 +44,7 @@ Every Twyx shortcut is configurable under `keybindings` in `settings.json`, with
 
 `Ctrl+D` and `Ctrl+Shift+D` are intentionally unbound in the default pane keybindings.
 
-A horizontal drive bar sits above each pane, highlighting the active pane's current drive (for example `[C:]`) in yellow and the other pane's current drive in muted gold. Press `Alt+1` or `Alt+2` to focus the left or right drive bar. A thin border in the cursor color frames the drive letters on that side, the selected drive changes to `‹C:›`, and the file cursor disappears until you leave the selector. Use `←` / `→` and `Enter` to open a drive root, or press a drive letter directly to jump immediately—even when reselecting the current drive (for example `C:\Work` → `C:\`). Press `Esc` to cancel without changing directory or canceling an in-flight file operation. Inside subdirectories, a pinned `[..]` row appears at the top of the list for navigating to the parent directory (hidden at drive and UNC share roots).
+A horizontal drive bar sits above each pane, highlighting the active pane's current drive (for example `[C:]`) in yellow and the other pane's current drive in muted gold. Press `Alt+1` or `Alt+2` to focus the left or right drive bar. A thin border in the cursor color frames the drive letters on that side, the selected drive changes to `‹C:›`, and the file cursor disappears until you leave the selector. Use `←` / `→` or the unmodified digits `1`–`9` (built-in positional input, counted left to right from the start of the full drive list regardless of drive letters) to move the highlight without opening a folder or leaving the selector—for example, with `C: D: F:`, pressing `1` highlights `‹C:›`, `2` highlights `‹D:›`, and `3` highlights `‹F:›`. Configured drive-selector shortcuts take priority (for example `Alt+1`/`Alt+2` switch sides, and a custom binding on a digit runs that command); unbound `0`, out-of-range numbers, and modified digits leave the selection unchanged. Each digit immediately replaces the previous selection, and `←` / `→` continue from the new position. Press `Enter` to open the highlighted drive root, or press a drive letter directly to open it immediately without confirmation—even when reselecting the current drive (for example `C:\Work` → `C:\`). Press `Esc` to cancel without changing directory or canceling an in-flight file operation. Inside subdirectories, a pinned `[..]` row appears at the top of the list for navigating to the parent directory (hidden at drive and UNC share roots).
 
 ### Quick type-to-filter
 
