@@ -13,7 +13,6 @@ internal sealed class OperationCoordinator : IDisposable
 {
     private readonly IApplication _app;
     private readonly NavigationSession _session;
-    private readonly MainWindow _window;
     private readonly TerminalSettings _settings;
     private readonly IFileOperations _operations;
     private readonly IRecycleBin? _recycleBin;
@@ -22,7 +21,6 @@ internal sealed class OperationCoordinator : IDisposable
     private readonly FileOperationRunner _runner;
     private readonly ModalDialogHost _modals;
     private readonly FooterStatusController _footerStatus;
-    private readonly bool _ownsFooterStatus;
     private readonly Dictionary<long, OperationContext> _contexts = [];
 
     private bool _exitPending;
@@ -38,21 +36,20 @@ internal sealed class OperationCoordinator : IDisposable
         IFileOperations operations,
         IRecycleBin? recycleBin,
         Action<Action> post,
+        FooterStatusController footerStatus,
         IReadOnlySet<FileCommand>? availableCommands = null,
-        ModalDialogHost? modals = null,
-        FooterStatusController? footerStatus = null)
+        ModalDialogHost? modals = null)
     {
+        ArgumentNullException.ThrowIfNull(footerStatus);
         _app = app;
         _session = session;
-        _window = window;
         _settings = settings;
         _operations = operations;
         _recycleBin = recycleBin;
         _availableCommands = availableCommands ?? new HashSet<FileCommand>();
         _post = post;
+        _footerStatus = footerStatus;
         _modals = modals ?? new ModalDialogHost(window.RequestFullRedraw);
-        _ownsFooterStatus = footerStatus is null;
-        _footerStatus = footerStatus ?? new FooterStatusController(app, session, window, settings);
         _runner = new FileOperationRunner(post, HandleProgress, HandleCompleted);
     }
 
@@ -544,8 +541,6 @@ internal sealed class OperationCoordinator : IDisposable
     public void Dispose()
     {
         _disposed = true;
-        if (_ownsFooterStatus)
-            _footerStatus.Dispose();
         _runner.Dispose();
     }
 

@@ -21,10 +21,6 @@ internal sealed class KeybindingsHelpDialog : TwyxDialog
 
     protected override bool AllowHelpDialog => false;
 
-    internal ListView ListView => _list;
-    internal Button CloseButton => _closeButton;
-    internal Button? CopyPathButton => _copyPathButton;
-    internal Button? CopyNameButton => _copyNameButton;
     internal ClipboardCopyKind? SelectedCopyKind { get; private set; }
 
     internal KeybindingsHelpDialog(

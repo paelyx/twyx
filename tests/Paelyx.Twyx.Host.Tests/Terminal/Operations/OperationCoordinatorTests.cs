@@ -91,7 +91,8 @@ public class OperationCoordinatorTests
         await session.StartAsync(posted.Add, window.NavigationChanged);
         while (posted.TryTake(out var action)) action();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, bin, posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, bin, posted.Add, footer);
         coordinator.HandleCommand(command);
         posted.TryTake(out var prepared, TimeSpan.FromSeconds(5)).Should().BeTrue();
         bin.Calls.Should().BeEmpty();
@@ -135,7 +136,8 @@ public class OperationCoordinatorTests
         session.Active.IsParentSelected.Should().BeTrue();
         session.Active.SelectedEntry.Should().BeNull();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, bin, posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, bin, posted.Add, footer);
         coordinator.HandleCommand(command);
 
         posted.Should().BeEmpty();
@@ -172,7 +174,8 @@ public class OperationCoordinatorTests
         session.Active.IsParentSelected.Should().BeTrue();
         session.Active.SelectedEntry.Should().BeNull();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add, footer);
         app.Invoke(() =>
         {
             ((NamePromptDialog)app.TopRunnableView!).InputField.Text = createdName;
@@ -211,7 +214,8 @@ public class OperationCoordinatorTests
         await session.StartAsync(posted.Enqueue, window.NavigationChanged);
         while (posted.Count > 0) posted.Dequeue()();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, action => app.Invoke(action));
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, action => app.Invoke(action), footer);
 
         // Start a blocking Copy via DestinationDialog (edit to big.bi2 + Enter -> async probe confirms & launches!)
         app.Invoke(() =>
@@ -475,7 +479,8 @@ public class OperationCoordinatorTests
         while (posted.TryTake(out var action)) action();
         session.Left.Cursor.Should().BeNull();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add, footer);
         app.Invoke(() =>
         {
             ((NewFolderDialog)app.TopRunnableView!).InputField.Text = folderName;
@@ -595,7 +600,8 @@ public class OperationCoordinatorTests
         await session.StartAsync(posted.Add, window.NavigationChanged);
         while (posted.TryTake(out var action)) action();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add, footer);
         void Submit(string name)
         {
             ((NewFolderDialog)app.TopRunnableView!).InputField.Text = name;
@@ -727,8 +733,9 @@ public class OperationCoordinatorTests
         using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default)
         { App = app, Frame = new System.Drawing.Rectangle(0, 0, 80, 24) };
         await session.StartAsync(action => action(), window.NavigationChanged);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
         using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default,
-            new BlockingCopyOperations(started), null, app.Invoke);
+            new BlockingCopyOperations(started), null, app.Invoke, footer);
         app.Invoke(() =>
         {
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Backspace));
@@ -784,7 +791,8 @@ public class OperationCoordinatorTests
         await session.StartAsync(posted.Add, window.NavigationChanged);
         while (posted.TryTake(out var action)) action();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add, footer);
 
         Action? probeCallback = null;
         var helpRemainedTopAfterProbe = false;
@@ -842,7 +850,8 @@ public class OperationCoordinatorTests
         await session.StartAsync(posted.Add, window.NavigationChanged);
         while (posted.TryTake(out var action)) action();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add, footer);
 
         app.Invoke(() =>
         {
@@ -884,7 +893,8 @@ public class OperationCoordinatorTests
         await session.StartAsync(posted.Add, window.NavigationChanged);
         while (posted.TryTake(out var action)) action();
 
-        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, bin, posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, bin, posted.Add, footer);
         coordinator.HandleCommand(FileCommand.DeletePermanently);
         posted.TryTake(out var prepared, TimeSpan.FromSeconds(5)).Should().BeTrue();
 
@@ -909,8 +919,9 @@ public class OperationCoordinatorTests
         using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default)
         { App = app, Frame = new System.Drawing.Rectangle(0, 0, 80, 24) };
         await session.StartAsync(action => action(), window.NavigationChanged);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
         using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default,
-            new BlockingCopyOperations(started), null, app.Invoke);
+            new BlockingCopyOperations(started), null, app.Invoke, footer);
 
         app.Invoke(() =>
         {
@@ -970,8 +981,9 @@ public class OperationCoordinatorTests
         using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default)
         { App = app, Frame = new System.Drawing.Rectangle(0, 0, 80, 24) };
         await session.StartAsync(action => action(), window.NavigationChanged);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
         using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default,
-            new BlockingCopyOperations(started), null, app.Invoke);
+            new BlockingCopyOperations(started), null, app.Invoke, footer);
 
         app.Invoke(() =>
         {
@@ -1033,7 +1045,8 @@ public class OperationCoordinatorTests
         await session.StartAsync(posted.Add, window.NavigationChanged);
         while (posted.TryTake(out var action)) action();
 
-        var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add, footer);
         app.Invoke(() =>
         {
             ((NewFolderDialog)app.TopRunnableView!).InputField.Text = "alpha";
@@ -1064,6 +1077,7 @@ public class OperationCoordinatorTests
         window.FooterText.Should().Be("Created folder: beta");
 
         coordinator.Dispose();
+        footer.Dispose();
         time.Advance(TimeSpan.FromSeconds(5));
         app.TimedEvents?.RunTimers();
         window.FooterText.Should().Be("Created folder: beta");

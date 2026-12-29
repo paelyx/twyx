@@ -1,124 +1,222 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Paelyx.Twyx.Application.Navigation;
 
 namespace Paelyx.Twyx.Terminal.Runtime;
 
-internal sealed class WindowsClipboardWriter : IClipboardWriter
+internal sealed class WindowsClipboardWriter(
+    IWindowsClipboardNative? native = null,
+    TimeProvider? timeProvider = null) : IClipboardWriter
 {
     private const uint CfUnicodeText = 13;
     private const uint GmemMoveable = 0x0002;
     private const int ErrorAccessDenied = 5;
-    private static readonly TimeSpan BusyTimeout = TimeSpan.FromMilliseconds(240);
+    private static readonly IntPtr HwndMessage = new(-3);
     private static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(20);
 
-    public ClipboardWriteResult WriteText(string text)
+    private readonly IWindowsClipboardNative _native = native ?? Win32Native.Instance;
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+
+    public ClipboardWriteResult WriteText(string text, TimeSpan busyWait)
     {
         ArgumentNullException.ThrowIfNull(text);
-        if (!OperatingSystem.IsWindows())
+        if (!_native.IsSupported)
             return ClipboardWriteResult.Unavailable;
 
-        var openResult = TryOpenClipboard();
-        if (openResult != ClipboardWriteResult.Success)
-            return openResult;
+        if (busyWait < TimeSpan.Zero)
+            busyWait = TimeSpan.Zero;
 
+        // Allocate, populate, and unlock HGLOBAL before opening or emptying the clipboard.
+        var hGlobal = PrepareUnicodeHandle(text);
+        if (hGlobal == IntPtr.Zero)
+            return ClipboardWriteResult.Unavailable;
+
+        var transferOwnership = false;
         try
         {
-            if (!EmptyClipboard())
-                return ClassifyLastError();
-
-            var bytes = checked((text.Length + 1) * sizeof(char));
-            var hGlobal = GlobalAlloc(GmemMoveable, (nuint)bytes);
-            if (hGlobal == IntPtr.Zero)
+            // A valid owner HWND is required by OpenClipboard/EmptyClipboard/SetClipboardData.
+            var hwnd = _native.CreateOwnerWindow();
+            if (hwnd == IntPtr.Zero)
                 return ClipboardWriteResult.Unavailable;
 
-            var transferOwnership = false;
             try
             {
-                var ptr = GlobalLock(hGlobal);
-                if (ptr == IntPtr.Zero)
-                    return ClipboardWriteResult.Unavailable;
+                var openResult = TryOpenClipboard(hwnd, busyWait);
+                if (openResult != ClipboardWriteResult.Success)
+                    return openResult;
 
                 try
                 {
-                    if (text.Length > 0)
-                        Marshal.Copy(text.ToCharArray(), 0, ptr, text.Length);
+                    if (!_native.EmptyClipboard())
+                        return ClassifyError(_native.GetLastError());
 
-                    Marshal.WriteInt16(ptr, text.Length * sizeof(char), 0);
+                    if (_native.SetClipboardData(CfUnicodeText, hGlobal) == IntPtr.Zero)
+                        return ClassifyError(_native.GetLastError());
+
+                    transferOwnership = true;
+                    return ClipboardWriteResult.Success;
                 }
                 finally
                 {
-                    GlobalUnlock(hGlobal);
+                    _native.CloseClipboard();
                 }
-
-                if (SetClipboardData(CfUnicodeText, hGlobal) == IntPtr.Zero)
-                    return ClassifyLastError();
-
-                transferOwnership = true;
-                return ClipboardWriteResult.Success;
             }
             finally
             {
-                if (!transferOwnership)
-                    GlobalFree(hGlobal);
+                _native.DestroyOwnerWindow(hwnd);
             }
         }
         finally
         {
-            CloseClipboard();
+            if (!transferOwnership)
+                _native.GlobalFree(hGlobal);
         }
     }
 
-    private static ClipboardWriteResult TryOpenClipboard()
+    private IntPtr PrepareUnicodeHandle(string text)
     {
-        var stopwatch = Stopwatch.StartNew();
+        var bytes = checked((text.Length + 1) * sizeof(char));
+        var hGlobal = _native.GlobalAlloc(GmemMoveable, (nuint)bytes);
+        if (hGlobal == IntPtr.Zero)
+            return IntPtr.Zero;
+
+        var ptr = _native.GlobalLock(hGlobal);
+        if (ptr == IntPtr.Zero)
+        {
+            _native.GlobalFree(hGlobal);
+            return IntPtr.Zero;
+        }
+
+        var copied = false;
+        try
+        {
+            _native.CopyUnicodeText(ptr, text);
+            copied = true;
+        }
+        finally
+        {
+            _native.GlobalUnlock(hGlobal);
+            if (!copied)
+                _native.GlobalFree(hGlobal);
+        }
+
+        return hGlobal;
+    }
+
+    private ClipboardWriteResult TryOpenClipboard(IntPtr hwnd, TimeSpan busyWait)
+    {
+        var start = _timeProvider.GetTimestamp();
         while (true)
         {
-            if (OpenClipboard(IntPtr.Zero))
+            if (_native.OpenClipboard(hwnd))
                 return ClipboardWriteResult.Success;
 
-            var error = Marshal.GetLastWin32Error();
+            var error = _native.GetLastError();
             if (error != ErrorAccessDenied)
                 return ClipboardWriteResult.Unavailable;
 
-            var remaining = BusyTimeout - stopwatch.Elapsed;
+            var remaining = busyWait - _timeProvider.GetElapsedTime(start);
             if (remaining <= TimeSpan.Zero)
                 return ClipboardWriteResult.Busy;
 
-            Thread.Sleep(remaining < RetryDelay ? remaining : RetryDelay);
+            _native.Sleep(remaining < RetryDelay ? remaining : RetryDelay);
         }
     }
 
-    private static ClipboardWriteResult ClassifyLastError() =>
-        Marshal.GetLastWin32Error() == ErrorAccessDenied
+    private static ClipboardWriteResult ClassifyError(int error) =>
+        error == ErrorAccessDenied
             ? ClipboardWriteResult.Busy
             : ClipboardWriteResult.Unavailable;
 
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool OpenClipboard(IntPtr hWndNewOwner);
+    private sealed class Win32Native : IWindowsClipboardNative
+    {
+        public static Win32Native Instance { get; } = new();
 
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CloseClipboard();
+        public bool IsSupported => OperatingSystem.IsWindows();
 
-    [DllImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool EmptyClipboard();
+        public IntPtr GlobalAlloc(uint flags, nuint bytes) => NativeMethods.GlobalAlloc(flags, bytes);
+        public IntPtr GlobalFree(IntPtr handle) => NativeMethods.GlobalFree(handle);
+        public IntPtr GlobalLock(IntPtr handle) => NativeMethods.GlobalLock(handle);
+        public bool GlobalUnlock(IntPtr handle) => NativeMethods.GlobalUnlock(handle);
 
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+        public void CopyUnicodeText(IntPtr destination, string text)
+        {
+            if (text.Length > 0)
+                Marshal.Copy(text.ToCharArray(), 0, destination, text.Length);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr GlobalAlloc(uint uFlags, nuint dwBytes);
+            Marshal.WriteInt16(destination, text.Length * sizeof(char), 0);
+        }
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr GlobalFree(IntPtr hMem);
+        public IntPtr CreateOwnerWindow() =>
+            NativeMethods.CreateWindowExW(
+                0,
+                "STATIC",
+                "",
+                0,
+                0,
+                0,
+                0,
+                0,
+                HwndMessage,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                IntPtr.Zero);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr GlobalLock(IntPtr hMem);
+        public bool DestroyOwnerWindow(IntPtr hwnd) => NativeMethods.DestroyWindow(hwnd);
+        public bool OpenClipboard(IntPtr hwndOwner) => NativeMethods.OpenClipboard(hwndOwner);
+        public bool CloseClipboard() => NativeMethods.CloseClipboard();
+        public bool EmptyClipboard() => NativeMethods.EmptyClipboard();
+        public IntPtr SetClipboardData(uint format, IntPtr handle) => NativeMethods.SetClipboardData(format, handle);
+        public int GetLastError() => Marshal.GetLastWin32Error();
+        public void Sleep(TimeSpan delay) => Thread.Sleep(delay);
+    }
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GlobalUnlock(IntPtr hMem);
+    private static class NativeMethods
+    {
+        [DllImport("user32.dll", EntryPoint = "CreateWindowExW", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr CreateWindowExW(
+            uint dwExStyle,
+            string lpClassName,
+            string lpWindowName,
+            uint dwStyle,
+            int x,
+            int y,
+            int nWidth,
+            int nHeight,
+            IntPtr hWndParent,
+            IntPtr hMenu,
+            IntPtr hInstance,
+            IntPtr lpParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool DestroyWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool OpenClipboard(IntPtr hWndNewOwner);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool CloseClipboard();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool EmptyClipboard();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr GlobalAlloc(uint uFlags, nuint dwBytes);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr GlobalFree(IntPtr hMem);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr GlobalLock(IntPtr hMem);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GlobalUnlock(IntPtr hMem);
+    }
 }

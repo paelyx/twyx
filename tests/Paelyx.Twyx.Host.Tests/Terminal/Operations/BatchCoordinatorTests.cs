@@ -261,7 +261,8 @@ public class BatchCoordinatorTests
         await session.ExecuteAsync(NavigationCommand.MarkAll);
         session.Active.MarkCount.Should().Be(2);
 
-        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, bin, posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, bin, posted.Add, footer);
         coordinator.HandleCommand(command);
         posted.TryTake(out var prepDone, TimeSpan.FromSeconds(5)).Should().BeTrue();
 
@@ -307,7 +308,8 @@ public class BatchCoordinatorTests
         await session.ExecuteAsync(NavigationCommand.Down);
         session.Active.SelectedEntry!.Value.Entry.Name.Should().Be("b.txt");
 
-        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add, footer);
         var openedBatchDialog = false;
         app.Invoke(() =>
         {
@@ -426,7 +428,8 @@ public class BatchCoordinatorTests
         while (posted.TryTake(out var a)) a();
         await session.ExecuteAsync(NavigationCommand.MarkAll);
 
-        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add, footer);
         coordinator.HandleCommand(FileCommand.DeletePermanently);
         posted.TryTake(out var prepared, TimeSpan.FromSeconds(5)).Should().BeTrue();
 
@@ -476,7 +479,8 @@ public class BatchCoordinatorTests
         while (posted.TryTake(out var a)) a();
         await session.ExecuteAsync(NavigationCommand.MarkAll);
 
-        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add, footer);
         app.Invoke(() =>
         {
             var dlg = (BatchTransferDialog)app.TopRunnableView!;
@@ -868,7 +872,8 @@ public class BatchCoordinatorTests
             ProbeOverride = _ => PathProbeKind.Directory,
             Precheck = TransferPrecheckResult.Invalid(error)
         };
-        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add, footer);
         app.Invoke(() =>
         {
             posted.TryTake(out var validated, TimeSpan.FromSeconds(5)).Should().BeTrue();

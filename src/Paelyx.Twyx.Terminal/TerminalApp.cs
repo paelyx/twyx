@@ -68,7 +68,7 @@ public static class TerminalApp
                     footerStatus.ShowTransient(ClipboardMessageFormatter.FormatOutcome(outcome));
             });
         using var coordinator = operations is not null
-            ? new OperationCoordinator(app, session, window, settings, operations, recycleBin, action => wakeup.Post(app, action), availableCommands, modals, footerStatus)
+            ? new OperationCoordinator(app, session, window, settings, operations, recycleBin, action => wakeup.Post(app, action), footerStatus, availableCommands, modals)
             : null;
         // The session stops posting callbacks before the window and app are disposed.
         // ReSharper disable AccessToDisposedClosure

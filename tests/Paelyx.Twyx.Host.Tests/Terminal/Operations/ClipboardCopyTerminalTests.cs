@@ -8,6 +8,7 @@ using Paelyx.Twyx.Terminal.Dialogs;
 using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Operations;
 using Paelyx.Twyx.Terminal.Rendering;
+using Paelyx.Twyx.Terminal.Runtime;
 using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Input;
@@ -187,19 +188,117 @@ public class ClipboardCopyTerminalTests
         footer.ShowTransient(ClipboardMessageFormatter.FormatOutcome(new(ClipboardCopyKind.FullPath, ClipboardWriteResult.Success)));
         window.FooterText.Should().Be("Path copied");
 
-        time.Advance(TimeSpan.FromSeconds(3.1));
+        // Intermediate progress updates (e.g. 100ms spinner ticks) must NOT wipe the active transient message.
+        time.Advance(TimeSpan.FromMilliseconds(100));
         app.TimedEvents?.RunTimers();
-        window.FooterText.Should().StartWith("Copy  big.bin");
+        footer.SetProgress(progress with { BytesProcessed = 75 });
+        window.FooterText.Should().Be("Path copied");
 
-        // Failure message replaces previous status and clears back to null when no progress is active.
-        footer.SetProgress(null);
-        window.FooterText.Should().BeNull();
+        time.Advance(TimeSpan.FromSeconds(1));
+        app.TimedEvents?.RunTimers();
+        footer.SetProgress(progress with { BytesProcessed = 90 });
+        window.FooterText.Should().Be("Path copied");
+
+        // Once the 3s timer expires, the latest buffered progress is drawn.
+        time.Advance(TimeSpan.FromSeconds(2));
+        app.TimedEvents?.RunTimers();
+        window.FooterText.Should().StartWith("Copy  big.bin").And.Contain("90%");
+
+        // Operation finishing (SetProgress(null)) while a failure message is visible preserves it until timer expiry.
         footer.ShowTransient(ClipboardMessageFormatter.FormatOutcome(new(ClipboardCopyKind.Name, ClipboardWriteResult.Busy)));
+        window.FooterText.Should().Be("Clipboard is busy. Try again.");
+        footer.SetProgress(null);
         window.FooterText.Should().Be("Clipboard is busy. Try again.");
 
         time.Advance(TimeSpan.FromSeconds(3.1));
         app.TimedEvents?.RunTimers();
         window.FooterText.Should().BeNull();
+    }
+
+    [Fact]
+    public void WindowsClipboardWriter_PreparesBufferBeforeOpeningWithValidOwnerHwnd()
+    {
+        var native = new FakeWindowsClipboardNative();
+        var writer = new WindowsClipboardWriter(native);
+
+        writer.WriteText(@"C:\Мои отчёты\Итог.v2.XLSX", TimeSpan.FromMilliseconds(100))
+            .Should().Be(ClipboardWriteResult.Success);
+
+        native.Calls.Should().Equal(
+            "GlobalAlloc",
+            "GlobalLock",
+            "CopyUnicodeText",
+            "GlobalUnlock",
+            "CreateOwnerWindow",
+            "OpenClipboard:owner",
+            "EmptyClipboard",
+            "SetClipboardData:13",
+            "CloseClipboard",
+            "DestroyOwnerWindow");
+        native.CopiedText.Should().Be(@"C:\Мои отчёты\Итог.v2.XLSX");
+        native.FreedHandles.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("GlobalAlloc")]
+    [InlineData("GlobalLock")]
+    [InlineData("CreateOwnerWindow")]
+    public void WindowsClipboardWriter_DoesNotEmptyClipboardWhenPreparationOrOwnerWindowFails(string failAt)
+    {
+        var native = new FakeWindowsClipboardNative { FailAt = failAt };
+        var writer = new WindowsClipboardWriter(native);
+
+        writer.WriteText("report.txt", TimeSpan.FromMilliseconds(100))
+            .Should().Be(ClipboardWriteResult.Unavailable);
+
+        native.Calls.Should().NotContain("EmptyClipboard");
+        native.Calls.Should().NotContain("OpenClipboard:owner");
+        if (failAt != "GlobalAlloc")
+            native.FreedHandles.Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData(5, ClipboardWriteResult.Busy)]
+    [InlineData(87, ClipboardWriteResult.Unavailable)]
+    public void WindowsClipboardWriter_FreesBufferAndClassifiesSetClipboardDataError(int win32Error, ClipboardWriteResult expected)
+    {
+        var native = new FakeWindowsClipboardNative { FailAt = "SetClipboardData", LastError = win32Error };
+        var writer = new WindowsClipboardWriter(native);
+
+        writer.WriteText("report.txt", TimeSpan.FromMilliseconds(100))
+            .Should().Be(expected);
+
+        native.FreedHandles.Should().ContainSingle();
+        native.Calls.Should().ContainInOrder("EmptyClipboard", "SetClipboardData:13", "CloseClipboard", "DestroyOwnerWindow");
+    }
+
+    [Fact]
+    public void WindowsClipboardWriter_RetriesBusyOpenClipboardWithinBudgetAndStopsOnOtherErrors()
+    {
+        var time = new ManualTimeProvider();
+        var busyNative = new FakeWindowsClipboardNative
+        {
+            FailAt = "OpenClipboard",
+            LastError = 5,
+            OnSleep = delay => time.Advance(delay)
+        };
+        var busyWriter = new WindowsClipboardWriter(busyNative, time);
+
+        busyWriter.WriteText("report.txt", TimeSpan.FromMilliseconds(50))
+            .Should().Be(ClipboardWriteResult.Busy);
+
+        busyNative.Calls.Should().NotContain("EmptyClipboard");
+        busyNative.FreedHandles.Should().ContainSingle();
+        busyNative.TotalSlept.Should().Be(TimeSpan.FromMilliseconds(50));
+
+        var errorNative = new FakeWindowsClipboardNative { FailAt = "OpenClipboard", LastError = 87 };
+        var errorWriter = new WindowsClipboardWriter(errorNative, time);
+
+        errorWriter.WriteText("report.txt", TimeSpan.FromMilliseconds(50))
+            .Should().Be(ClipboardWriteResult.Unavailable);
+
+        errorNative.TotalSlept.Should().Be(TimeSpan.Zero);
+        errorNative.FreedHandles.Should().ContainSingle();
     }
 
     [Fact]
@@ -241,4 +340,104 @@ public class ClipboardCopyTerminalTests
     private static string FormatHints(CommandKeyBindings bindings, IReadOnlySet<FileCommand> available, int width) =>
         string.Concat(KeyHintsFormatter.Format(bindings, available, width, InputContext.Pane)
             .Select(hint => $"{new string(' ', hint.Gap)}{hint.Key} {hint.Label}"));
+
+    private sealed class FakeWindowsClipboardNative : IWindowsClipboardNative
+    {
+        private static readonly IntPtr FakeHandle = new(0x100);
+        private static readonly IntPtr FakePointer = new(0x200);
+        private static readonly IntPtr FakeOwner = new(0x300);
+
+        public bool IsSupported => true;
+        public string? FailAt { get; init; }
+        public int LastError { get; init; }
+        public Action<TimeSpan>? OnSleep { get; init; }
+        public List<string> Calls { get; } = [];
+        public List<IntPtr> FreedHandles { get; } = [];
+        public string? CopiedText { get; private set; }
+        public TimeSpan TotalSlept { get; private set; }
+
+        public IntPtr GlobalAlloc(uint flags, nuint bytes)
+        {
+            Calls.Add("GlobalAlloc");
+            return FailAt == "GlobalAlloc" ? IntPtr.Zero : FakeHandle;
+        }
+
+        public IntPtr GlobalFree(IntPtr handle)
+        {
+            FreedHandles.Add(handle);
+            Calls.Add("GlobalFree");
+            return IntPtr.Zero;
+        }
+
+        public IntPtr GlobalLock(IntPtr handle)
+        {
+            Calls.Add("GlobalLock");
+            return FailAt == "GlobalLock" ? IntPtr.Zero : FakePointer;
+        }
+
+        public bool GlobalUnlock(IntPtr handle)
+        {
+            Calls.Add("GlobalUnlock");
+            return true;
+        }
+
+        public void CopyUnicodeText(IntPtr destination, string text)
+        {
+            Calls.Add("CopyUnicodeText");
+            CopiedText = text;
+        }
+
+        public IntPtr CreateOwnerWindow()
+        {
+            Calls.Add("CreateOwnerWindow");
+            return FailAt == "CreateOwnerWindow" ? IntPtr.Zero : FakeOwner;
+        }
+
+        public bool DestroyOwnerWindow(IntPtr hwnd)
+        {
+            Calls.Add("DestroyOwnerWindow");
+            return hwnd == FakeOwner;
+        }
+
+        public bool OpenClipboard(IntPtr hwndOwner)
+        {
+            Calls.Add(hwndOwner == FakeOwner ? "OpenClipboard:owner" : $"OpenClipboard:{hwndOwner}");
+            return FailAt != "OpenClipboard" && hwndOwner == FakeOwner;
+        }
+
+        public bool CloseClipboard()
+        {
+            Calls.Add("CloseClipboard");
+            return true;
+        }
+
+        public bool EmptyClipboard()
+        {
+            Calls.Add("EmptyClipboard");
+            return FailAt != "EmptyClipboard";
+        }
+
+        public IntPtr SetClipboardData(uint format, IntPtr handle)
+        {
+            Calls.Add($"SetClipboardData:{format}");
+            return FailAt == "SetClipboardData" ? IntPtr.Zero : handle;
+        }
+
+        public int GetLastError() => LastError;
+
+        public void Sleep(TimeSpan delay)
+        {
+            TotalSlept += delay;
+            OnSleep?.Invoke(delay);
+        }
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+        public void Advance(TimeSpan delta) => Interlocked.Add(ref _ticks, delta.Ticks);
+    }
 }

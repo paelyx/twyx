@@ -39,7 +39,9 @@ internal sealed class FooterStatusController : IDisposable
             return;
 
         _latestProgress = progress;
-        ClearTimer();
+        if (_statusTimeout is not null)
+            return;
+
         DrawProgress();
     }
 

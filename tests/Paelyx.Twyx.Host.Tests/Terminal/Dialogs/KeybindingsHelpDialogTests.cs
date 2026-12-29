@@ -178,8 +178,8 @@ public class KeybindingsHelpDialogTests
         app.Invoke(() =>
         {
             var dialog = (KeybindingsHelpDialog)app.TopRunnableView!;
-            dialog.ListView.HasFocus.Should().BeTrue();
-            dialog.ListView.SelectedItem.Should().Be(0);
+            ListOf(dialog).HasFocus.Should().BeTrue();
+            ListOf(dialog).SelectedItem.Should().Be(0);
 
             // Pressing showKeybindings (F4) inside Help must NOT reopen another Help dialog
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.F4));
@@ -187,16 +187,16 @@ public class KeybindingsHelpDialogTests
 
             // Remapped scroll keys work; old Down/Ctrl+N do nothing
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorDown));
-            dialog.ListView.SelectedItem.Should().Be(0);
+            ListOf(dialog).SelectedItem.Should().Be(0);
 
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.J));
-            selectedAfterMove = dialog.ListView.SelectedItem!.Value;
+            selectedAfterMove = ListOf(dialog).SelectedItem!.Value;
 
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.G));
-            selectedAfterEnd = dialog.ListView.SelectedItem!.Value;
+            selectedAfterEnd = ListOf(dialog).SelectedItem!.Value;
 
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.K));
-            dialog.ListView.SelectedItem.Should().Be(selectedAfterEnd - 1);
+            ListOf(dialog).SelectedItem.Should().Be(selectedAfterEnd - 1);
 
             // Old Esc no longer closes Help
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
@@ -472,12 +472,12 @@ public class KeybindingsHelpDialogTests
 
             if (phase == 0)
             {
-                var source = dialog.ListView.Source!.ToList();
+                var source = ListOf(dialog).Source!.ToList();
                 var targetIndex = Enumerable.Range(0, source.Count)
                     .First(i => (source[i]?.ToString() ?? "").Contains("Open drive D:", StringComparison.Ordinal));
                 for (var i = 0; i < targetIndex; i++)
                     app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorDown));
-                dialog.ListView.SelectedItem.Should().Be(targetIndex);
+                ListOf(dialog).SelectedItem.Should().Be(targetIndex);
                 (source[targetIndex]?.ToString() ?? "").Should().Contain("Open drive D:");
 
                 app.Driver!.SetScreenSize(40, 12);
@@ -493,24 +493,24 @@ public class KeybindingsHelpDialogTests
                 dialog.Frame.Bottom.Should().BeLessThanOrEqualTo(12);
                 dialog.Frame.Width.Should().BeLessThanOrEqualTo(40);
                 dialog.Frame.Height.Should().BeLessThanOrEqualTo(12);
-                dialog.CloseButton.FrameToScreen().Bottom.Should().BeLessThanOrEqualTo(12);
-                dialog.CloseButton.FrameToScreen().Right.Should().BeLessThanOrEqualTo(40);
+                CloseOf(dialog).FrameToScreen().Bottom.Should().BeLessThanOrEqualTo(12);
+                CloseOf(dialog).FrameToScreen().Right.Should().BeLessThanOrEqualTo(40);
 
-                var listWidth = dialog.ListView.Viewport.Width;
+                var listWidth = ListOf(dialog).Viewport.Width;
                 listWidth.Should().BePositive();
-                var source = dialog.ListView.Source!.ToList();
+                var source = ListOf(dialog).Source!.ToList();
                 for (var i = 0; i < source.Count; i++)
                 {
                     var text = source[i]?.ToString() ?? "";
                     TerminalText.MeasureColumns(text).Should().BeLessThanOrEqualTo(listWidth);
                 }
 
-                dialog.ListView.SelectedItem.Should().HaveValue();
-                var shrunkSelected = dialog.ListView.SelectedItem!.Value;
+                ListOf(dialog).SelectedItem.Should().HaveValue();
+                var shrunkSelected = ListOf(dialog).SelectedItem!.Value;
                 (source[shrunkSelected]?.ToString() ?? "").Should().Contain("Open drive D:");
                 shrunkSelected.Should().BeInRange(
-                    dialog.ListView.Viewport.Y,
-                    dialog.ListView.Viewport.Y + dialog.ListView.Viewport.Height - 1);
+                    ListOf(dialog).Viewport.Y,
+                    ListOf(dialog).Viewport.Y + ListOf(dialog).Viewport.Height - 1);
                 shrinkChecked = true;
 
                 app.Driver!.SetScreenSize(100, 30);
@@ -526,13 +526,13 @@ public class KeybindingsHelpDialogTests
                 dialog.Frame.Bottom.Should().BeLessThanOrEqualTo(30);
                 dialog.Frame.Width.Should().BeGreaterThan(36);
                 dialog.Frame.Height.Should().BeGreaterThan(10);
-                dialog.ListView.SelectedItem.Should().HaveValue();
-                var expandedSelected = dialog.ListView.SelectedItem!.Value;
-                var expandedSource = dialog.ListView.Source!.ToList();
+                ListOf(dialog).SelectedItem.Should().HaveValue();
+                var expandedSelected = ListOf(dialog).SelectedItem!.Value;
+                var expandedSource = ListOf(dialog).Source!.ToList();
                 (expandedSource[expandedSelected]?.ToString() ?? "").Should().Contain("Open drive D:");
                 expandedSelected.Should().BeInRange(
-                    dialog.ListView.Viewport.Y,
-                    dialog.ListView.Viewport.Y + dialog.ListView.Viewport.Height - 1);
+                    ListOf(dialog).Viewport.Y,
+                    ListOf(dialog).Viewport.Y + ListOf(dialog).Viewport.Height - 1);
                 expandChecked = true;
 
                 app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
@@ -642,11 +642,11 @@ public class KeybindingsHelpDialogTests
         app.Invoke(() =>
         {
             var dialog = (KeybindingsHelpDialog)app.TopRunnableView!;
-            dialog.ListView.SelectedItem.Should().Be(0);
+            ListOf(dialog).SelectedItem.Should().Be(0);
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorDown | KeyCode.ShiftMask));
-            selectedAfterShiftDown = dialog.ListView.SelectedItem!.Value;
+            selectedAfterShiftDown = ListOf(dialog).SelectedItem!.Value;
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorUp | KeyCode.ShiftMask));
-            selectedAfterShiftUp = dialog.ListView.SelectedItem!.Value;
+            selectedAfterShiftUp = ListOf(dialog).SelectedItem!.Value;
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
         });
         KeybindingsHelpDialog.Show(app, hiddenHintsSettings, AllCommands);
@@ -693,10 +693,8 @@ public class KeybindingsHelpDialogTests
         app.Invoke(() =>
         {
             var dialog = (KeybindingsHelpDialog)app.TopRunnableView!;
-            dialog.CopyPathButton.Should().NotBeNull();
-            dialog.CopyNameButton.Should().NotBeNull();
-            dialog.CopyPathButton!.Text.Should().Be("Copy path");
-            dialog.CopyNameButton!.Text.Should().Be("Copy name");
+            CopyPathOf(dialog).Should().NotBeNull().And.Match<Button>(b => b.Text == "Copy path");
+            CopyNameOf(dialog).Should().NotBeNull().And.Match<Button>(b => b.Text == "Copy name");
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
         });
         KeybindingsHelpDialog.Show(app, TestSettings.Default, AllCommands, offerCopyPath: true, offerCopyName: true)
@@ -706,7 +704,7 @@ public class KeybindingsHelpDialogTests
         app.Invoke(() =>
         {
             var dialog = (KeybindingsHelpDialog)app.TopRunnableView!;
-            dialog.ListView.HasFocus.Should().BeTrue();
+            ListOf(dialog).HasFocus.Should().BeTrue();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
         });
         KeybindingsHelpDialog.Show(app, TestSettings.Default, AllCommands, offerCopyPath: true, offerCopyName: true)
@@ -717,9 +715,9 @@ public class KeybindingsHelpDialogTests
         {
             var dialog = (KeybindingsHelpDialog)app.TopRunnableView!;
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
-            dialog.CloseButton.HasFocus.Should().BeTrue();
+            CloseOf(dialog).HasFocus.Should().BeTrue();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
-            dialog.CopyPathButton!.HasFocus.Should().BeTrue();
+            CopyPathOf(dialog)!.HasFocus.Should().BeTrue();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
         });
         KeybindingsHelpDialog.Show(app, TestSettings.Default, AllCommands, offerCopyPath: true, offerCopyName: true)
@@ -732,11 +730,11 @@ public class KeybindingsHelpDialogTests
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
-            dialog.CopyNameButton!.HasFocus.Should().BeTrue();
+            CopyNameOf(dialog)!.HasFocus.Should().BeTrue();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorLeft));
-            dialog.CopyPathButton!.HasFocus.Should().BeTrue();
+            CopyPathOf(dialog)!.HasFocus.Should().BeTrue();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
-            dialog.CopyNameButton!.HasFocus.Should().BeTrue();
+            CopyNameOf(dialog)!.HasFocus.Should().BeTrue();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
         });
         KeybindingsHelpDialog.Show(app, TestSettings.Default, AllCommands, offerCopyPath: true, offerCopyName: true)
@@ -752,8 +750,8 @@ public class KeybindingsHelpDialogTests
         app.Invoke(() =>
         {
             var dialog = (KeybindingsHelpDialog)app.TopRunnableView!;
-            dialog.CopyPathButton.Should().BeNull();
-            dialog.CopyNameButton.Should().BeNull();
+            CopyPathOf(dialog).Should().BeNull();
+            CopyNameOf(dialog).Should().BeNull();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
         });
         KeybindingsHelpDialog.Show(app, TestSettings.Default, AllCommands).Should().BeNull();
@@ -761,11 +759,11 @@ public class KeybindingsHelpDialogTests
         app.Invoke(() =>
         {
             var dialog = (KeybindingsHelpDialog)app.TopRunnableView!;
-            dialog.CopyPathButton.Should().BeNull();
-            dialog.CopyNameButton.Should().NotBeNull();
+            CopyPathOf(dialog).Should().BeNull();
+            CopyNameOf(dialog).Should().NotBeNull();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
-            dialog.CopyNameButton!.HasFocus.Should().BeTrue();
+            CopyNameOf(dialog)!.HasFocus.Should().BeTrue();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
         });
         KeybindingsHelpDialog.Show(app, TestSettings.Default, AllCommands, offerCopyPath: false, offerCopyName: true)
@@ -788,14 +786,16 @@ public class KeybindingsHelpDialogTests
 
             if (phase == 0)
             {
-                dialog.CopyPathButton!.Visible.Should().BeTrue();
-                dialog.CopyNameButton!.Visible.Should().BeTrue();
-                dialog.CopyPathButton.Text.Should().Be("Path");
-                dialog.CopyNameButton.Text.Should().Be("Name");
-                dialog.CloseButton.FrameToScreen().Right.Should().BeLessThanOrEqualTo(40);
-                dialog.CopyPathButton.FrameToScreen().Right.Should().BeLessThanOrEqualTo(40);
-                dialog.CopyNameButton.FrameToScreen().Right.Should().BeLessThanOrEqualTo(40);
-                dialog.CopyNameButton.SetFocus();
+                var copyPath = CopyPathOf(dialog)!;
+                var copyName = CopyNameOf(dialog)!;
+                copyPath.Visible.Should().BeTrue();
+                copyName.Visible.Should().BeTrue();
+                copyPath.Text.Should().Be("Path");
+                copyName.Text.Should().Be("Name");
+                CloseOf(dialog).FrameToScreen().Right.Should().BeLessThanOrEqualTo(40);
+                copyPath.FrameToScreen().Right.Should().BeLessThanOrEqualTo(40);
+                copyName.FrameToScreen().Right.Should().BeLessThanOrEqualTo(40);
+                copyName.SetFocus();
                 checkedShortLabels = true;
 
                 app.Driver!.SetScreenSize(28, 12);
@@ -805,11 +805,11 @@ public class KeybindingsHelpDialogTests
 
             if (phase == 1)
             {
-                dialog.CopyPathButton!.Visible.Should().BeFalse();
-                dialog.CopyNameButton!.Visible.Should().BeFalse();
-                dialog.CloseButton.Visible.Should().BeTrue();
-                dialog.CloseButton.HasFocus.Should().BeTrue();
-                dialog.CloseButton.FrameToScreen().Right.Should().BeLessThanOrEqualTo(28);
+                CopyPathOf(dialog)!.Visible.Should().BeFalse();
+                CopyNameOf(dialog)!.Visible.Should().BeFalse();
+                CloseOf(dialog).Visible.Should().BeTrue();
+                CloseOf(dialog).HasFocus.Should().BeTrue();
+                CloseOf(dialog).FrameToScreen().Right.Should().BeLessThanOrEqualTo(28);
                 checkedHiddenOnUltraNarrow = true;
 
                 app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
@@ -823,6 +823,18 @@ public class KeybindingsHelpDialogTests
         checkedShortLabels.Should().BeTrue();
         checkedHiddenOnUltraNarrow.Should().BeTrue();
     }
+
+    private static ListView ListOf(KeybindingsHelpDialog dialog) =>
+        dialog.SubViews.OfType<ListView>().Single();
+
+    private static Button CloseOf(KeybindingsHelpDialog dialog) =>
+        dialog.Buttons[0];
+
+    private static Button? CopyPathOf(KeybindingsHelpDialog dialog) =>
+        dialog.Buttons.FirstOrDefault(static button => button.Text is "Copy path" or "Path");
+
+    private static Button? CopyNameOf(KeybindingsHelpDialog dialog) =>
+        dialog.Buttons.FirstOrDefault(static button => button.Text is "Copy name" or "Name");
 
     private static IApplication CreateApp() =>
         CreateAppImpl();

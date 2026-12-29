@@ -259,7 +259,7 @@ public class EntryClipboardCopyTests
     }
 
     [Fact]
-    public void Runner_DisposeDropsQueuedRequestsAndSuppressesLateCompletion()
+    public async Task Runner_DisposeDropsQueuedRequestsAndSuppressesLateCompletion()
     {
         var started = new ManualResetEventSlim();
         var release = new ManualResetEventSlim();
@@ -274,14 +274,26 @@ public class EntryClipboardCopyTests
         };
         var posted = new ConcurrentQueue<Action>();
         var completed = 0;
+        Task? workerTask = null;
 
-        var runner = new ClipboardCopyRunner(writer, posted.Enqueue, _ => completed++);
+        var runner = new ClipboardCopyRunner(
+            writer,
+            posted.Enqueue,
+            _ => completed++,
+            schedule: action =>
+            {
+                workerTask = Task.Run(action);
+                return workerTask;
+            });
+
         runner.Enqueue(new ClipboardCopyRequest(ClipboardCopyKind.FullPath, @"C:\One.txt")).Should().BeTrue();
         started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
         runner.Enqueue(new ClipboardCopyRequest(ClipboardCopyKind.Name, "Two.txt")).Should().BeTrue();
 
         runner.Dispose();
         release.Set();
+        workerTask.Should().NotBeNull();
+        await workerTask!.WaitAsync(TimeSpan.FromSeconds(5));
 
         // Subsequent enqueues are ignored.
         runner.Enqueue(new ClipboardCopyRequest(ClipboardCopyKind.Name, "Three.txt")).Should().BeFalse();
@@ -292,6 +304,102 @@ public class EntryClipboardCopyTests
 
         completed.Should().Be(0);
         writer.WriteCount.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Runner_CallbackPostedBeforeDisposeDoesNotRunAfterDispose()
+    {
+        var writer = new FakeClipboardWriter("original");
+        var posted = new BlockingCollection<Action>();
+        var completed = 0;
+        Task? workerTask = null;
+
+        var runner = new ClipboardCopyRunner(
+            writer,
+            posted.Add,
+            _ => completed++,
+            schedule: action =>
+            {
+                workerTask = Task.Run(action);
+                return workerTask;
+            });
+
+        runner.Enqueue(new ClipboardCopyRequest(ClipboardCopyKind.FullPath, @"C:\One.txt")).Should().BeTrue();
+        posted.TryTake(out var callback, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        await workerTask!.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Dispose AFTER the UI callback was already posted, BEFORE it executes.
+        runner.Dispose();
+        var act = () => callback!();
+        act.Should().NotThrow();
+        completed.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Runner_SharesRetryBudgetAcrossQueuedRequestsAndSkipsExpiredItems()
+    {
+        var time = new ManualTimeProvider();
+        var started = new ManualResetEventSlim();
+        var releaseFirst = new ManualResetEventSlim();
+        var call = 0;
+        var writer = new FakeClipboardWriter("initial")
+        {
+            OnWrite = _ =>
+            {
+                var idx = Interlocked.Increment(ref call);
+                if (idx == 1)
+                {
+                    started.Set();
+                    releaseFirst.Wait(TimeSpan.FromSeconds(5));
+                    return ClipboardWriteResult.Busy;
+                }
+
+                return ClipboardWriteResult.Success;
+            }
+        };
+        var posted = new BlockingCollection<Action>();
+        var outcomes = new ConcurrentQueue<ClipboardCopyOutcome>();
+        Task? workerTask = null;
+
+        using var runner = new ClipboardCopyRunner(
+            writer,
+            posted.Add,
+            outcomes.Enqueue,
+            schedule: action =>
+            {
+                workerTask = Task.Run(action);
+                return workerTask;
+            },
+            timeProvider: time,
+            busyTimeout: TimeSpan.FromMilliseconds(240));
+
+        // First request starts at t=0ms with full 240ms budget.
+        runner.Enqueue(new ClipboardCopyRequest(ClipboardCopyKind.FullPath, @"C:\One.txt")).Should().BeTrue();
+        started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+        // Second request enqueued at t=100ms, third enqueued at t=150ms.
+        time.Advance(TimeSpan.FromMilliseconds(100));
+        runner.Enqueue(new ClipboardCopyRequest(ClipboardCopyKind.Name, "Two.txt")).Should().BeTrue();
+        time.Advance(TimeSpan.FromMilliseconds(50));
+        runner.Enqueue(new ClipboardCopyRequest(ClipboardCopyKind.Name, "Three.txt")).Should().BeTrue();
+
+        // First request finishes at t=360ms: Two.txt waited 260ms (expired -> skipped!), Three.txt waited 210ms (30ms left!).
+        time.Advance(TimeSpan.FromMilliseconds(210));
+        releaseFirst.Set();
+        await workerTask!.WaitAsync(TimeSpan.FromSeconds(5));
+
+        for (var i = 0; i < 3; i++)
+        {
+            posted.TryTake(out var callback, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            callback!();
+        }
+
+        writer.Writes.Should().Equal(@"C:\One.txt", "Three.txt");
+        writer.BusyWaits.Should().Equal(TimeSpan.FromMilliseconds(240), TimeSpan.FromMilliseconds(30));
+        outcomes.Should().Equal(
+            new ClipboardCopyOutcome(ClipboardCopyKind.FullPath, ClipboardWriteResult.Busy),
+            new ClipboardCopyOutcome(ClipboardCopyKind.Name, ClipboardWriteResult.Busy),
+            new ClipboardCopyOutcome(ClipboardCopyKind.Name, ClipboardWriteResult.Success));
     }
 
     [Fact]
@@ -326,16 +434,27 @@ public class EntryClipboardCopyTests
         public string CurrentText { get; private set; } = initial;
         public int WriteCount { get; private set; }
         public List<string> Writes { get; } = [];
+        public List<TimeSpan> BusyWaits { get; } = [];
         public Func<string, ClipboardWriteResult>? OnWrite { get; set; }
 
-        public ClipboardWriteResult WriteText(string text)
+        public ClipboardWriteResult WriteText(string text, TimeSpan busyWait)
         {
             WriteCount++;
             Writes.Add(text);
+            BusyWaits.Add(busyWait);
             var result = OnWrite?.Invoke(text) ?? ClipboardWriteResult.Success;
             if (result == ClipboardWriteResult.Success)
                 CurrentText = text;
             return result;
         }
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+        public void Advance(TimeSpan delta) => Interlocked.Add(ref _ticks, delta.Ticks);
     }
 }
