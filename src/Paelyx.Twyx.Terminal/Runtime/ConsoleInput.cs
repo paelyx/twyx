@@ -58,8 +58,15 @@ internal sealed class ConsoleInput(IInput<InputRecord> input, Action wake) : IIn
             WaitHandle[] handles = [token.WaitHandle, ready];
             while (WaitHandle.WaitAny(handles) == 1)
             {
-                foreach (var record in read().Span)
+                foreach (var inputRecord in read().Span)
                 {
+                    var record = inputRecord;
+                    // A physical Esc already has a virtual key. Let only raw ANSI
+                    // sequences start the parser's escape timeout and consume more input.
+                    if (record.EventType == WindowsConsole.EventType.Key &&
+                        record.KeyEvent is { bKeyDown: true, wVirtualKeyCode: VK.ESCAPE, UnicodeChar: '\e' })
+                        record.KeyEvent.UnicodeChar = '\0';
+
                     // Windows can combine auto-repeats. Terminal.Gui dispatches once per record.
                     if (record.EventType == WindowsConsole.EventType.Key && record.KeyEvent is { bKeyDown: true, wRepeatCount: > 1 })
                     {

@@ -274,16 +274,40 @@ public class TerminalLoopTests
     }
 
     [Fact]
-    public void ConsoleOutput_KeepsWindowsKeyEventsAndBalancesKeyboardModeOnExit()
+    public void ConsoleOutput_LeavesTheShellKeyboardModeUntouched()
     {
         var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }, TerminalTheme.Default));
         using var output = factory.CreateOutput();
 
         output.Write(EscSeqUtils.CSI_EnableKittyKeyboardFlags(EscSeqUtils.KittyKeyboardRequestedFlags));
+        output.Write("\e[?u");
         output.Write(EscSeqUtils.CSI_DisableKittyKeyboardFlags);
 
-        output.GetLastOutput().Should().Be(
-            EscSeqUtils.CSI_EnableKittyKeyboardFlags(KittyKeyboardFlags.None) + EscSeqUtils.CSI_DisableKittyKeyboardFlags);
+        output.GetLastOutput().Should().Be("\e[?u");
+    }
+
+    [Theory]
+    [InlineData(VK.ESCAPE, "\e")]
+    [InlineData((VK)0, "\e[27;1u")]
+    public void Pump_EscapeCancelsDriveSelectionBeforeTheNextKeyInTheSameBatch(VK keyCode, string sequence)
+    {
+        using var cancel = new CancellationTokenSource();
+        using var ready = new AutoResetEvent(true);
+        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }, TerminalTheme.Default));
+        using var output = factory.CreateOutput();
+        var queue = new ConcurrentQueue<InputRecord>();
+        var processor = factory.CreateInputProcessor(queue, new SystemTimeProvider());
+        var commands = new List<MainWindowKeyResolution>();
+        processor.KeyDown += (_, key) => commands.Add(
+            Resolve(key, TestSettings.DefaultBindings, isSelectingDrive: commands.Count == 0));
+        InputRecord[] batch = [.. sequence.Select(character => KeyDown(keyCode, character)), KeyDown(VK.DOWN)];
+
+        ConsoleInput.Pump(ready, () => batch, () => { }, queue, cancel.Cancel, cancel.Token);
+        processor.ProcessQueue();
+
+        commands.Should().Equal(
+            new MainWindowKeyResolution(MainWindowResolutionKind.CancelDriveSelection),
+            new MainWindowKeyResolution(MainWindowResolutionKind.Navigation, Navigation: NavigationCommand.Down));
     }
 
     [Fact]

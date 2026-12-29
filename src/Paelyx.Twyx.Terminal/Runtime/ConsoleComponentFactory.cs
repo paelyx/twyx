@@ -48,6 +48,10 @@ internal sealed class ConsoleComponentFactory(Action wake, TerminalTheme theme) 
 
         public Key ToKey(InputRecord record)
         {
+            // ConsoleInput hides the character from the ANSI parser for a native Esc.
+            if (record.KeyEvent is { wVirtualKeyCode: VK.ESCAPE, UnicodeChar: '\0' })
+                record.KeyEvent.UnicodeChar = '\e';
+
             var input = record.KeyEvent;
             if (char.IsControl(input.UnicodeChar) || char.IsSurrogate(input.UnicodeChar))
                 return windows.ToKey(record);
