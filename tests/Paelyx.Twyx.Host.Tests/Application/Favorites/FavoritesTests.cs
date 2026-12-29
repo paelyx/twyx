@@ -202,9 +202,31 @@ public class FavoritesTests
     [InlineData(@"//server/share/./a/..", @"\\server\share")]
     [InlineData(@"c:/", @"C:\")]
     [InlineData(@"C:\a\..", @"C:\")]
-    public void AreSamePath_TreatsEquivalentRootsAndUncPathsAsEqual(string left, string right)
+    public void ListState_TreatsEquivalentRootsAndUncPathsAsEqual(string left, string right)
     {
-        FavoriteTargetResolver.AreSamePath(left, right).Should().BeTrue();
+        var added = FavoriteListState.Add([], left);
+        added.Changed.Should().BeTrue();
+        FavoriteListState.FindIndexByPath(added.Favorites, right).Should().Be(0);
+
+        var duplicate = FavoriteListState.Add(added.Favorites, right);
+        duplicate.Changed.Should().BeFalse();
+        duplicate.Error.Should().Be(FavoriteError.AlreadyExists);
+    }
+
+    [Theory]
+    [InlineData("foo\u2028bar", "foo bar")]
+    [InlineData("foo\u2029bar", "foo bar")]
+    [InlineData("foo\u0085bar", "foo bar")]
+    [InlineData("\u00A0", @"C:\parent\" + "\u00A0")]
+    public void Add_SanitizesUnsafeDirectoryNamesIntoValidSingleLineLabelsAndPreservesPath(string segment, string expectedName)
+    {
+        var path = $@"C:\parent\{segment}";
+        var added = FavoriteListState.Add([], path);
+
+        added.Changed.Should().BeTrue();
+        added.Error.Should().BeNull();
+        added.Entry.Should().Be(new Favorite(expectedName, path));
+        FavoriteNameValidator.Validate(added.Entry!.Name).Should().BeNull();
     }
 
     [Theory]
@@ -234,9 +256,11 @@ public class FavoritesTests
         runner.EnqueueAdd(@"c:/TEMP/", outcomes.Add);
         runner.EnqueueRename(@"C:\temp", "temp", outcomes.Add);
         runner.EnqueueRename(@"C:\temp", "Custom", outcomes.Add);
-        await runner.WaitForPendingAsync().WaitAsync(TimeSpan.FromSeconds(5));
-        while (posted.TryTake(out var cb))
-            cb();
+        using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+        {
+            while (outcomes.Count < 5)
+                posted.Take(cts.Token)();
+        }
 
         store.LoadCalls.Should().Be(1);
         store.SaveCalls.Should().Be(2);
@@ -252,8 +276,8 @@ public class FavoritesTests
         // Save error preserves prior in-memory snapshot.
         store.NextSaveResult = new(FavoriteError.IoError, "Disk full");
         runner.EnqueueRename(@"C:\temp", "Lost", outcomes.Add);
-        await runner.WaitForPendingAsync().WaitAsync(TimeSpan.FromSeconds(5));
-        posted.Take()();
+        using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            posted.Take(cts.Token)();
         outcomes[^1].Error.Should().Be(FavoriteError.IoError);
         outcomes[^1].Favorites.Should().Equal(new Favorite("Custom", @"C:\temp"));
 
@@ -289,24 +313,67 @@ public class FavoritesTests
         var outcomes = new List<FavoriteMutationOutcome>();
         using var runner = new FavoritesRunner(store, action => action());
 
-        runner.EnqueueAdd(@"C:\temp", outcomes.Add);
-        await runner.WaitForPendingAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var firstDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.EnqueueAdd(@"C:\temp", outcome =>
+        {
+            outcomes.Add(outcome);
+            firstDone.SetResult();
+        });
+        await firstDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
         outcomes.Single().Error.Should().Be(FavoriteError.CorruptData);
         store.SaveCalls.Should().Be(0);
 
         // User fixes the file externally and retries via Load.
         store.NextLoadResult = null;
-        runner.EnqueueLoad(forceReload: true, outcomes.Add);
-        await runner.WaitForPendingAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var retryDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.EnqueueLoad(forceReload: true, outcome =>
+        {
+            outcomes.Add(outcome);
+            retryDone.SetResult();
+        });
+        await retryDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
         outcomes[^1].Error.Should().BeNull();
         outcomes[^1].Favorites.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Runner_ConflictReturnsErrorPreservesStateAndForcesReloadOnNextOperation()
+    {
+        var store = new FakeFavoritesStore { Version = "v1" };
+        using var runner = new FavoritesRunner(store, action => action());
+
+        var firstDone = new TaskCompletionSource<FavoriteMutationOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.EnqueueAdd(@"C:\left", firstDone.SetResult);
+        var first = await firstDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        first.Changed.Should().BeTrue();
+        store.LastExpectedVersion.Should().Be("v1");
+
+        // Simulate another session modifying the store concurrently.
+        store.NextSaveResult = new(FavoriteError.Conflict, "Modified elsewhere");
+        store.Saved = [new Favorite("left", @"C:\left"), new Favorite("other", @"C:\other")];
+        store.Version = "v3";
+        var conflictDone = new TaskCompletionSource<FavoriteMutationOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.EnqueueAdd(@"C:\right", conflictDone.SetResult);
+        var conflict = await conflictDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        conflict.Error.Should().Be(FavoriteError.Conflict);
+        conflict.Changed.Should().BeFalse();
+        conflict.Favorites.Should().Equal(new Favorite("left", @"C:\left"));
+
+        // After conflict, the runner invalidates its cached snapshot so the next load refreshes from disk.
+        store.NextSaveResult = FavoriteStoreSaveResult.Success;
+        var reloadDone = new TaskCompletionSource<FavoriteMutationOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.EnqueueLoad(forceReload: false, reloadDone.SetResult);
+        var reloaded = await reloadDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        reloaded.Favorites.Should().Equal(new Favorite("left", @"C:\left"), new Favorite("other", @"C:\other"));
     }
 
     private sealed class FakeFavoritesStore : IFavoritesStore
     {
         public int LoadCalls { get; private set; }
         public int SaveCalls { get; private set; }
-        public Favorite[] Saved { get; private set; } = [];
+        public Favorite[] Saved { get; set; } = [];
+        public string Version { get; set; } = "v0";
+        public string? LastExpectedVersion { get; private set; }
         public FavoriteStoreLoadResult? NextLoadResult { get; set; }
         public FavoriteStoreSaveResult NextSaveResult { get; set; } = FavoriteStoreSaveResult.Success;
         public Action? OnSave { get; set; }
@@ -314,18 +381,20 @@ public class FavoritesTests
         public FavoriteStoreLoadResult Load()
         {
             LoadCalls++;
-            return NextLoadResult ?? new(Saved, null);
+            return NextLoadResult ?? new(Saved, null, Version: Version);
         }
 
-        public FavoriteStoreSaveResult Save(IReadOnlyList<Favorite> favorites)
+        public FavoriteStoreSaveResult Save(IReadOnlyList<Favorite> favorites, string? expectedVersion)
         {
             SaveCalls++;
+            LastExpectedVersion = expectedVersion;
             OnSave?.Invoke();
             if (!NextSaveResult.Succeeded)
                 return NextSaveResult;
 
             Saved = [.. favorites];
-            return FavoriteStoreSaveResult.Success;
+            Version = $"v{SaveCalls}";
+            return new(Version: Version);
         }
     }
 }

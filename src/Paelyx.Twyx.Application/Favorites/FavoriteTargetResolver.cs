@@ -59,20 +59,13 @@ public static class FavoriteTargetResolver
         return PathComparison.Normalize(path);
     }
 
-    public static bool AreSamePath(string? left, string? right)
-    {
-        if (left is null || right is null)
-            return left is null && right is null;
-
-        return string.Equals(GetComparisonKey(left), GetComparisonKey(right), StringComparison.OrdinalIgnoreCase);
-    }
-
     public static string GetDefaultName(string canonicalPath)
     {
         if (string.IsNullOrWhiteSpace(canonicalPath))
             return "";
 
         var normalized = canonicalPath.Replace('/', '\\');
+        string rawName;
         var root = Path.GetPathRoot(normalized);
         if (!string.IsNullOrEmpty(root))
         {
@@ -83,15 +76,20 @@ public static class FavoriteTargetResolver
                 if (root.StartsWith(@"\\", StringComparison.Ordinal))
                 {
                     var lastSlash = trimmedRoot.LastIndexOf('\\');
-                    return lastSlash >= 0 && lastSlash + 1 < trimmedRoot.Length
+                    rawName = lastSlash >= 0 && lastSlash + 1 < trimmedRoot.Length
                         ? trimmedRoot[(lastSlash + 1)..]
                         : trimmedRoot;
                 }
+                else
+                {
+                    rawName = root.EndsWith('\\') ? root : root + '\\';
+                }
 
-                return root.EndsWith('\\') ? root : root + '\\';
+                return FavoriteNameValidator.SanitizeDefaultName(rawName, normalized);
             }
         }
 
-        return PathComparison.GetEntryName(normalized);
+        rawName = PathComparison.GetEntryName(normalized);
+        return FavoriteNameValidator.SanitizeDefaultName(rawName, normalized);
     }
 }

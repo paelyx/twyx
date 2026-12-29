@@ -13,6 +13,7 @@ internal static class FavoritesMessageFormatter
         FavoriteError.CorruptData => "Favorites file is corrupted.",
         FavoriteError.UnsupportedSchemaVersion => "Unsupported favorites file version.",
         FavoriteError.AccessDenied => "Access denied to favorites file.",
+        FavoriteError.Conflict => "Favorites changed in another session. Retry or open favorites to reload.",
         FavoriteError.PathResolutionFailed => FormatDetailOrFallback(outcome.Detail, "Could not resolve favorites file path."),
         _ => "Could not save favorites."
     };
@@ -27,6 +28,7 @@ internal static class FavoritesMessageFormatter
         FavoriteError.CorruptData => FormatDetailOrFallback(detail, "Favorites file is corrupted. Fix or move it, then retry."),
         FavoriteError.UnsupportedSchemaVersion => FormatDetailOrFallback(detail, "Unsupported favorites file version."),
         FavoriteError.AccessDenied => FormatDetailOrFallback(detail, "Access denied to favorites file."),
+        FavoriteError.Conflict => FormatDetailOrFallback(detail, "Favorites file was modified by another session. Reload and try again."),
         FavoriteError.PathResolutionFailed => FormatDetailOrFallback(detail, "Could not resolve favorites file path."),
         _ => FormatDetailOrFallback(detail, "Could not read or save favorites file.")
     };

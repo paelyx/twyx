@@ -12,6 +12,7 @@ public sealed class FavoritesRunner(
     private readonly Queue<WorkItem> _queue = new();
 
     private Favorite[] _favorites = [];
+    private string? _loadedVersion;
     private bool _loaded;
     private bool _workerRunning;
     private Task? _workerTask;
@@ -31,12 +32,6 @@ public sealed class FavoritesRunner(
         Enqueue(new WorkItem(FavoriteMutationKind.Remove, path, null, ForceReload: false, onCompleted));
 
     public void DetachUi() => _uiDetached = true;
-
-    public Task WaitForPendingAsync()
-    {
-        lock (_gate)
-            return _workerTask ?? Task.CompletedTask;
-    }
 
     private bool Enqueue(WorkItem item)
     {
@@ -151,6 +146,7 @@ public sealed class FavoritesRunner(
             return new(kind, Changed: false, _favorites, Error: load.Error ?? FavoriteError.IoError, Detail: load.Detail);
 
         _favorites = [.. load.Favorites];
+        _loadedVersion = load.Version;
         _loaded = true;
         return new(kind, Changed: false, _favorites);
     }
@@ -160,7 +156,7 @@ public sealed class FavoritesRunner(
         FavoriteStoreSaveResult save;
         try
         {
-            save = _store.Save(candidate.Favorites);
+            save = _store.Save(candidate.Favorites, _loadedVersion);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -168,9 +164,18 @@ public sealed class FavoritesRunner(
         }
 
         if (!save.Succeeded)
+        {
+            if (save.Error == FavoriteError.Conflict)
+            {
+                _loaded = false;
+                _loadedVersion = null;
+            }
+
             return new(candidate.Kind, Changed: false, _favorites, Entry: candidate.Entry, Error: save.Error, Detail: save.Detail);
+        }
 
         _favorites = [.. candidate.Favorites];
+        _loadedVersion = save.Version ?? _loadedVersion;
         return candidate;
     }
 

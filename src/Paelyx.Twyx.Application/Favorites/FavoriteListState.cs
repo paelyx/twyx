@@ -26,7 +26,11 @@ public static class FavoriteListState
         if (existingIndex >= 0)
             return new(FavoriteMutationKind.Add, Changed: false, current, Entry: current[existingIndex], Error: FavoriteError.AlreadyExists);
 
-        var entry = new Favorite(FavoriteTargetResolver.GetDefaultName(canonical), canonical);
+        var defaultName = FavoriteTargetResolver.GetDefaultName(canonical);
+        if (FavoriteNameValidator.Validate(defaultName) is { } nameError)
+            return new(FavoriteMutationKind.Add, Changed: false, current, Error: nameError);
+
+        var entry = new Favorite(defaultName, canonical);
         var updated = new Favorite[current.Count + 1];
         for (var i = 0; i < current.Count; i++)
             updated[i] = current[i];

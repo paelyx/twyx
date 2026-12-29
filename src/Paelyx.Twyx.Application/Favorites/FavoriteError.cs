@@ -11,5 +11,6 @@ public enum FavoriteError
     UnsupportedSchemaVersion,
     AccessDenied,
     IoError,
-    PathResolutionFailed
+    PathResolutionFailed,
+    Conflict
 }

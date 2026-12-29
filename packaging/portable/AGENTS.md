@@ -207,8 +207,8 @@ A configured selector command on that digit takes priority.
 
 | Default | Action ID | Effect and scope |
 | --- | --- | --- |
-| `Tab` | `dialogNextControl` | Focus the next control from a button, field or list |
-| `Shift+Tab` | `dialogPreviousControl` | Focus the previous control from a button, field or list |
+| `Tab` | `dialogNextControl` | Focus the next control from a button, field, list or overflowing favorites path |
+| `Shift+Tab` | `dialogPreviousControl` | Focus the previous control from a button, field, list or overflowing favorites path |
 | `Left` | `dialogPreviousButton` | Focus the previous button from a button |
 | `Right` | `dialogNextButton` | Focus the next button from a button |
 | `Enter`, `Space` | `dialogActivate` | Activate the focused button |
@@ -232,7 +232,8 @@ This field uses its own commands alongside `dialogCancel` and `showKeybindings`.
 ### Favorites list
 
 The Favorites dialog uses `favorites.json` beside `settings.json` (same path resolution, untouched by `--reset-keybindings`).
-It shares list scrolling (`listUp`–`listEnd`), `showFullPath`, `dialogCancel` and `showKeybindings`. Inline renaming uses `DialogTextField` (`dialogSubmit`, `dialogCancel`, `showKeybindings`).
+It shares list scrolling (`listUp`–`listEnd`), `dialogNextControl`/`dialogPreviousControl` (to focus an overflowing wrapped path), `showFullPath`, `dialogCancel` and `showKeybindings`. Inline renaming uses `DialogTextField` (`dialogSubmit`, `dialogCancel`, `showKeybindings`).
+Opening the dialog requires an effective `dialogCancel` binding in `Favorites list`. Duplicate equivalent paths in `favorites.json` are rejected without modifying the file, and concurrent edits across sessions return a conflict instead of overwriting.
 
 | Default | Action ID | Effect |
 | --- | --- | --- |

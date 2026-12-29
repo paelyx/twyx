@@ -11,7 +11,7 @@ public class PortableGuideTests
     [Fact]
     public void Guide_TablesMatchAllShippedDefaultsAndCatalogActions()
     {
-        using var settings = JsonDocument.Parse(SettingsLoader.ReadEmbeddedDefaults());
+        using var settings = JsonDocument.Parse(EmbeddedSettingsResource.ReadText());
         var root = settings.RootElement;
         var bindings = root.GetProperty("keybindings");
         bindings.EnumerateObject().Select(p => p.Name).Should().BeEquivalentTo(KeyActionCatalog.All.Select(action => action.Id));

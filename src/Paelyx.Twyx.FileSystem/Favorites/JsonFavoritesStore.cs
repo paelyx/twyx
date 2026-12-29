@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -10,6 +11,9 @@ public sealed class JsonFavoritesStore : IFavoritesStore
 {
     public const string DefaultFileName = "favorites.json";
     public const int SupportedSchemaVersion = 1;
+    private const string AbsentVersion = "absent";
+    private const string ConflictDetail = "Favorites file was modified by another session. Reload and try again.";
+    private static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static readonly JsonDocumentOptions DocumentOptions = new()
@@ -25,6 +29,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
     };
 
     private readonly string _path;
+    private readonly string _mutexName;
     private readonly Func<string, bool> _fileExists;
     private readonly Action<string> _createDirectory;
     private readonly Func<string, byte[]> _readAllBytes;
@@ -50,6 +55,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = path;
+        _mutexName = BuildMutexName(path);
         _fileExists = fileExists ?? File.Exists;
         _createDirectory = createDirectory ?? (dir => Directory.CreateDirectory(dir));
         _readAllBytes = readAllBytes ?? File.ReadAllBytes;
@@ -59,32 +65,30 @@ public sealed class JsonFavoritesStore : IFavoritesStore
         _deleteFile = deleteFile ?? File.Delete;
     }
 
-    public string FilePath => _path;
-
     public FavoriteStoreLoadResult Load()
     {
-        byte[] bytes;
+        if (!TryAcquireLock(out var mutex, out var lockError, out var lockDetail))
+            return new(null, lockError, lockDetail);
+
         try
         {
-            bytes = _readAllBytes(_path);
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return new([], null);
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return new(null, FavoriteError.AccessDenied, "Access denied while reading favorites file.");
-        }
-        catch (Exception ex) when (ex is IOException or NotSupportedException or ArgumentException or PathTooLongException)
-        {
-            return new(null, FavoriteError.IoError, FormatIoError("read", ex));
-        }
+            var (bytes, missing, readError, readDetail) = TryReadBytes();
+            if (missing)
+                return new([], null, Version: AbsentVersion);
+            if (readError is not null)
+                return new(null, readError, readDetail);
 
-        return Parse(bytes);
+            var version = ComputeVersion(bytes!);
+            var parsed = Parse(bytes!);
+            return parsed with { Version = version };
+        }
+        finally
+        {
+            ReleaseLock(mutex);
+        }
     }
 
-    public FavoriteStoreSaveResult Save(IReadOnlyList<Favorite> favorites)
+    public FavoriteStoreSaveResult Save(IReadOnlyList<Favorite> favorites, string? expectedVersion)
     {
         ArgumentNullException.ThrowIfNull(favorites);
 
@@ -98,16 +102,38 @@ public sealed class JsonFavoritesStore : IFavoritesStore
             return new(FavoriteError.IoError, $"Failed to serialize favorites ({ex.Message}).");
         }
 
-        var tempPath = CreateTempPath(_path);
+        if (!TryAcquireLock(out var mutex, out var lockError, out var lockDetail))
+            return new(lockError, lockDetail);
+
+        string? tempPath = null;
         try
         {
+            bool targetExisted;
+            if (expectedVersion is not null)
+            {
+                var (currentBytes, missing, readError, readDetail) = TryReadBytes();
+                if (readError is not null)
+                    return new(readError, readDetail);
+
+                var currentVersion = missing ? AbsentVersion : ComputeVersion(currentBytes!);
+                if (!string.Equals(currentVersion, expectedVersion, StringComparison.Ordinal))
+                    return new(FavoriteError.Conflict, ConflictDetail);
+
+                targetExisted = !missing;
+            }
+            else
+            {
+                targetExisted = _fileExists(_path);
+            }
+
+            tempPath = CreateTempPath(_path);
             var directory = Path.GetDirectoryName(_path);
             if (!string.IsNullOrEmpty(directory))
                 _createDirectory(directory);
 
             _writeTempFile(tempPath, payload);
 
-            if (_fileExists(_path))
+            if (targetExisted)
             {
                 try
                 {
@@ -115,6 +141,9 @@ public sealed class JsonFavoritesStore : IFavoritesStore
                 }
                 catch (FileNotFoundException)
                 {
+                    if (expectedVersion is not null)
+                        return new(FavoriteError.Conflict, ConflictDetail);
+
                     _moveNewFile(tempPath, _path);
                 }
             }
@@ -126,12 +155,15 @@ public sealed class JsonFavoritesStore : IFavoritesStore
                 }
                 catch (IOException) when (_fileExists(_path))
                 {
+                    if (expectedVersion is not null)
+                        return new(FavoriteError.Conflict, ConflictDetail);
+
                     _replaceExistingFile(tempPath, _path);
                 }
             }
 
             tempPath = null;
-            return FavoriteStoreSaveResult.Success;
+            return new(Version: ComputeVersion(payload));
         }
         catch (UnauthorizedAccessException)
         {
@@ -145,8 +177,102 @@ public sealed class JsonFavoritesStore : IFavoritesStore
         {
             if (tempPath is not null)
                 TryDeleteQuietly(tempPath);
+
+            ReleaseLock(mutex);
         }
     }
+
+    private (byte[]? Bytes, bool Missing, FavoriteError? Error, string? Detail) TryReadBytes()
+    {
+        try
+        {
+            return (_readAllBytes(_path), false, null, null);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return (null, true, null, null);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return (null, false, FavoriteError.AccessDenied, "Access denied while reading favorites file.");
+        }
+        catch (Exception ex) when (ex is IOException or NotSupportedException or ArgumentException or PathTooLongException)
+        {
+            return (null, false, FavoriteError.IoError, FormatIoError("read", ex));
+        }
+    }
+
+    private bool TryAcquireLock(out Mutex? mutex, out FavoriteError? error, out string? detail)
+    {
+        mutex = null;
+        try
+        {
+            mutex = new Mutex(initiallyOwned: false, _mutexName);
+            bool acquired;
+            try
+            {
+                acquired = mutex.WaitOne(LockTimeout);
+            }
+            catch (AbandonedMutexException)
+            {
+                acquired = true;
+            }
+
+            if (!acquired)
+            {
+                mutex.Dispose();
+                mutex = null;
+                error = FavoriteError.IoError;
+                detail = "Favorites file is locked by another process.";
+                return false;
+            }
+
+            error = null;
+            detail = null;
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            mutex?.Dispose();
+            mutex = null;
+            error = FavoriteError.AccessDenied;
+            detail = "Access denied while locking favorites file.";
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or WaitHandleCannotBeOpenedException or NotSupportedException or ArgumentException)
+        {
+            mutex?.Dispose();
+            mutex = null;
+            error = FavoriteError.IoError;
+            detail = FormatIoError("lock", ex);
+            return false;
+        }
+    }
+
+    private static void ReleaseLock(Mutex? mutex)
+    {
+        if (mutex is null)
+            return;
+
+        try
+        {
+            mutex.ReleaseMutex();
+        }
+        finally
+        {
+            mutex.Dispose();
+        }
+    }
+
+    private static string BuildMutexName(string path)
+    {
+        var fullPath = Path.GetFullPath(path).ToUpperInvariant();
+        var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(fullPath)));
+        return $"Local\\Paelyx.Twyx.Favorites.{digest}";
+    }
+
+    private static string ComputeVersion(byte[] bytes) =>
+        Convert.ToHexStringLower(SHA256.HashData(bytes));
 
     private static FavoriteStoreLoadResult Parse(byte[] bytes)
     {
@@ -190,6 +316,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
                 return new(null, FavoriteError.CorruptData, "Missing or invalid 'favorites' array in favorites file.");
 
             var favorites = new List<Favorite>();
+            var seenKeys = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in itemsElement.EnumerateArray())
             {
                 if (item.ValueKind != JsonValueKind.Object)
@@ -208,6 +335,18 @@ public sealed class JsonFavoritesStore : IFavoritesStore
 
                 if (!FavoriteTargetResolver.TryCanonicalizePath(path, out _))
                     return new(null, FavoriteError.CorruptData, "Favorites file contains an invalid favorite path.");
+
+                var entryNumber = favorites.Count + 1;
+                var comparisonKey = FavoriteTargetResolver.GetComparisonKey(path!);
+                if (!seenKeys.TryAdd(comparisonKey, entryNumber))
+                {
+                    return new(
+                        null,
+                        FavoriteError.CorruptData,
+                        string.Create(
+                            CultureInfo.InvariantCulture,
+                            $"Favorites file contains duplicate paths at entries {seenKeys[comparisonKey]} and {entryNumber}."));
+                }
 
                 favorites.Add(new Favorite(name!, path!));
             }

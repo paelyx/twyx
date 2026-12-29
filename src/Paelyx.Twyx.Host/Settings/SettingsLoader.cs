@@ -5,26 +5,7 @@ namespace Paelyx.Twyx.Host.Settings;
 
 internal static class SettingsLoader
 {
-    internal const string ConfigDirEnvironmentVariable = SettingsPathResolver.ConfigDirEnvironmentVariable;
-
     private static readonly Lazy<TerminalSettings> EmbeddedDefaults = new(LoadEmbeddedDefaults);
-
-    internal static TerminalSettings DefaultSettings => EmbeddedDefaults.Value;
-
-    internal static TerminalSettings Load(
-        string? configDirectoryOverride = null,
-        SettingsFileStore? fileStore = null)
-    {
-        var environment = configDirectoryOverride is not null
-            ? SettingsPathEnvironment.Default with { GetConfigDirectoryOverride = () => configDirectoryOverride }
-            : SettingsPathEnvironment.Default;
-        return Load(environment, fileStore);
-    }
-
-    internal static TerminalSettings Load(
-        SettingsPathEnvironment environment,
-        SettingsFileStore? fileStore = null) =>
-        LoadWithConfigDirectory(environment, fileStore).Settings;
 
     internal static SettingsLoadResult LoadWithConfigDirectory(
         string? configDirectoryOverride = null,
@@ -71,8 +52,6 @@ internal static class SettingsLoader
 
     internal static TerminalSettings Parse(string json, string path, TerminalSettings? baseDefaults = null) =>
         SettingsParser.Parse(json, path, baseDefaults ?? EmbeddedDefaults.Value, strictEmbedded: false);
-
-    internal static string ReadEmbeddedDefaults() => EmbeddedSettingsResource.ReadText();
 
     private static TerminalSettings LoadEmbeddedDefaults()
     {

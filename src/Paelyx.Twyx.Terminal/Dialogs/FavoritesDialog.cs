@@ -23,7 +23,7 @@ internal sealed class FavoritesDialog : TwyxDialog
     private readonly ListView _list;
     private ObservableCollection<string> _rowTexts = [];
     private readonly Label _emptyLabel;
-    private readonly Label _detailLabel;
+    private readonly ListView _detailList;
     private readonly Label _statusLabel;
     private readonly Label _helpLabel;
     private readonly TextField _renameField;
@@ -37,24 +37,27 @@ internal sealed class FavoritesDialog : TwyxDialog
     private int _gutterWidth = 2;
     private int _pathColWidth = 1;
     private int _detailRows;
+    private string? _detailPath;
+    private int _detailWrapWidth;
+    private bool _detailOverflow;
     private bool _loading;
     private bool _loadFailed;
+    private bool _reloadRequired;
     private string? _loadErrorText;
     private bool _opening;
     private bool _saving;
     private bool _isRenaming;
     private string? _renameTargetPath;
     private string? _renameOriginalName;
+    private int _renameTargetIndex = -1;
     private int _renameSavedTop;
+    private long _renameOperationId;
     private bool _closed;
 
-    internal ListView FavoritesListView => _list;
-    internal TextField RenameField => _renameField;
-    internal string StatusText => _statusLabel.Text;
-    internal string DetailText => _detailLabel.Text;
-    internal string EmptyText => _emptyLabel.Text;
-    internal string HelpText => _helpLabel.Text;
-    internal bool IsRenaming => _isRenaming;
+    protected override bool AllowListCloseConfirm => false;
+
+    internal static bool CanClose(CommandKeyBindings bindings) =>
+        bindings.GetGestures(InputContext.FavoritesList, KeyAction.DialogCancel).Count > 0;
 
     internal FavoritesDialog(
         NavigationSession session,
@@ -81,11 +84,14 @@ internal sealed class FavoritesDialog : TwyxDialog
         _emptyLabel.CanFocus = false;
         _emptyLabel.SetScheme(DialogTheme.Help);
 
-        _detailLabel = CreateLabel(1, Pos.AnchorEnd(3));
-        _detailLabel.Height = 0;
-        _detailLabel.Visible = false;
-        _detailLabel.CanFocus = false;
-        _detailLabel.SetScheme(DialogTheme.Caption);
+        _detailList = CreateScrollableList([]);
+        _detailList.X = 1;
+        _detailList.Y = Pos.AnchorEnd(3);
+        _detailList.Width = Dim.Fill(1);
+        _detailList.Height = 0;
+        _detailList.Visible = false;
+        _detailList.CanFocus = false;
+        _detailList.SetScheme(DialogTheme.List with { Normal = DialogTheme.Title, Active = DialogTheme.Title });
 
         _statusLabel = CreateLabel(1, Pos.AnchorEnd(2));
         _statusLabel.Height = 1;
@@ -109,12 +115,17 @@ internal sealed class FavoritesDialog : TwyxDialog
         };
         ConfigureTextField(_renameField);
 
-        Add(_list, _emptyLabel, _detailLabel, _statusLabel, _helpLabel, _renameField);
+        Add(_list, _emptyLabel, _detailList, _statusLabel, _helpLabel, _renameField);
 
         _list.ValueChanged += (_, _) =>
         {
             if (!_isRenaming)
                 UpdateSelectionDetails();
+        };
+        _detailList.HasFocusChanged += (_, _) =>
+        {
+            if (!_closed)
+                UpdateHelp();
         };
 
         ViewportChanged += (_, _) => HandleLayoutChanged();
@@ -150,7 +161,11 @@ internal sealed class FavoritesDialog : TwyxDialog
     }
 
     protected override InputContext ResolveInputContext() =>
-        _isRenaming ? InputContext.DialogTextField : InputContext.FavoritesList;
+        _isRenaming
+            ? InputContext.DialogTextField
+            : ReferenceEquals(MostFocused, _detailList)
+                ? InputContext.DialogList
+                : InputContext.FavoritesList;
 
     protected override bool TryHandleBeforeDispatch(Key key)
     {
@@ -159,6 +174,9 @@ internal sealed class FavoritesDialog : TwyxDialog
 
         if (_isRenaming)
         {
+            if (_saving)
+                return true;
+
             // Keep caret-to-start behavior consistent with GoToPathDialog when the entire name is selected.
             if (key.KeyCode == KeyCode.CursorLeft &&
                 !key.IsCtrl && !key.IsAlt && !key.IsShift &&
@@ -172,11 +190,8 @@ internal sealed class FavoritesDialog : TwyxDialog
 
             if (Settings.KeyBindings.TryGetAction(InputContext.DialogTextField, key, out var fieldAction))
             {
-                // Hold focus inside the inline editor while renaming and block duplicate submits while saving.
+                // Hold focus inside the inline editor while renaming.
                 if (fieldAction is KeyAction.DialogNextControl or KeyAction.DialogPreviousControl)
-                    return true;
-
-                if (_saving && fieldAction == KeyAction.DialogSubmit)
                     return true;
             }
 
@@ -185,7 +200,8 @@ internal sealed class FavoritesDialog : TwyxDialog
 
         if (_opening || _saving || _loading)
         {
-            if (Settings.KeyBindings.TryGetAction(InputContext.FavoritesList, key, out var action) &&
+            var context = ResolveInputContext();
+            if (Settings.KeyBindings.TryGetAction(context, key, out var action) &&
                 action is KeyAction.DialogCancel or KeyAction.ShowKeybindings or KeyAction.ShowFullPath)
             {
                 return false;
@@ -213,6 +229,9 @@ internal sealed class FavoritesDialog : TwyxDialog
 
         if (_isRenaming)
         {
+            if (_saving)
+                return;
+
             CancelRename();
             return;
         }
@@ -275,6 +294,7 @@ internal sealed class FavoritesDialog : TwyxDialog
         if (outcome.Error is { } error)
         {
             _loadFailed = true;
+            _reloadRequired = false;
             _loadErrorText = FavoritesMessageFormatter.FormatError(error, outcome.Detail);
             _favorites = [];
             _rowTexts.Clear();
@@ -289,6 +309,7 @@ internal sealed class FavoritesDialog : TwyxDialog
         }
 
         _loadFailed = false;
+        _reloadRequired = false;
         _loadErrorText = null;
         _favorites = [.. outcome.Favorites];
         _statusLabel.Text = "";
@@ -305,7 +326,7 @@ internal sealed class FavoritesDialog : TwyxDialog
         if (_opening || _saving || _loading)
             return;
 
-        if (_loadFailed)
+        if (_loadFailed || _reloadRequired)
         {
             StartLoad(forceReload: true);
             return;
@@ -347,7 +368,7 @@ internal sealed class FavoritesDialog : TwyxDialog
 
     private void BeginRename()
     {
-        if (_opening || _saving || _loading || _loadFailed)
+        if (_opening || _saving || _loading || _loadFailed || _reloadRequired)
             return;
 
         if (_list.SelectedItem is not int index || index < 0 || index >= _favorites.Length)
@@ -357,13 +378,16 @@ internal sealed class FavoritesDialog : TwyxDialog
         _isRenaming = true;
         _renameTargetPath = entry.Path;
         _renameOriginalName = entry.Name;
+        _renameTargetIndex = index;
         _renameSavedTop = _list.Viewport.Top;
         _statusLabel.Text = "";
 
         _list.EnsureSelectedItemVisible();
         _list.CanFocus = false;
+        _detailList.CanFocus = false;
 
         _renameField.Text = entry.Name;
+        _renameField.ReadOnly = false;
         _renameField.Visible = true;
         _renameField.CanFocus = true;
         _renameField.Enabled = true;
@@ -385,6 +409,15 @@ internal sealed class FavoritesDialog : TwyxDialog
             return;
         }
 
+        if (_reloadRequired)
+        {
+            _statusLabel.Text = FormatConflictReloadMessage(inRenameEditor: true);
+            _renameField.SetFocus();
+            UpdateHelp();
+            SetNeedsDraw();
+            return;
+        }
+
         var draft = _renameField.Text ?? "";
         if (FavoriteNameValidator.Validate(draft) is { } validationError)
         {
@@ -396,18 +429,22 @@ internal sealed class FavoritesDialog : TwyxDialog
 
         if (string.Equals(draft, _renameOriginalName, StringComparison.Ordinal))
         {
-            FinishRename(targetPath, refreshRowIndex: null);
+            FinishRename(_renameTargetIndex, refreshRow: false);
             return;
         }
 
+        var operationId = ++_renameOperationId;
         _saving = true;
+        _renameField.ReadOnly = true;
         _statusLabel.Text = "Saving…";
         UpdateHelp();
         SetNeedsDraw();
 
-        if (!_runner.EnqueueRename(targetPath, draft, OnRenameCompleted))
+        if (!_runner.EnqueueRename(targetPath, draft, outcome => OnRenameCompleted(outcome, operationId, targetPath)))
         {
+            _renameOperationId++;
             _saving = false;
+            _renameField.ReadOnly = false;
             _statusLabel.Text = "Could not save favorites.";
             _renameField.SetFocus();
             UpdateHelp();
@@ -415,46 +452,56 @@ internal sealed class FavoritesDialog : TwyxDialog
         }
     }
 
-    private void OnRenameCompleted(FavoriteMutationOutcome outcome)
+    private void OnRenameCompleted(FavoriteMutationOutcome outcome, long operationId, string targetPath)
     {
-        if (_closed)
+        if (_closed || operationId != _renameOperationId)
             return;
 
         _saving = false;
+        _renameField.ReadOnly = false;
         if (outcome.Error is { } error)
         {
-            _statusLabel.Text = FavoritesMessageFormatter.FormatError(error, outcome.Detail);
+            if (error == FavoriteError.Conflict)
+            {
+                _reloadRequired = true;
+                _statusLabel.Text = FormatConflictReloadMessage(inRenameEditor: true);
+            }
+            else
+            {
+                _statusLabel.Text = FavoritesMessageFormatter.FormatError(error, outcome.Detail);
+            }
+
             _renameField.SetFocus();
             UpdateHelp();
             SetNeedsDraw();
             return;
         }
 
-        var targetPath = _renameTargetPath!;
         _favorites = [.. outcome.Favorites];
         var updatedIndex = FavoriteListState.FindIndexByPath(_favorites, targetPath);
-        FinishRename(targetPath, updatedIndex >= 0 ? updatedIndex : null);
+        FinishRename(updatedIndex >= 0 ? updatedIndex : null, refreshRow: updatedIndex >= 0);
     }
 
     private void CancelRename()
     {
-        var targetPath = _renameTargetPath;
-        FinishRename(targetPath, refreshRowIndex: null);
+        FinishRename(_renameTargetIndex, refreshRow: false);
     }
 
-    private void FinishRename(string? targetPath, int? refreshRowIndex)
+    private void FinishRename(int? targetIndex, bool refreshRow)
     {
         _saving = false;
         _isRenaming = false;
         _renameTargetPath = null;
         _renameOriginalName = null;
+        _renameTargetIndex = -1;
         _statusLabel.Text = "";
 
+        _renameField.ReadOnly = false;
         _renameField.Visible = false;
         _renameField.CanFocus = false;
         _renameField.Enabled = false;
 
-        if (refreshRowIndex is int updatedIndex)
+        if (refreshRow && targetIndex is int updatedIndex)
         {
             var previousNameWidth = _nameColWidth;
             var previousDetailRows = _detailRows;
@@ -464,7 +511,7 @@ internal sealed class FavoritesDialog : TwyxDialog
                 ApplyDetailLayout();
                 RebuildAllRows();
             }
-            else if (updatedIndex < _rowTexts.Count)
+            else if (updatedIndex >= 0 && updatedIndex < _rowTexts.Count)
             {
                 _rowTexts[updatedIndex] = FormatRow(_favorites[updatedIndex]);
             }
@@ -473,13 +520,11 @@ internal sealed class FavoritesDialog : TwyxDialog
         _list.CanFocus = true;
         if (_favorites.Length > 0)
         {
-            var targetIndex = targetPath is not null
-                ? FavoriteListState.FindIndexByPath(_favorites, targetPath)
-                : -1;
-            if (targetIndex < 0)
-                targetIndex = Math.Clamp(_list.SelectedItem ?? 0, 0, _favorites.Length - 1);
+            var selectedIndex = targetIndex is int idx && idx >= 0 && idx < _favorites.Length
+                ? idx
+                : Math.Clamp(_list.SelectedItem ?? 0, 0, _favorites.Length - 1);
 
-            _list.SelectedItem = targetIndex;
+            _list.SelectedItem = selectedIndex;
             RestoreListTop(_renameSavedTop);
             _list.EnsureSelectedItemVisible();
         }
@@ -491,13 +536,16 @@ internal sealed class FavoritesDialog : TwyxDialog
         _list.SetFocus();
         UpdateEmptyState();
         UpdateSelectionDetails();
+        _detailList.CanFocus = _detailOverflow;
+        if (_reloadRequired)
+            _statusLabel.Text = FormatConflictReloadMessage(inRenameEditor: false);
         UpdateHelp();
         SetNeedsDraw();
     }
 
     private void RemoveSelected()
     {
-        if (_opening || _saving || _loading || _loadFailed)
+        if (_opening || _saving || _loading || _loadFailed || _reloadRequired)
             return;
 
         if (_list.SelectedItem is not int index || index < 0 || index >= _favorites.Length)
@@ -526,7 +574,16 @@ internal sealed class FavoritesDialog : TwyxDialog
         _saving = false;
         if (outcome.Error is { } error)
         {
-            _statusLabel.Text = FavoritesMessageFormatter.FormatError(error, outcome.Detail);
+            if (error == FavoriteError.Conflict)
+            {
+                _reloadRequired = true;
+                _statusLabel.Text = FormatConflictReloadMessage(inRenameEditor: false);
+            }
+            else
+            {
+                _statusLabel.Text = FavoritesMessageFormatter.FormatError(error, outcome.Detail);
+            }
+
             UpdateHelp();
             SetNeedsDraw();
             return;
@@ -630,9 +687,9 @@ internal sealed class FavoritesDialog : TwyxDialog
         _list.Height = Dim.Fill(bottomReserve);
         _emptyLabel.Y = listTop;
         _emptyLabel.Height = Dim.Fill(bottomReserve);
-        _detailLabel.Y = Pos.AnchorEnd(bottomReserve);
-        _detailLabel.Height = _detailRows;
-        _detailLabel.Visible = _detailRows > 0;
+        _detailList.Y = Pos.AnchorEnd(bottomReserve);
+        _detailList.Height = _detailRows;
+        _detailList.Visible = _detailRows > 0;
         SetNeedsLayout();
         Layout();
     }
@@ -684,12 +741,19 @@ internal sealed class FavoritesDialog : TwyxDialog
         if (GetSelectedFavorite() is not { } selected)
         {
             FullPathPreview = null;
+            _detailPath = null;
+            _detailOverflow = false;
+            _detailList.CanFocus = false;
+            _detailList.SelectedItem = null;
+            _detailList.SetSource(new ObservableCollection<string>());
             if (_detailRows != 0)
             {
                 _detailRows = 0;
                 ApplyDetailLayout();
             }
-            _detailLabel.Text = "";
+
+            if (_detailList.HasFocus && !_isRenaming)
+                _list.SetFocus();
             return;
         }
 
@@ -705,18 +769,48 @@ internal sealed class FavoritesDialog : TwyxDialog
         FullPathPreview = selected.Path;
         if (_detailRows <= 0)
         {
-            _detailLabel.Text = "";
+            _detailPath = null;
+            _detailOverflow = false;
+            _detailList.CanFocus = false;
+            _detailList.SelectedItem = null;
+            _detailList.SetSource(new ObservableCollection<string>());
+            if (_detailList.HasFocus && !_isRenaming)
+                _list.SetFocus();
             return;
         }
 
-        var wrapped = TerminalText.Wrap(selected.Path, Math.Max(1, _listWidth));
-        if (wrapped.Count > _detailRows)
+        var wrapWidth = Math.Max(1, _listWidth);
+        if (!string.Equals(_detailPath, selected.Path, StringComparison.Ordinal) || wrapWidth != _detailWrapWidth)
         {
-            wrapped = wrapped.Take(_detailRows).ToList();
-            wrapped[^1] = TerminalText.Clip(wrapped[^1], Math.Max(1, _listWidth));
+            var samePath = string.Equals(_detailPath, selected.Path, StringComparison.Ordinal);
+            var wrapped = TerminalText.Wrap(selected.Path, wrapWidth);
+            _detailPath = selected.Path;
+            _detailWrapWidth = wrapWidth;
+            _detailList.SetSource(new ObservableCollection<string>(wrapped));
+            if (wrapped.Count > 0)
+            {
+                if (!samePath)
+                {
+                    _detailList.SelectedItem = 0;
+                    _detailList.Viewport = _detailList.Viewport with { Y = 0 };
+                }
+                else
+                {
+                    _detailList.SelectedItem = Math.Clamp(_detailList.SelectedItem ?? 0, 0, wrapped.Count - 1);
+                    _detailList.EnsureSelectedItemVisible();
+                }
+            }
+            else
+            {
+                _detailList.SelectedItem = null;
+            }
         }
 
-        _detailLabel.Text = string.Join('\n', wrapped);
+        var lineCount = _detailList.Source?.Count ?? 0;
+        _detailOverflow = lineCount > _detailRows;
+        _detailList.CanFocus = _detailOverflow && !_isRenaming;
+        if (!_detailOverflow && _detailList.HasFocus && !_isRenaming)
+            _list.SetFocus();
     }
 
     private void UpdateEmptyState()
@@ -774,11 +868,17 @@ internal sealed class FavoritesDialog : TwyxDialog
             AddHint(parts, bindings, InputContext.DialogTextField, KeyAction.DialogCancel, "Cancel");
             AddHint(parts, bindings, InputContext.DialogTextField, KeyAction.ShowKeybindings, "Help");
         }
-        else if (_loadFailed)
+        else if (_loadFailed || _reloadRequired)
         {
-            AddHint(parts, bindings, InputContext.FavoritesList, KeyAction.OpenFavorite, "Retry");
+            AddHint(parts, bindings, InputContext.FavoritesList, KeyAction.OpenFavorite, _loadFailed ? "Retry" : "Reload");
             AddHint(parts, bindings, InputContext.FavoritesList, KeyAction.DialogCancel, "Close");
             AddHint(parts, bindings, InputContext.FavoritesList, KeyAction.ShowKeybindings, "Help");
+        }
+        else if (ReferenceEquals(MostFocused, _detailList))
+        {
+            AddHint(parts, bindings, InputContext.DialogList, KeyAction.DialogNextControl, "List");
+            AddHint(parts, bindings, InputContext.DialogList, KeyAction.DialogCancel, "Close");
+            AddHint(parts, bindings, InputContext.DialogList, KeyAction.ShowKeybindings, "Help");
         }
         else if (_favorites.Length == 0)
         {
@@ -790,6 +890,8 @@ internal sealed class FavoritesDialog : TwyxDialog
             AddHint(parts, bindings, InputContext.FavoritesList, KeyAction.OpenFavorite, "Open");
             AddHint(parts, bindings, InputContext.FavoritesList, KeyAction.RenameFavorite, "Rename");
             AddHint(parts, bindings, InputContext.FavoritesList, KeyAction.RemoveFavorite, "Remove");
+            if (_detailOverflow)
+                AddHint(parts, bindings, InputContext.FavoritesList, KeyAction.DialogNextControl, "Scroll");
             AddHint(parts, bindings, InputContext.FavoritesList, KeyAction.ShowFullPath, "Path");
             AddHint(parts, bindings, InputContext.FavoritesList, KeyAction.DialogCancel, "Close");
             AddHint(parts, bindings, InputContext.FavoritesList, KeyAction.ShowKeybindings, "Help");
@@ -853,25 +955,39 @@ internal sealed class FavoritesDialog : TwyxDialog
         if (oldListWidth != _listWidth || oldNameWidth != _nameColWidth)
             RebuildAllRows();
 
-        if (_isRenaming && _renameTargetPath is { } targetPath)
+        UpdateSelectionDetails();
+        if (_isRenaming && _renameTargetIndex >= 0 && _renameTargetIndex < _favorites.Length)
         {
-            var idx = FavoriteListState.FindIndexByPath(_favorites, targetPath);
-            if (idx >= 0)
-            {
-                _list.SelectedItem = idx;
-                _list.EnsureSelectedItemVisible();
-                _renameSavedTop = _list.Viewport.Top;
-                PositionRenameField(idx);
-            }
+            _list.SelectedItem = _renameTargetIndex;
+            _list.EnsureSelectedItemVisible();
+            _renameSavedTop = _list.Viewport.Top;
+            PositionRenameField(_renameTargetIndex);
         }
         else
         {
             UpdateEmptyState();
-            UpdateSelectionDetails();
         }
 
         UpdateHelp();
         SetNeedsDraw();
+    }
+
+    private string FormatConflictReloadMessage(bool inRenameEditor)
+    {
+        var cancel = Settings.KeyBindings.GetPrimaryGesture(InputContext.DialogTextField, KeyAction.DialogCancel);
+        var reload = Settings.KeyBindings.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.OpenFavorite);
+        if (inRenameEditor)
+        {
+            if (cancel is { } cancelKey && reload is { } reloadKey)
+                return $"Changed externally. {cancelKey.Format()}, then {reloadKey.Format()} to reload.";
+            if (cancel is { } cancelOnly)
+                return $"Changed externally. {cancelOnly.Format()}, then reopen favorites.";
+            return "Changed externally. Reopen favorites to reload.";
+        }
+
+        return reload is { } listReloadKey
+            ? $"Favorites changed externally. Press {listReloadKey.Format()} to reload."
+            : "Favorites changed externally. Reopen favorites to reload.";
     }
 
     private void SubscribeScreenChanged()

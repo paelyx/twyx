@@ -53,6 +53,8 @@ public class KeyBindingsTests
         bindings.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.RemoveFavorite)!.Value.Format().Should().Be("Del");
         bindings.GetGestures(InputContext.FavoritesList, KeyAction.ListClose).Should().BeEmpty();
         bindings.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.ShowFullPath)!.Value.Format().Should().Be("F3");
+        bindings.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.DialogNextControl)!.Value.Format().Should().Be("Tab");
+        bindings.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.DialogPreviousControl)!.Value.Format().Should().Be("Shift+Tab");
         bindings.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.DialogCancel)!.Value.Format().Should().Be("Esc");
         bindings.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.ShowKeybindings)!.Value.Format().Should().Be("F1");
         bindings.TryGetAction(InputContext.DriveSelector, new KeyGesture(KeyCode.D, Ctrl: true), out _).Should().BeFalse();

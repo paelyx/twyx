@@ -34,7 +34,8 @@ public class FavoritesIntegrationTests
         var list = FavoriteListState.Add([], folderA).Favorites;
         list = FavoriteListState.Add(list, folderB).Favorites;
         list = FavoriteListState.Rename(list, folderA, "Проект: Временные файлы").Favorites;
-        firstStore.Save(list).Succeeded.Should().BeTrue();
+        var saveInitial = firstStore.Save(list, initialLoad.Version);
+        saveInitial.Succeeded.Should().BeTrue();
 
         // Verify JSON schema on disk.
         using (var doc = JsonDocument.Parse(File.ReadAllText(favoritesPath, Encoding.UTF8)))
@@ -57,7 +58,7 @@ public class FavoritesIntegrationTests
             new Favorite("temp", folderB));
 
         var afterRemove = FavoriteListState.Remove(reloaded.Favorites!, folderA);
-        restartedStore.Save(afterRemove.Favorites).Succeeded.Should().BeTrue();
+        restartedStore.Save(afterRemove.Favorites, reloaded.Version).Succeeded.Should().BeTrue();
 
         // Original folders and files remain completely intact.
         Directory.Exists(folderA).Should().BeTrue();
@@ -85,7 +86,7 @@ public class FavoritesIntegrationTests
         // Even with broken settings.json, favorites.json beside it works normally.
         var portableFavPath = Path.Combine(appDir, JsonFavoritesStore.DefaultFileName);
         var favStore = new JsonFavoritesStore(portableFavPath);
-        favStore.Save([new Favorite("Portable", appDir)]).Succeeded.Should().BeTrue();
+        favStore.Save([new Favorite("Portable", appDir)], expectedVersion: null).Succeeded.Should().BeTrue();
         var favBytesBefore = File.ReadAllBytes(portableFavPath);
 
         // --reset-keybindings must not open or modify favorites.json.
@@ -148,17 +149,132 @@ public class FavoritesIntegrationTests
 
         var validStore = new JsonFavoritesStore(path);
         var original = new[] { new Favorite("Initial", temp.RootPath) };
-        validStore.Save(original).Succeeded.Should().BeTrue();
+        var saved = validStore.Save(original, expectedVersion: null);
+        saved.Succeeded.Should().BeTrue();
         var validBytes = File.ReadAllBytes(path);
 
         var failingStore = new JsonFavoritesStore(
             path,
             replaceExistingFile: (_, _) => throw new IOException("Simulated replace failure"));
-        var saveResult = failingStore.Save([new Favorite("Updated", temp.RootPath)]);
+        var saveResult = failingStore.Save([new Favorite("Updated", temp.RootPath)], saved.Version);
         saveResult.Succeeded.Should().BeFalse();
         saveResult.Error.Should().Be(FavoriteError.IoError);
         File.ReadAllBytes(path).Should().Equal(validBytes);
         Directory.GetFiles(temp.RootPath).Should().Equal(path);
+    }
+
+    [Fact]
+    public async Task Runners_ConcurrentSessionsDetectConflictsOnAddRenameAndRemoveWithoutLosingData()
+    {
+        using var temp = new TempTestDirectory();
+        var path = Path.Combine(temp.RootPath, JsonFavoritesStore.DefaultFileName);
+        var left = Directory.CreateDirectory(Path.Combine(temp.RootPath, "left")).FullName;
+        var right = Directory.CreateDirectory(Path.Combine(temp.RootPath, "right")).FullName;
+
+        using var sessionA = new FavoritesRunner(new JsonFavoritesStore(path), a => a());
+        using var sessionB = new FavoritesRunner(new JsonFavoritesStore(path), a => a());
+
+        // Both load empty file state ("absent").
+        (await RunAsync(cb => sessionA.EnqueueLoad(false, cb))).Favorites.Should().BeEmpty();
+        (await RunAsync(cb => sessionB.EnqueueLoad(false, cb))).Favorites.Should().BeEmpty();
+
+        // Add + Add: session A commits, session B gets Conflict and leaves file intact.
+        (await RunAsync(cb => sessionA.EnqueueAdd(left, cb))).Changed.Should().BeTrue();
+        var addConflict = await RunAsync(cb => sessionB.EnqueueAdd(right, cb));
+        addConflict.Error.Should().Be(FavoriteError.Conflict);
+        new JsonFavoritesStore(path).Load().Favorites.Should().Equal(new Favorite("left", left));
+
+        // After reload, session B sees "left" and adds "right" cleanly.
+        (await RunAsync(cb => sessionB.EnqueueLoad(true, cb))).Favorites.Should().Equal(new Favorite("left", left));
+        (await RunAsync(cb => sessionB.EnqueueAdd(right, cb))).Changed.Should().BeTrue();
+
+        // Rename + Rename: both load [left, right], A renames left, B gets Conflict.
+        (await RunAsync(cb => sessionA.EnqueueLoad(true, cb))).Favorites.Should().HaveCount(2);
+        (await RunAsync(cb => sessionB.EnqueueLoad(true, cb))).Favorites.Should().HaveCount(2);
+        (await RunAsync(cb => sessionA.EnqueueRename(left, "LeftRenamed", cb))).Changed.Should().BeTrue();
+        var renameConflict = await RunAsync(cb => sessionB.EnqueueRename(left, "StaleRename", cb));
+        renameConflict.Error.Should().Be(FavoriteError.Conflict);
+        new JsonFavoritesStore(path).Load().Favorites.Should().Equal(
+            new Favorite("LeftRenamed", left),
+            new Favorite("right", right));
+
+        // Remove + stale Rename: A deletes "right", B must not resurrect it.
+        (await RunAsync(cb => sessionB.EnqueueLoad(true, cb))).Favorites.Should().HaveCount(2);
+        (await RunAsync(cb => sessionA.EnqueueRemove(right, cb))).Changed.Should().BeTrue();
+        var resurrectAttempt = await RunAsync(cb => sessionB.EnqueueRename(right, "Resurrected", cb));
+        resurrectAttempt.Error.Should().Be(FavoriteError.Conflict);
+        new JsonFavoritesStore(path).Load().Favorites.Should().Equal(new Favorite("LeftRenamed", left));
+    }
+
+    [Fact]
+    public void Store_AddingDirectoryWithLineSeparatorKeepsListReadableAcrossRestart()
+    {
+        using var temp = new TempTestDirectory();
+        var path = Path.Combine(temp.RootPath, JsonFavoritesStore.DefaultFileName);
+        var existingDir = Directory.CreateDirectory(Path.Combine(temp.RootPath, "existing")).FullName;
+        var unicodeDir = Directory.CreateDirectory(Path.Combine(temp.RootPath, "foo\u2028bar")).FullName;
+
+        var store = new JsonFavoritesStore(path);
+        var initial = store.Load();
+        var list = FavoriteListState.Add([], existingDir).Favorites;
+        var added = FavoriteListState.Add(list, unicodeDir);
+        added.Changed.Should().BeTrue();
+        added.Error.Should().BeNull();
+        added.Entry!.Name.Should().Be("foo bar");
+        added.Entry.Path.Should().Be(unicodeDir);
+        store.Save(added.Favorites, initial.Version).Succeeded.Should().BeTrue();
+
+        var reloaded = new JsonFavoritesStore(path).Load();
+        reloaded.Error.Should().BeNull();
+        reloaded.Favorites.Should().Equal(
+            new Favorite("existing", existingDir),
+            new Favorite("foo bar", unicodeDir));
+    }
+
+    [Fact]
+    public void Store_RejectsDuplicateEquivalentPathsPreservingBytesAndAllowsDuplicateNames()
+    {
+        using var temp = new TempTestDirectory();
+        var path = Path.Combine(temp.RootPath, JsonFavoritesStore.DefaultFileName);
+        const string duplicateJson = """
+            {
+              "schemaVersion": 1,
+              "favorites": [
+                { "name": "First", "path": "C:\\work" },
+                { "name": "Second", "path": "c:/Work/" }
+              ]
+            }
+            """;
+        var originalBytes = Encoding.UTF8.GetBytes(duplicateJson);
+        File.WriteAllBytes(path, originalBytes);
+
+        var dupResult = new JsonFavoritesStore(path).Load();
+        dupResult.Error.Should().Be(FavoriteError.CorruptData);
+        dupResult.Detail.Should().ContainAll("1", "2");
+        File.ReadAllBytes(path).Should().Equal(originalBytes);
+
+        const string duplicateNamesJson = """
+            {
+              "schemaVersion": 1,
+              "favorites": [
+                { "name": "temp", "path": "C:\\work" },
+                { "name": "temp", "path": "D:\\work" }
+              ]
+            }
+            """;
+        File.WriteAllText(path, duplicateNamesJson, Encoding.UTF8);
+        var okResult = new JsonFavoritesStore(path).Load();
+        okResult.Error.Should().BeNull();
+        okResult.Favorites.Should().Equal(
+            new Favorite("temp", @"C:\work"),
+            new Favorite("temp", @"D:\work"));
+    }
+
+    private static async Task<FavoriteMutationOutcome> RunAsync(Func<Action<FavoriteMutationOutcome>, bool> enqueue)
+    {
+        var tcs = new TaskCompletionSource<FavoriteMutationOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        enqueue(tcs.SetResult).Should().BeTrue();
+        return await tcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     [Fact]

@@ -185,8 +185,8 @@ public static class KeyActionCatalog
         // Dialogs
         list.AddRange(
         [
-            new(KeyAction.DialogNextControl, "dialogNextControl", "Next dialog control", InputContext.DialogButton | InputContext.DialogTextField | InputContext.DialogList, KeyHelpGroup.Dialogs),
-            new(KeyAction.DialogPreviousControl, "dialogPreviousControl", "Previous dialog control", InputContext.DialogButton | InputContext.DialogTextField | InputContext.DialogList, KeyHelpGroup.Dialogs),
+            new(KeyAction.DialogNextControl, "dialogNextControl", "Next dialog control", InputContext.DialogButton | InputContext.DialogTextField | InputContext.DialogList | InputContext.FavoritesList, KeyHelpGroup.Dialogs),
+            new(KeyAction.DialogPreviousControl, "dialogPreviousControl", "Previous dialog control", InputContext.DialogButton | InputContext.DialogTextField | InputContext.DialogList | InputContext.FavoritesList, KeyHelpGroup.Dialogs),
             new(KeyAction.DialogPreviousButton, "dialogPreviousButton", "Previous dialog button", InputContext.DialogButton, KeyHelpGroup.Dialogs),
             new(KeyAction.DialogNextButton, "dialogNextButton", "Next dialog button", InputContext.DialogButton, KeyHelpGroup.Dialogs),
             new(KeyAction.DialogActivate, "dialogActivate", "Activate focused button", InputContext.DialogButton, KeyHelpGroup.Dialogs),

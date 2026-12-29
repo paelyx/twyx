@@ -57,7 +57,7 @@ public class SettingsPathAndResetTests : IDisposable
         File.Exists(PortableSettingsPath).Should().BeTrue();
 
         // Startup loads portable settings.json
-        var loaded = SettingsLoader.Load(env);
+        var loaded = SettingsLoader.LoadWithConfigDirectory(env).Settings;
         loaded.Warning.Should().BeNull();
         loaded.ShowKeyHints.Should().BeTrue();
 
@@ -82,7 +82,7 @@ public class SettingsPathAndResetTests : IDisposable
         File.WriteAllText(PortableSettingsPath, legacyJson);
         var env = SettingsPathEnvironment.ForTest(_appDir, _overrideDir, _appDataDir);
 
-        var loaded = SettingsLoader.Load(env);
+        var loaded = SettingsLoader.LoadWithConfigDirectory(env).Settings;
         loaded.Warning.Should().BeNull();
         loaded.ShowKeyHints.Should().BeFalse();
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndAdvance)!.Value.Format().Should().Be("Ins");
@@ -108,7 +108,7 @@ public class SettingsPathAndResetTests : IDisposable
         File.Exists(PortableSettingsPath).Should().BeFalse();
         File.Exists(OverrideSettingsPath).Should().BeFalse();
 
-        var loaded = SettingsLoader.Load(env);
+        var loaded = SettingsLoader.LoadWithConfigDirectory(env).Settings;
         loaded.Warning.Should().BeNull();
     }
 
@@ -143,7 +143,7 @@ public class SettingsPathAndResetTests : IDisposable
         reset.Succeeded.Should().BeFalse();
         reset.Error.Should().Contain(SettingsPathResolver.ConfigDirEnvironmentVariable);
 
-        var loaded = SettingsLoader.Load(env);
+        var loaded = SettingsLoader.LoadWithConfigDirectory(env).Settings;
         loaded.Warning.Should().NotBeNull();
         loaded.Warning!.UsedDefaults.Should().BeTrue();
 
@@ -160,7 +160,7 @@ public class SettingsPathAndResetTests : IDisposable
         reset.Succeeded.Should().BeFalse();
         reset.Error.Should().Contain("application data");
 
-        var loaded = SettingsLoader.Load(env);
+        var loaded = SettingsLoader.LoadWithConfigDirectory(env).Settings;
         loaded.Warning.Should().NotBeNull();
         loaded.Warning!.UsedDefaults.Should().BeTrue();
         File.Exists(PortableSettingsPath).Should().BeFalse();
@@ -183,7 +183,7 @@ public class SettingsPathAndResetTests : IDisposable
         reset.Succeeded.Should().BeFalse();
         reset.Error.Should().Contain("portable");
 
-        var loaded = SettingsLoader.Load(env);
+        var loaded = SettingsLoader.LoadWithConfigDirectory(env).Settings;
         loaded.Warning.Should().NotBeNull();
         loaded.Warning!.UsedDefaults.Should().BeTrue();
         loaded.Warning.Reason.Should().Contain("portable");
@@ -250,7 +250,7 @@ public class SettingsPathAndResetTests : IDisposable
         File.ReadAllBytes(OverrideSettingsPath).Should().Equal(afterFirstBytes);
 
         // Next interactive load succeeds cleanly with revised defaults, F1, hidden hints, custom color, and warning only for unknown top-level prop
-        var loaded = SettingsLoader.Load(env);
+        var loaded = SettingsLoader.LoadWithConfigDirectory(env).Settings;
         loaded.ShowKeyHints.Should().BeFalse();
         loaded.Colors.Directory.Should().Be(new Paelyx.Twyx.Terminal.Settings.RgbColor(0x80, 0xC8, 0xFF));
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ShowKeybindings)!.Value.Format().Should().Be("F1");
@@ -285,7 +285,7 @@ public class SettingsPathAndResetTests : IDisposable
         var reset = KeybindingsResetter.Reset(env);
         reset.Succeeded.Should().BeTrue(reset.Error);
 
-        var loaded = SettingsLoader.Load(env);
+        var loaded = SettingsLoader.LoadWithConfigDirectory(env).Settings;
         loaded.Warning.Should().BeNull();
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ShowKeybindings)!.Value.Format().Should().Be("F1");
     }

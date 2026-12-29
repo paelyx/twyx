@@ -24,6 +24,7 @@ public class FavoritesDialogTests
     [InlineData(FavoriteError.AlreadyExists, "Already in favorites")]
     [InlineData(FavoriteError.CorruptData, "Favorites file is corrupted.")]
     [InlineData(FavoriteError.AccessDenied, "Access denied to favorites file.")]
+    [InlineData(FavoriteError.Conflict, "Favorites changed in another session. Retry or open favorites to reload.")]
     [InlineData(FavoriteError.IoError, "Could not save favorites.")]
     public void Formatter_AddOutcomeMessagesAreEnglish(FavoriteError error, string expected)
     {
@@ -31,6 +32,20 @@ public class FavoritesDialogTests
             .Should().Be(expected);
         FavoritesMessageFormatter.FormatAddOutcome(new(FavoriteMutationKind.Add, true, []))
             .Should().Be("Added to favorites");
+    }
+
+    [Fact]
+    public void CanClose_RequiresEffectiveDialogCancelBindingInFavoritesList()
+    {
+        var conflicted = TestSettings.WithKeybindings("""{ "removeFavorite": "Esc" }""", out var warning);
+        warning.Should().NotBeNull();
+        FavoritesDialog.CanClose(conflicted).Should().BeFalse();
+
+        var disabled = TestSettings.WithKeybindings("""{ "dialogCancel": null }""", out _);
+        FavoritesDialog.CanClose(disabled).Should().BeFalse();
+
+        var remapped = TestSettings.WithKeybindings("""{ "removeFavorite": "Esc", "dialogCancel": "F12" }""", out _);
+        FavoritesDialog.CanClose(remapped).Should().BeTrue();
     }
 
     [Fact]
@@ -52,92 +67,215 @@ public class FavoritesDialogTests
         using var app = CreateApp();
         app.Driver!.SetScreenSize(76, 12);
         using var dialog = new FavoritesDialog(session, runner, TestSettings.Default, 72, 8);
+        var views = new DialogViews(dialog);
 
-        app.Invoke(() =>
+        RunDialog(app, dialog, () =>
         {
-            Drain(posted);
+            DrainUntil(posted, () => views.FavoritesList.Source?.Count == 20);
             // Scroll down past the first screen to row 15 (second "temp" entry).
             for (var i = 0; i < 15; i++)
                 Press(app, KeyCode.CursorDown);
 
-            dialog.FavoritesListView.SelectedItem.Should().Be(15);
-            dialog.FavoritesListView.Viewport.Top.Should().BePositive();
-            var savedTop = dialog.FavoritesListView.Viewport.Top;
-            var sourceBefore = dialog.FavoritesListView.Source;
+            views.FavoritesList.SelectedItem.Should().Be(15);
+            views.FavoritesList.Viewport.Top.Should().BePositive();
+            var savedTop = views.FavoritesList.Viewport.Top;
+            var sourceBefore = views.FavoritesList.Source;
 
             // F2 opens inline editor with full name selected by graphemes; list cannot steal focus.
             Press(app, KeyCode.F2);
-            dialog.IsRenaming.Should().BeTrue();
-            dialog.RenameField.HasFocus.Should().BeTrue();
-            dialog.RenameField.Visible.Should().BeTrue();
-            dialog.RenameField.SelectedText.Should().Be("temp");
-            dialog.FavoritesListView.CanFocus.Should().BeFalse();
+            views.IsRenaming.Should().BeTrue();
+            views.RenameField.HasFocus.Should().BeTrue();
+            views.RenameField.Visible.Should().BeTrue();
+            views.RenameField.SelectedText.Should().Be("temp");
+            views.FavoritesList.CanFocus.Should().BeFalse();
 
             // Typing Tab, Down, and Del must keep focus in editor and edit draft instead of moving or deleting bookmark.
             Press(app, KeyCode.Tab);
-            dialog.RenameField.HasFocus.Should().BeTrue();
+            views.RenameField.HasFocus.Should().BeTrue();
             Press(app, KeyCode.CursorDown);
-            dialog.FavoritesListView.SelectedItem.Should().Be(15);
+            views.FavoritesList.SelectedItem.Should().Be(15);
             app.RaisePasteEvent("Проект: сборкиX");
             Press(app, KeyCode.CursorLeft);
             Press(app, KeyCode.Delete);
-            dialog.RenameField.Text.Should().Be("Проект: сборки");
+            views.RenameField.Text.Should().Be("Проект: сборки");
+            WaitForRunnerIdle(runner, posted);
             store.SaveCalls.Should().Be(0);
-            ReferenceEquals(dialog.FavoritesListView.Source, sourceBefore).Should().BeTrue();
+            ReferenceEquals(views.FavoritesList.Source, sourceBefore).Should().BeTrue();
 
             // Whitespace-only submit rejected in place without saving.
-            dialog.RenameField.Text = "   ";
+            views.RenameField.Text = "   ";
             Press(app, KeyCode.Enter);
-            dialog.IsRenaming.Should().BeTrue();
-            dialog.StatusText.Should().Contain("empty");
+            views.IsRenaming.Should().BeTrue();
+            views.StatusLabel.Text.Should().Contain("empty");
+            WaitForRunnerIdle(runner, posted);
             store.SaveCalls.Should().Be(0);
 
             // Simulate save error -> keeps draft and editor open for retry.
             store.NextSaveError = new(FavoriteError.IoError, "Disk full");
-            dialog.RenameField.Text = "Проект: сборки";
+            views.RenameField.Text = "Проект: сборки";
             Press(app, KeyCode.Enter);
-            Drain(posted);
-            dialog.IsRenaming.Should().BeTrue();
-            dialog.RenameField.HasFocus.Should().BeTrue();
-            dialog.RenameField.Text.Should().Be("Проект: сборки");
-            dialog.StatusText.Should().Contain("Disk full");
+            DrainUntil(posted, () => !views.RenameField.ReadOnly && views.StatusLabel.Text.Contains("Disk full", StringComparison.Ordinal));
+            views.IsRenaming.Should().BeTrue();
+            views.RenameField.HasFocus.Should().BeTrue();
+            views.RenameField.Text.Should().Be("Проект: сборки");
             store.Items[15].Name.Should().Be("temp");
 
             // Clear error and retry Enter -> commits ONLY row 15, leaves row 14 as "temp".
             store.NextSaveError = null;
             Press(app, KeyCode.Enter);
-            Drain(posted);
-            dialog.IsRenaming.Should().BeFalse();
-            dialog.FavoritesListView.HasFocus.Should().BeTrue();
-            dialog.FavoritesListView.SelectedItem.Should().Be(15);
-            dialog.FavoritesListView.Viewport.Top.Should().Be(savedTop);
+            DrainUntil(posted, () => !views.IsRenaming);
+            views.FavoritesList.HasFocus.Should().BeTrue();
+            views.FavoritesList.SelectedItem.Should().Be(15);
+            views.FavoritesList.Viewport.Top.Should().Be(savedTop);
             store.Items[14].Name.Should().Be("temp");
             store.Items[15].Name.Should().Be("Проект: сборки");
-            dialog.FavoritesListView.Source!.ToList()[14]!.ToString().Should().StartWith("temp ");
-            dialog.FavoritesListView.Source!.ToList()[15]!.ToString().Should().StartWith("Проект: сборки");
+            views.FavoritesList.Source!.ToList()[14]!.ToString().Should().StartWith("temp ");
+            views.FavoritesList.Source!.ToList()[15]!.ToString().Should().StartWith("Проект: сборки");
 
             // Confirming unchanged name does NOT write to store.
             var savesBeforeNoOp = store.SaveCalls;
             Press(app, KeyCode.F2);
             Press(app, KeyCode.Enter);
-            Drain(posted);
+            WaitForRunnerIdle(runner, posted);
             store.SaveCalls.Should().Be(savesBeforeNoOp);
 
             // F2 -> edit -> Esc discards draft without saving, list stays open; second Esc closes dialog.
             Press(app, KeyCode.F2);
             app.RaisePasteEvent("Discarded");
             Press(app, KeyCode.Esc);
-            dialog.IsRenaming.Should().BeFalse();
+            views.IsRenaming.Should().BeFalse();
             dialog.IsRunning.Should().BeTrue();
-            dialog.FavoritesListView.HasFocus.Should().BeTrue();
+            views.FavoritesList.HasFocus.Should().BeTrue();
             store.Items[15].Name.Should().Be("Проект: сборки");
+            WaitForRunnerIdle(runner, posted);
             store.SaveCalls.Should().Be(savesBeforeNoOp);
 
             Press(app, KeyCode.Esc);
         });
 
-        app.Run(dialog);
         dialog.IsRunning.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DelayedRenameSave_LocksEditorBlocksCancelAndCompletesOriginalTarget(bool failSave)
+    {
+        var store = new MemoryFavoritesStore([
+            new Favorite("One", @"C:\One"),
+            new Favorite("Two", @"C:\Two")
+        ]);
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        store.OnSave = () =>
+        {
+            started.Set();
+            release.Wait(TimeSpan.FromSeconds(5));
+        };
+        if (failSave)
+            store.NextSaveError = new(FavoriteError.IoError, "Write failed");
+
+        using var posted = new BlockingCollection<Action>();
+        using var session = await StartSessionAsync(posted);
+        using var runner = new FavoritesRunner(store, posted.Add);
+
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(76, 12);
+        using var dialog = new FavoritesDialog(session, runner, TestSettings.Default, 72, 8);
+        var views = new DialogViews(dialog);
+
+        RunDialog(app, dialog, () =>
+        {
+            DrainUntil(posted, () => views.FavoritesList.Source?.Count == 2);
+            Press(app, KeyCode.F2);
+            views.RenameField.Text = "Saved";
+            Press(app, KeyCode.Enter);
+            started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+            // While save is in flight, editor is read-only and Esc/move/F2/paste cannot start another draft.
+            views.IsRenaming.Should().BeTrue();
+            views.RenameField.ReadOnly.Should().BeTrue();
+            Press(app, KeyCode.Esc);
+            Press(app, KeyCode.CursorDown);
+            Press(app, KeyCode.F2);
+            app.RaisePasteEvent("Overwritten");
+            views.IsRenaming.Should().BeTrue();
+            views.RenameField.Text.Should().Be("Saved");
+            views.FavoritesList.SelectedItem.Should().Be(0);
+
+            release.Set();
+            if (failSave)
+            {
+                DrainUntil(posted, () => !views.RenameField.ReadOnly);
+                views.IsRenaming.Should().BeTrue();
+                views.RenameField.HasFocus.Should().BeTrue();
+                views.RenameField.Text.Should().Be("Saved");
+                views.StatusLabel.Text.Should().Contain("Write failed");
+                store.Items[0].Name.Should().Be("One");
+                Press(app, KeyCode.Esc);
+            }
+            else
+            {
+                DrainUntil(posted, () => !views.IsRenaming);
+                views.FavoritesList.HasFocus.Should().BeTrue();
+                views.FavoritesList.SelectedItem.Should().Be(0);
+                store.Items.Select(f => f.Name).Should().Equal("Saved", "Two");
+                views.FavoritesList.Source!.ToList()[0]!.ToString().Should().StartWith("Saved ");
+                views.FavoritesList.Source!.ToList()[1]!.ToString().Should().StartWith("Two ");
+            }
+
+            Press(app, KeyCode.Esc);
+        });
+    }
+
+    [Fact]
+    public async Task RenameConflict_KeepsDraftRequiresReloadAndReloadsFreshItems()
+    {
+        var store = new MemoryFavoritesStore([new Favorite("Initial", @"C:\One")])
+        {
+            NextSaveError = new(FavoriteError.Conflict, "Modified elsewhere")
+        };
+        using var posted = new BlockingCollection<Action>();
+        using var session = await StartSessionAsync(posted);
+        using var runner = new FavoritesRunner(store, posted.Add);
+
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(76, 12);
+        using var dialog = new FavoritesDialog(session, runner, TestSettings.Default, 72, 8);
+        var views = new DialogViews(dialog);
+
+        RunDialog(app, dialog, () =>
+        {
+            DrainUntil(posted, () => views.FavoritesList.Source?.Count == 1);
+            Press(app, KeyCode.F2);
+            views.RenameField.Text = "MyDraft";
+            store.Items = [new Favorite("FromOther", @"C:\One"), new Favorite("Added", @"C:\Two")];
+            Press(app, KeyCode.Enter);
+            DrainUntil(posted, () => !views.RenameField.ReadOnly && views.StatusLabel.Text.Contains("reload", StringComparison.OrdinalIgnoreCase));
+
+            views.IsRenaming.Should().BeTrue();
+            views.RenameField.Text.Should().Be("MyDraft");
+            views.StatusLabel.Text.Should().ContainAll("Esc", "Enter");
+
+            // Resubmitting Enter after conflict must not overwrite the external changes.
+            var callsAfterConflict = store.SaveCalls;
+            Press(app, KeyCode.Enter);
+            WaitForRunnerIdle(runner, posted);
+            store.SaveCalls.Should().Be(callsAfterConflict);
+
+            // Esc exits to list mode with reload prompt; Enter reloads fresh list.
+            Press(app, KeyCode.Esc);
+            views.IsRenaming.Should().BeFalse();
+            views.StatusLabel.Text.Should().Contain("reload");
+            views.HelpLabel.Text.Should().Contain("Reload");
+
+            store.NextSaveError = null;
+            Press(app, KeyCode.Enter);
+            DrainUntil(posted, () => views.FavoritesList.Source?.Count == 2);
+            views.FavoritesList.Source!.ToList()[0]!.ToString().Should().StartWith("FromOther");
+            views.FavoritesList.Source!.ToList()[1]!.ToString().Should().StartWith("Added");
+            Press(app, KeyCode.Esc);
+        });
     }
 
     [Fact]
@@ -155,6 +293,7 @@ public class FavoritesDialogTests
         using var app = CreateApp();
         app.Driver!.SetScreenSize(80, 20);
         using var dialog = new FavoritesDialog(session, runner, TestSettings.Default, 76, 16);
+        var views = new DialogViews(dialog);
 
         var sawHelp = false;
         app.Iteration += (_, _) =>
@@ -165,34 +304,32 @@ public class FavoritesDialogTests
             Press(app, KeyCode.Esc);
         };
 
-        app.Invoke(() =>
+        RunDialog(app, dialog, () =>
         {
-            Drain(posted);
+            DrainUntil(posted, () => views.FavoritesList.Source?.Count == 3);
             Press(app, KeyCode.CursorDown);
             Press(app, KeyCode.F2);
-            dialog.RenameField.Text = "DraftName";
-            dialog.RenameField.SelectedStart = 0;
-            dialog.RenameField.InsertionPoint = 5;
+            views.RenameField.Text = "DraftName";
+            views.RenameField.SelectedStart = 0;
+            views.RenameField.InsertionPoint = 5;
 
             Press(app, KeyCode.F1);
             sawHelp.Should().BeTrue();
-            dialog.IsRenaming.Should().BeTrue();
-            dialog.RenameField.HasFocus.Should().BeTrue();
-            dialog.RenameField.Text.Should().Be("DraftName");
-            dialog.RenameField.SelectedStart.Should().Be(0);
-            dialog.RenameField.InsertionPoint.Should().Be(5);
+            views.IsRenaming.Should().BeTrue();
+            views.RenameField.HasFocus.Should().BeTrue();
+            views.RenameField.Text.Should().Be("DraftName");
+            views.RenameField.SelectedStart.Should().Be(0);
+            views.RenameField.InsertionPoint.Should().Be(5);
 
             // Shrink terminal while renaming: row stays visible and rename field stays on the selected visible row.
             app.Driver!.SetScreenSize(44, 10);
-            var expectedRow = dialog.FavoritesListView.Frame.Y + (dialog.FavoritesListView.SelectedItem!.Value - dialog.FavoritesListView.Viewport.Top);
-            dialog.RenameField.Frame.Y.Should().Be(expectedRow);
-            dialog.RenameField.HasFocus.Should().BeTrue();
+            var expectedRow = views.FavoritesList.Frame.Y + (views.FavoritesList.SelectedItem!.Value - views.FavoritesList.Viewport.Top);
+            views.RenameField.Frame.Y.Should().Be(expectedRow);
+            views.RenameField.HasFocus.Should().BeTrue();
 
             Press(app, KeyCode.Esc);
             Press(app, KeyCode.Esc);
         });
-
-        app.Run(dialog);
     }
 
     [Fact]
@@ -211,58 +348,58 @@ public class FavoritesDialogTests
         using var app = CreateApp();
         app.Driver!.SetScreenSize(76, 14);
         using var dialog = new FavoritesDialog(session, runner, TestSettings.Default, 72, 10, available);
+        var views = new DialogViews(dialog);
 
-        app.Invoke(() =>
+        RunDialog(app, dialog, () =>
         {
-            Drain(posted);
+            DrainUntil(posted, () => views.FavoritesList.Source?.Count == 3);
             // Delete middle -> selects next ("Three").
             Press(app, KeyCode.CursorDown);
             Press(app, KeyCode.Delete);
-            Drain(posted);
+            DrainUntil(posted, () => views.FavoritesList.Source?.Count == 2);
             store.Items.Select(f => f.Name).Should().Equal("One", "Three");
-            dialog.FavoritesListView.SelectedItem.Should().Be(1);
+            views.FavoritesList.SelectedItem.Should().Be(1);
 
             // Delete last -> selects previous ("One").
             Press(app, KeyCode.Delete);
-            Drain(posted);
+            DrainUntil(posted, () => views.FavoritesList.Source?.Count == 1);
             store.Items.Select(f => f.Name).Should().Equal("One");
-            dialog.FavoritesListView.SelectedItem.Should().Be(0);
+            views.FavoritesList.SelectedItem.Should().Be(0);
 
             // Delete sole entry -> empty state advertising active addFavorite shortcut.
             Press(app, KeyCode.Delete);
-            Drain(posted);
+            DrainUntil(posted, () => views.FavoritesList.Source?.Count == 0);
             store.Items.Should().BeEmpty();
-            dialog.FavoritesListView.SelectedItem.Should().BeNull();
-            dialog.EmptyText.Should().Contain("No favorite folders yet.").And.Contain("Ctrl+Shift+D");
+            views.FavoritesList.SelectedItem.Should().BeNull();
+            views.EmptyLabel.Text.Should().Contain("No favorite folders yet.").And.Contain("Ctrl+Shift+D");
 
             // Enter, F2, Del on empty list do nothing.
             var saves = store.SaveCalls;
             Press(app, KeyCode.Enter);
             Press(app, KeyCode.F2);
             Press(app, KeyCode.Delete);
-            dialog.IsRenaming.Should().BeFalse();
+            WaitForRunnerIdle(runner, posted);
+            views.IsRenaming.Should().BeFalse();
             store.SaveCalls.Should().Be(saves);
             Press(app, KeyCode.Esc);
         });
-
-        app.Run(dialog);
 
         // Disabled addFavorite must NOT be advertised in empty state.
         var disabledSettings = SettingsLoader.Parse("""
             { "schemaVersion": 1, "keybindings": { "addFavorite": null } }
             """, @"C:\cfg\settings.json");
         using var emptyDialog = new FavoritesDialog(session, runner, disabledSettings, 72, 10, available);
-        app.Invoke(() =>
+        var emptyViews = new DialogViews(emptyDialog);
+        RunDialog(app, emptyDialog, () =>
         {
-            Drain(posted);
-            emptyDialog.EmptyText.Should().Contain("No favorite folders yet.").And.NotContain("Ctrl+Shift+D");
+            DrainUntil(posted, () => emptyViews.EmptyLabel.Text.Contains("No favorite folders yet.", StringComparison.Ordinal));
+            emptyViews.EmptyLabel.Text.Should().NotContain("Ctrl+Shift+D");
             Press(app, KeyCode.Esc);
         });
-        app.Run(emptyDialog);
     }
 
     [Fact]
-    public async Task OpenFavorite_HandlesFailureBlocksConcurrentInputCancelsOnEscAndSupportsRetry()
+    public async Task OpenFavorite_HandlesFailureBlocksConcurrentInputCancelsOnEscAndWaitsBeyond200Ms()
     {
         var store = new MemoryFavoritesStore([
             new Favorite("FileNow", @"D:\now-a-file"),
@@ -288,56 +425,60 @@ public class FavoritesDialogTests
                         release.Wait(TimeSpan.FromSeconds(5));
                         token.ThrowIfCancellationRequested();
                     }
+                    else
+                    {
+                        // Simulate a response arriving after 300ms (past the old 200ms idle drain pause).
+                        Thread.Sleep(300);
+                    }
                     return new(PathTarget.Directory);
                 }
                 return new(PathTarget.File);
             });
         await session.StartAsync(posted.Add, () => { });
-        Drain(posted);
+        DrainUntil(posted, () => session.Active.IsReadyForDirectoryOperation);
         using var runner = new FavoritesRunner(store, posted.Add);
 
         using var app = CreateApp();
         app.Driver!.SetScreenSize(76, 14);
         using var dialog = new FavoritesDialog(session, runner, TestSettings.Default, 72, 10);
+        var views = new DialogViews(dialog);
 
-        app.Invoke(() =>
+        RunDialog(app, dialog, () =>
         {
-            Drain(posted);
+            DrainUntil(posted, () => views.FavoritesList.Source?.Count == 2);
             // Opening a favorite replaced by a file shows error, keeps selection, and leaves pane unchanged.
             Press(app, KeyCode.Enter);
-            Drain(posted);
+            DrainUntil(posted, () => views.StatusLabel.Text.Contains("not a directory", StringComparison.Ordinal));
             dialog.IsRunning.Should().BeTrue();
-            dialog.StatusText.Should().Contain("not a directory");
-            dialog.FavoritesListView.SelectedItem.Should().Be(0);
+            views.FavoritesList.SelectedItem.Should().Be(0);
             session.Active.Path.Should().Be(@"C:\Start");
 
             // Move to Valid, press Enter, verify movement/Delete/repeat Enter are blocked while opening, then cancel with Esc.
             Press(app, KeyCode.CursorDown);
-            dialog.FavoritesListView.SelectedItem.Should().Be(1);
+            views.FavoritesList.SelectedItem.Should().Be(1);
             Press(app, KeyCode.Enter);
             started.Task.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
             Press(app, KeyCode.CursorUp);
             Press(app, KeyCode.Delete);
             Press(app, KeyCode.Enter);
-            dialog.FavoritesListView.SelectedItem.Should().Be(1);
+            views.FavoritesList.SelectedItem.Should().Be(1);
             store.SaveCalls.Should().Be(0);
             Press(app, KeyCode.Esc);
             release.Set();
         });
-
-        app.Run(dialog);
         session.Active.Path.Should().Be(@"C:\Start");
 
-        // Reopen and open Valid cleanly.
+        // Reopen and open Valid cleanly even with a 300ms delayed probe response.
         using var retryDialog = new FavoritesDialog(session, runner, TestSettings.Default, 72, 10);
-        app.Invoke(() =>
+        var retryViews = new DialogViews(retryDialog);
+        RunDialog(app, retryDialog, () =>
         {
-            Drain(posted);
+            DrainUntil(posted, () => retryViews.FavoritesList.Source?.Count == 2);
             Press(app, KeyCode.CursorDown);
             Press(app, KeyCode.Enter);
-            Drain(posted);
+            DrainUntil(posted, () => session.Active.Path == @"D:\valid");
         });
-        app.Run(retryDialog);
+        retryDialog.IsRunning.Should().BeFalse();
         session.Active.Path.Should().Be(@"D:\valid");
         session.Active.SelectedEntry!.Value.Entry.Name.Should().Be("inside.txt");
     }
@@ -356,28 +497,26 @@ public class FavoritesDialogTests
         using var app = CreateApp();
         app.Driver!.SetScreenSize(76, 14);
         using var dialog = new FavoritesDialog(session, runner, TestSettings.Default, 72, 10);
+        var views = new DialogViews(dialog);
 
-        app.Invoke(() =>
+        RunDialog(app, dialog, () =>
         {
-            Drain(posted);
-            dialog.EmptyText.Should().Contain("Bad JSON syntax").And.Contain("retry");
+            DrainUntil(posted, () => views.EmptyLabel.Text.Contains("Bad JSON syntax", StringComparison.Ordinal));
+            views.EmptyLabel.Text.Should().Contain("retry");
 
             store.NextLoadError = null;
             Press(app, KeyCode.Enter);
-            Drain(posted);
-            dialog.FavoritesListView.Source!.Count.Should().Be(1);
-            dialog.FavoritesListView.SelectedItem.Should().Be(0);
-            dialog.EmptyText.Should().BeEmpty();
+            DrainUntil(posted, () => views.FavoritesList.Source?.Count == 1);
+            views.FavoritesList.SelectedItem.Should().Be(0);
+            views.EmptyLabel.Text.Should().BeEmpty();
             Press(app, KeyCode.Esc);
         });
-
-        app.Run(dialog);
     }
 
     [Fact]
-    public async Task NarrowWindowWithoutShowFullPathOrHints_WrapsFullSelectedPath()
+    public async Task NarrowWindowWithoutShowFullPathOrHints_ScrollsOverflowingPathAndUpdatesDetailsDuringRenameResize()
     {
-        var longPath = @"C:\VeryLongSegmentOne\VeryLongSegmentTwo\VeryLongSegmentThree\FinalFolder";
+        var longPath = @"C:\Root\SegmentAlpha\SegmentBeta\SegmentGamma\MIDDLE-MARKER-123456\SegmentDelta\SegmentEpsilon\SegmentZeta\SegmentEta\SegmentTheta\SegmentIota\SegmentKappa\SegmentLambda\SegmentMu\TAIL-MARKER-987654";
         var store = new MemoryFavoritesStore([new Favorite("Long", longPath)]);
         using var posted = new BlockingCollection<Action>();
         using var session = await StartSessionAsync(posted);
@@ -394,16 +533,57 @@ public class FavoritesDialogTests
         using var app = CreateApp();
         app.Driver!.SetScreenSize(32, 14);
         using var dialog = new FavoritesDialog(session, runner, settings, 28, 10);
+        var views = new DialogViews(dialog);
 
-        app.Invoke(() =>
+        RunDialog(app, dialog, () =>
         {
-            Drain(posted);
-            dialog.HelpText.Should().BeEmpty();
-            dialog.DetailText.Replace("\n", "", StringComparison.Ordinal).Should().Be(longPath);
+            DrainUntil(posted, () => views.FavoritesList.Source?.Count == 1);
+            views.HelpLabel.Text.Should().BeEmpty();
+            views.DetailText.Replace("\n", "", StringComparison.Ordinal).Should().Be(longPath);
+            views.DetailList.Source!.Count.Should().BeGreaterThan(views.DetailList.Viewport.Height);
+            views.DetailList.CanFocus.Should().BeTrue();
+
+            // Tab moves focus into the detail list so arrows/End scroll to the middle and tail without F3.
+            Press(app, KeyCode.Tab);
+            views.DetailList.HasFocus.Should().BeTrue();
+            Press(app, KeyCode.End);
+            var endVisibleTop = views.DetailList.Viewport.Top;
+            endVisibleTop.Should().BePositive();
+            views.DetailList.SelectedItem.Should().Be(views.DetailList.Source.Count - 1);
+
+            // Pressing Enter in the detail list must not close the dialog.
+            Press(app, KeyCode.Enter);
+            dialog.IsRunning.Should().BeTrue();
+
+            // Tab returns focus to the favorites list.
+            Press(app, KeyCode.Tab);
+            views.FavoritesList.HasFocus.Should().BeTrue();
             Press(app, KeyCode.Esc);
         });
 
-        app.Run(dialog);
+        // Shrinking during F2 must immediately wrap and show details instead of leaving them blank until Esc.
+        var mediumPath = @"C:\Projects\Twyx\SomeLongSubfolder\Final";
+        var resizeStore = new MemoryFavoritesStore([new Favorite("Med", mediumPath)]);
+        using var resizeRunner = new FavoritesRunner(resizeStore, posted.Add);
+        app.Driver!.SetScreenSize(80, 24);
+        using var resizeDialog = new FavoritesDialog(session, resizeRunner, TestSettings.Default, 76, 20);
+        var resizeViews = new DialogViews(resizeDialog);
+
+        RunDialog(app, resizeDialog, () =>
+        {
+            DrainUntil(posted, () => resizeViews.FavoritesList.Source?.Count == 1);
+            Press(app, KeyCode.F2);
+            resizeViews.IsRenaming.Should().BeTrue();
+            resizeViews.DetailList.Visible.Should().BeFalse();
+
+            app.Driver!.SetScreenSize(32, 14);
+            resizeViews.IsRenaming.Should().BeTrue();
+            resizeViews.DetailList.Visible.Should().BeTrue();
+            resizeViews.DetailText.Replace("\n", "", StringComparison.Ordinal).Should().Be(mediumPath);
+
+            Press(app, KeyCode.Esc);
+            Press(app, KeyCode.Esc);
+        });
     }
 
     private static async Task<NavigationSession> StartSessionAsync(BlockingCollection<Action> posted)
@@ -411,14 +591,46 @@ public class FavoritesDialogTests
         var session = new NavigationSession(@"C:\Start", (_, _) => new DirectoryListing([new("dir", true)]),
             probe: (_, _) => new(PathTarget.Directory));
         await session.StartAsync(posted.Add, () => { });
-        Drain(posted);
+        DrainUntil(posted, () => session.Active.IsReadyForDirectoryOperation);
         return session;
     }
 
-    private static void Drain(BlockingCollection<Action> posted)
+    private static void RunDialog(IApplication app, FavoritesDialog dialog, Action body)
     {
-        while (posted.TryTake(out var action, TimeSpan.FromMilliseconds(200)))
-            action();
+        app.Invoke(() =>
+        {
+            try
+            {
+                body();
+            }
+            finally
+            {
+                if (dialog.IsRunning)
+                    app.RequestStop(dialog);
+            }
+        });
+        app.Run(dialog);
+    }
+
+    private static void DrainUntil(BlockingCollection<Action> posted, Func<bool> condition, TimeSpan? timeout = null)
+    {
+        var deadline = Environment.TickCount64 + (long)(timeout ?? TimeSpan.FromSeconds(5)).TotalMilliseconds;
+        while (!condition())
+        {
+            var remainingMs = deadline - Environment.TickCount64;
+            if (remainingMs <= 0)
+                throw new TimeoutException("Timed out waiting for expected UI callback.");
+
+            if (posted.TryTake(out var action, TimeSpan.FromMilliseconds(Math.Min(remainingMs, 100))))
+                action();
+        }
+    }
+
+    private static void WaitForRunnerIdle(FavoritesRunner runner, BlockingCollection<Action> posted)
+    {
+        var completed = false;
+        runner.EnqueueLoad(forceReload: false, _ => completed = true).Should().BeTrue();
+        DrainUntil(posted, () => completed);
     }
 
     private static void Press(IApplication app, KeyCode key) => app.Keyboard.RaiseKeyDownEvent(new Key(key));
@@ -430,23 +642,55 @@ public class FavoritesDialogTests
         return app;
     }
 
+    private sealed class DialogViews
+    {
+        public ListView FavoritesList { get; }
+        public ListView DetailList { get; }
+        public TextField RenameField { get; }
+        public Label EmptyLabel { get; }
+        public Label StatusLabel { get; }
+        public Label HelpLabel { get; }
+
+        public DialogViews(FavoritesDialog dialog)
+        {
+            var lists = dialog.SubViews.OfType<ListView>().ToArray();
+            lists.Should().HaveCount(2);
+            FavoritesList = lists[0];
+            DetailList = lists[1];
+            RenameField = dialog.SubViews.OfType<TextField>().Single();
+            var labels = dialog.SubViews.OfType<Label>().ToArray();
+            labels.Should().HaveCount(3);
+            EmptyLabel = labels[0];
+            StatusLabel = labels[1];
+            HelpLabel = labels[2];
+        }
+
+        public bool IsRenaming => RenameField.Visible && RenameField.HasFocus;
+
+        public string DetailText => DetailList.Source is null
+            ? ""
+            : string.Join('\n', DetailList.Source.ToList().Cast<object>().Select(static x => x.ToString()));
+    }
+
     private sealed class MemoryFavoritesStore(Favorite[] initial) : IFavoritesStore
     {
-        public Favorite[] Items { get; private set; } = [.. initial];
+        public Favorite[] Items { get; set; } = [.. initial];
         public int SaveCalls { get; private set; }
         public FavoriteStoreLoadResult? NextLoadError { get; set; }
         public FavoriteStoreSaveResult? NextSaveError { get; set; }
+        public Action? OnSave { get; set; }
 
-        public FavoriteStoreLoadResult Load() => NextLoadError ?? new(Items, null);
+        public FavoriteStoreLoadResult Load() => NextLoadError ?? new(Items, null, Version: "v1");
 
-        public FavoriteStoreSaveResult Save(IReadOnlyList<Favorite> favorites)
+        public FavoriteStoreSaveResult Save(IReadOnlyList<Favorite> favorites, string? expectedVersion)
         {
             SaveCalls++;
+            OnSave?.Invoke();
             if (NextSaveError is { } err)
                 return err;
 
             Items = [.. favorites];
-            return FavoriteStoreSaveResult.Success;
+            return new(Version: $"v{SaveCalls + 1}");
         }
     }
 }

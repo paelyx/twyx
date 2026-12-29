@@ -107,7 +107,14 @@ public static class TerminalApp
                     if (fileCommand == FileCommand.GoToPath)
                         RunModal(() => GoToPathDialog.Show(app, session, settings, availableCommands));
                     else if (fileCommand == FileCommand.ShowFavorites && favoritesRunner is not null)
-                        RunModal(() => FavoritesDialog.Show(app, session, favoritesRunner, settings, availableCommands));
+                    {
+                        if (FavoritesDialog.CanClose(settings.KeyBindings))
+                            RunModal(() => FavoritesDialog.Show(app, session, favoritesRunner, settings, availableCommands));
+                        else
+                            footerStatus.ShowTransient(
+                                "Cannot open favorites: bind dialogCancel in settings.json.",
+                                protect: true);
+                    }
                     else if (fileCommand == FileCommand.AddFavorite)
                         TriggerAddFavorite();
                     else if (fileCommand == FileCommand.CopyFullPath)
