@@ -22,8 +22,10 @@ internal sealed class WindowsClipboardWriter(
         if (!_native.IsSupported)
             return ClipboardWriteResult.Unavailable;
 
-        if (busyWait < TimeSpan.Zero)
-            busyWait = TimeSpan.Zero;
+        if (busyWait <= TimeSpan.Zero)
+            return ClipboardWriteResult.Busy;
+
+        var start = _timeProvider.GetTimestamp();
 
         // Allocate, populate, and unlock HGLOBAL before opening or emptying the clipboard.
         var hGlobal = PrepareUnicodeHandle(text);
@@ -33,6 +35,9 @@ internal sealed class WindowsClipboardWriter(
         var transferOwnership = false;
         try
         {
+            if (Remaining(start, busyWait) <= TimeSpan.Zero)
+                return ClipboardWriteResult.Busy;
+
             // A valid owner HWND is required by OpenClipboard/EmptyClipboard/SetClipboardData.
             var hwnd = _native.CreateOwnerWindow();
             if (hwnd == IntPtr.Zero)
@@ -40,12 +45,15 @@ internal sealed class WindowsClipboardWriter(
 
             try
             {
-                var openResult = TryOpenClipboard(hwnd, busyWait);
+                var openResult = TryOpenClipboard(hwnd, start, busyWait);
                 if (openResult != ClipboardWriteResult.Success)
                     return openResult;
 
                 try
                 {
+                    if (Remaining(start, busyWait) <= TimeSpan.Zero)
+                        return ClipboardWriteResult.Busy;
+
                     if (!_native.EmptyClipboard())
                         return ClassifyError(_native.GetLastError());
 
@@ -102,11 +110,13 @@ internal sealed class WindowsClipboardWriter(
         return hGlobal;
     }
 
-    private ClipboardWriteResult TryOpenClipboard(IntPtr hwnd, TimeSpan busyWait)
+    private ClipboardWriteResult TryOpenClipboard(IntPtr hwnd, long start, TimeSpan busyWait)
     {
-        var start = _timeProvider.GetTimestamp();
         while (true)
         {
+            if (Remaining(start, busyWait) <= TimeSpan.Zero)
+                return ClipboardWriteResult.Busy;
+
             if (_native.OpenClipboard(hwnd))
                 return ClipboardWriteResult.Success;
 
@@ -114,13 +124,16 @@ internal sealed class WindowsClipboardWriter(
             if (error != ErrorAccessDenied)
                 return ClipboardWriteResult.Unavailable;
 
-            var remaining = busyWait - _timeProvider.GetElapsedTime(start);
+            var remaining = Remaining(start, busyWait);
             if (remaining <= TimeSpan.Zero)
                 return ClipboardWriteResult.Busy;
 
             _native.Sleep(remaining < RetryDelay ? remaining : RetryDelay);
         }
     }
+
+    private TimeSpan Remaining(long start, TimeSpan busyWait) =>
+        busyWait - _timeProvider.GetElapsedTime(start);
 
     private static ClipboardWriteResult ClassifyError(int error) =>
         error == ErrorAccessDenied

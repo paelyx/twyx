@@ -65,7 +65,9 @@ public static class TerminalApp
             outcome =>
             {
                 if (!closed)
-                    footerStatus.ShowTransient(ClipboardMessageFormatter.FormatOutcome(outcome));
+                    footerStatus.ShowTransient(
+                        ClipboardMessageFormatter.FormatOutcome(outcome),
+                        protect: outcome.Result != ClipboardWriteResult.Success);
             });
         using var coordinator = operations is not null
             ? new OperationCoordinator(app, session, window, settings, operations, recycleBin, action => wakeup.Post(app, action), footerStatus, availableCommands, modals)

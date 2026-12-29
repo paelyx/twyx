@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Operations;
@@ -302,6 +303,145 @@ public class ClipboardCopyTerminalTests
     }
 
     [Fact]
+    public void WindowsClipboardWriter_AbortsWithoutOpeningOrEmptyingWhenDeadlineExpiresDuringSleep()
+    {
+        var time = new ManualTimeProvider();
+        var native = new FakeWindowsClipboardNative
+        {
+            FailAt = "OpenClipboard",
+            LastError = 5
+        };
+        native.OnSleep = _ =>
+        {
+            // Simulate a late thread wakeup past the 10ms budget after the clipboard becomes free.
+            time.Advance(TimeSpan.FromMilliseconds(100));
+            native.FailAt = null;
+        };
+
+        var writer = new WindowsClipboardWriter(native, time);
+        writer.WriteText("report.txt", TimeSpan.FromMilliseconds(10))
+            .Should().Be(ClipboardWriteResult.Busy);
+
+        native.Calls.Count(static call => call == "OpenClipboard:owner").Should().Be(1);
+        native.Calls.Should().NotContain("EmptyClipboard");
+        native.Calls.Should().NotContain("SetClipboardData:13");
+        native.Calls.Should().Contain("DestroyOwnerWindow");
+        native.FreedHandles.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task OperationCompletion_DefersBehindProtectedClipboardErrorAndShowsBoth()
+    {
+        var time = new VirtualTimeProvider();
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create(time).Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        using var started = new ManualResetEventSlim();
+        using var allowFinish = new ManualResetEventSlim();
+        var ops = new GatedCopyOperations(started, allowFinish);
+        using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("doc.txt", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default)
+        { App = app, Frame = new System.Drawing.Rectangle(0, 0, 80, 24) };
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var initAction)) initAction();
+
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add, footer);
+
+        app.Invoke(() =>
+        {
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Backspace));
+            app.Keyboard.RaiseKeyDownEvent(new Key((KeyCode)'2'));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+
+        coordinator.HandleCommand(FileCommand.Copy);
+        started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+        // Protected clipboard error is shown right before the copy completes.
+        footer.ShowTransient(
+            ClipboardMessageFormatter.FormatOutcome(new(ClipboardCopyKind.Name, ClipboardWriteResult.Busy)),
+            protect: true);
+        window.FooterText.Should().Be("Clipboard is busy. Try again.");
+
+        // Finish copy through coordinator (runs real HandleProgress(null) and HandleCompleted).
+        allowFinish.Set();
+        posted.TryTake(out var onProgressNull, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        posted.TryTake(out var onCompleted, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        onProgressNull!();
+        onCompleted!();
+
+        // Clipboard error stays visible instead of being overwritten by completion status.
+        window.FooterText.Should().Be("Clipboard is busy. Try again.");
+
+        // After 3s, the deferred file operation outcome is displayed.
+        time.Advance(TimeSpan.FromSeconds(3.1));
+        app.TimedEvents?.RunTimers();
+        window.FooterText.Should().Be("Copied doc.txt");
+
+        // After another 3s, the footer clears.
+        time.Advance(TimeSpan.FromSeconds(3.1));
+        app.TimedEvents?.RunTimers();
+        window.FooterText.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task CancelOperation_ReplacesOperationInProgressImmediatelyWithCancelling()
+    {
+        var time = new VirtualTimeProvider();
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create(time).Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        using var started = new ManualResetEventSlim();
+        using var allowFinish = new ManualResetEventSlim();
+        var ops = new GatedCopyOperations(started, allowFinish);
+        using var session = new NavigationSession(@"C:\Work", (_, _) => new DirectoryListing([new("doc.txt", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default)
+        { App = app, Frame = new System.Drawing.Rectangle(0, 0, 80, 24) };
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var initAction)) initAction();
+
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null, posted.Add, footer);
+
+        app.Invoke(() =>
+        {
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Backspace));
+            app.Keyboard.RaiseKeyDownEvent(new Key((KeyCode)'2'));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+
+        // F5 -> starts copy.
+        coordinator.HandleCommand(FileCommand.Copy);
+        started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+
+        // F5 -> shows non-protected "Operation in progress".
+        coordinator.HandleCommand(FileCommand.Copy);
+        window.FooterText.Should().Be("Operation in progress");
+
+        // Esc -> immediately replaces "Operation in progress" with "Cancelling…" without waiting 3s.
+        coordinator.HandleCommand(FileCommand.CancelOperation);
+        while (posted.TryTake(out var cb, TimeSpan.FromMilliseconds(200)))
+            cb();
+        window.FooterText.Should().Be("Cancelling…");
+
+        // Protected clipboard error is still preserved during Cancelling until its timer expires.
+        footer.ShowTransient(
+            ClipboardMessageFormatter.FormatOutcome(new(ClipboardCopyKind.FullPath, ClipboardWriteResult.Unavailable)),
+            protect: true);
+        footer.SetProgress(new FileOperationProgress(FileOperationKind.Copy, FileOperationPhase.Cancelling, IsIndeterminate: true));
+        window.FooterText.Should().Be("Clipboard is unavailable.");
+
+        time.Advance(TimeSpan.FromSeconds(3.1));
+        app.TimedEvents?.RunTimers();
+        window.FooterText.Should().Be("Cancelling…");
+
+        allowFinish.Set();
+        while (posted.TryTake(out var finishCb, TimeSpan.FromMilliseconds(500)))
+            finishCb();
+    }
+
+    [Fact]
     public void HelpFormatter_OmitsCancelOperationWhenOnlyGoToPathAndCopyCommandsAreAvailable()
     {
         var available = new HashSet<FileCommand> { FileCommand.GoToPath, FileCommand.CopyFullPath, FileCommand.CopyName };
@@ -348,9 +488,9 @@ public class ClipboardCopyTerminalTests
         private static readonly IntPtr FakeOwner = new(0x300);
 
         public bool IsSupported => true;
-        public string? FailAt { get; init; }
+        public string? FailAt { get; set; }
         public int LastError { get; init; }
-        public Action<TimeSpan>? OnSleep { get; init; }
+        public Action<TimeSpan>? OnSleep { get; set; }
         public List<string> Calls { get; } = [];
         public List<IntPtr> FreedHandles { get; } = [];
         public string? CopiedText { get; private set; }
@@ -429,6 +569,27 @@ public class ClipboardCopyTerminalTests
         {
             TotalSlept += delay;
             OnSleep?.Invoke(delay);
+        }
+    }
+
+    private sealed class GatedCopyOperations(ManualResetEventSlim started, ManualResetEventSlim allowFinish) : IFileOperations
+    {
+        public PathProbeKind ProbePath(string path) =>
+            path.EndsWith("Work", StringComparison.OrdinalIgnoreCase) ? PathProbeKind.Directory : PathProbeKind.Missing;
+        public FileOperationResult Rename(string s, string n, bool d, CancellationToken t) => throw new NotSupportedException();
+        public FileOperationResult CreateEmptyFile(string p, string f, CancellationToken t) => throw new NotSupportedException();
+        public FileOperationResult CreateDirectory(string p, string f, CancellationToken t) => throw new NotSupportedException();
+        public FileOperationResult Move(string s, string d, Action<FileOperationProgress> r, CancellationToken t) => throw new NotSupportedException();
+        public FileOperationResult Move(string s, string d, Action<FileOperationProgress> r, bool? isDirectory, FileIdentityToken? identity, CancellationToken t) => throw new NotSupportedException();
+        public FileOperationResult Copy(string s, string d, Action<FileOperationProgress> r, bool? isDirectory, FileIdentityToken? identity, CancellationToken t) => Copy(s, d, r, t);
+        public TransferPrecheckResult ValidateTransferTarget(FileOperationKind kind, string source, bool isDirectory, string destination, CancellationToken token) => throw new NotSupportedException();
+        public FileOperationResult PrepareDeletion(string path, bool isDirectory, FileOperationKind kind, CancellationToken token) => throw new NotSupportedException();
+        public FileOperationResult DeletePermanently(DeletionTarget s, Action<FileOperationProgress> r, CancellationToken t) => throw new NotSupportedException();
+        public FileOperationResult Copy(string s, string d, Action<FileOperationProgress> r, CancellationToken t)
+        {
+            started.Set();
+            allowFinish.Wait(TimeSpan.FromSeconds(5));
+            return FileOperationResult.Success(FileOperationKind.Copy, sourcePath: s, targetPath: d);
         }
     }
 

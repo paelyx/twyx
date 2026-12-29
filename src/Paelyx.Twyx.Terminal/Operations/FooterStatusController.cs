@@ -16,6 +16,8 @@ internal sealed class FooterStatusController : IDisposable
 
     private object? _statusTimeout;
     private FileOperationProgress? _latestProgress;
+    private (string Text, TimeSpan Duration)? _deferredStatus;
+    private bool _isProtected;
     private int _spinnerTick;
     private bool _disposed;
 
@@ -38,40 +40,72 @@ internal sealed class FooterStatusController : IDisposable
         if (_disposed)
             return;
 
+        var enteringCancelling = progress is { Phase: FileOperationPhase.Cancelling }
+            && _latestProgress?.Phase != FileOperationPhase.Cancelling;
         _latestProgress = progress;
+
         if (_statusTimeout is not null)
-            return;
+        {
+            if (!enteringCancelling || _isProtected)
+                return;
+
+            ClearTimer();
+        }
 
         DrawProgress();
     }
 
-    public void ShowTransient(string text, TimeSpan? duration = null)
+    public void ShowTransient(string text, bool protect = false, TimeSpan? duration = null)
     {
         if (_disposed)
             return;
 
-        ClearTimer();
-        _window.SetFooterText(text);
-        object? timeout = null;
-        _statusTimeout = timeout = _app.AddTimeout(duration ?? DefaultDuration, () =>
+        var effectiveDuration = duration ?? DefaultDuration;
+        if (_statusTimeout is not null && _isProtected && !protect)
         {
-            if (!_disposed && _statusTimeout == timeout)
-            {
-                _statusTimeout = null;
-                DrawProgress();
-            }
+            _deferredStatus = (text, effectiveDuration);
+            return;
+        }
 
-            return false;
-        });
+        ClearTimer();
+        _isProtected = protect;
+        ShowTimed(text, effectiveDuration);
     }
 
     public void ClearTimer()
     {
+        _isProtected = false;
+        _deferredStatus = null;
         if (_statusTimeout is { } timeout)
         {
             _statusTimeout = null;
             _app.RemoveTimeout(timeout);
         }
+    }
+
+    private void ShowTimed(string text, TimeSpan duration)
+    {
+        _window.SetFooterText(text);
+        object? timeout = null;
+        _statusTimeout = timeout = _app.AddTimeout(duration, () =>
+        {
+            if (!_disposed && _statusTimeout == timeout)
+            {
+                _statusTimeout = null;
+                _isProtected = false;
+                if (_deferredStatus is { } deferred)
+                {
+                    _deferredStatus = null;
+                    ShowTimed(deferred.Text, deferred.Duration);
+                }
+                else
+                {
+                    DrawProgress();
+                }
+            }
+
+            return false;
+        });
     }
 
     private void OnDriveSelectionChanged()
