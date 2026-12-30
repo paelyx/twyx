@@ -378,6 +378,82 @@ public class TerminalLoopTests
     }
 
     [Fact]
+    public void Write_MasksOnlyChangedEdgesAndClearsIdenticalCellsWhenTheCursorDisappears()
+    {
+        using var output = HeadlessTerminal.Create(() => new PaneOutput(HighlightStyle.WezTerm));
+        var buffer = new OutputBufferImpl();
+        buffer.SetSize(5, 1);
+        buffer.CurrentAttribute = TerminalTheme.Default.Cursor;
+        buffer.AddStr(" abc ");
+        output.GetHighlight = () => new CursorHighlight(0, 4, 0);
+
+        output.Write(buffer);
+        var frame = output.GetLastOutput();
+        frame.Should().Contain(" abc ").And.Contain("\e7\e[1;1H\e]1337;File=")
+            .And.Contain("\a\e[1;5H\e]1337;File=").And.EndWith("\a\e8");
+        output.Write(buffer);
+        output.GetLastOutput().Should().Be(frame);
+
+        buffer.Move(0, 0);
+        buffer.AddStr("*");
+        output.Write(buffer);
+        output.GetLastOutput().Should().Contain("*").And.Contain("\e]1337;", Exactly.Twice());
+        output.GetHighlight = () => null;
+        output.Write(buffer);
+        output.GetLastOutput().Should().Contain("*").And.EndWith(" ").And.NotContain("1337;");
+    }
+
+    [Theory]
+    [InlineData("WezTerm", null, " C: ", true)]
+    [InlineData("WezTerm", "plain", "‹C:›", false)]
+    [InlineData("WezTerm", "unknown", "‹C:›", false)]
+    [InlineData("Windows_Terminal", null, "‹C:›", false)]
+    [InlineData(null, null, "‹C:›", false)]
+    [InlineData(null, "powerline", "\uE0B6C:\uE0B4", false)]
+    public void Write_DecoratesTheDriveWithoutChangingItsBuffer(string? program, string? style, string text, bool masked)
+    {
+        using var output = HeadlessTerminal.Create(() => new PaneOutput(CursorEdges.Resolve(program, style)));
+        var buffer = new OutputBufferImpl();
+        buffer.SetSize(4, 1);
+        buffer.CurrentAttribute = TerminalTheme.Default.ActiveDrive;
+        buffer.AddStr("‹C:›");
+        output.GetHighlight = () => new CursorHighlight(0, 3, 0, Drive: true);
+
+        output.Write(buffer);
+
+        var frame = output.GetLastOutput();
+        frame.Contains("\e]1337;", StringComparison.Ordinal).Should().Be(masked);
+        var visible = System.Text.RegularExpressions.Regex.Replace(frame.Split("\e7")[0], @"\x1b\[[\d;]*m", "");
+        visible.Should().Be(text);
+        buffer.Contents![0, 0].Grapheme.Should().Be("‹");
+        buffer.Contents[0, 3].Grapheme.Should().Be("›");
+    }
+
+    [Fact]
+    public void WindowsTerminal_IgnoresInheritedWezTermDetection()
+    {
+        CursorEdges.Resolve("WezTerm", null, "session").Should().Be(HighlightStyle.Plain);
+    }
+
+    [Fact]
+    public void Write_RestoresAndRetriesDriveEdgesAfterFailure()
+    {
+        using var output = HeadlessTerminal.Create(() => new PaneOutput(HighlightStyle.WezTerm));
+        var buffer = new FailingBuffer();
+        buffer.SetSize(4, 1);
+        buffer.CurrentAttribute = TerminalTheme.Default.ActiveDrive;
+        buffer.AddStr("‹D:›");
+        output.GetHighlight = () => new CursorHighlight(0, 3, 0, Drive: true);
+        buffer.FailNextWrite = true;
+
+        FluentActions.Invoking(() => output.Write(buffer)).Should().Throw<IOException>();
+        buffer.Contents![0, 0].Grapheme.Should().Be("‹");
+        buffer.Contents[0, 3].Grapheme.Should().Be("›");
+        output.Write(buffer);
+        output.GetLastOutput().Should().Contain(" D: ").And.Contain("\e]1337;", Exactly.Twice());
+    }
+
+    [Fact]
     public void Write_RetriesTheWholeBufferAfterAnOutputFailure()
     {
         using var output = HeadlessTerminal.Create(() => new PaneOutput());

@@ -23,12 +23,14 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
     }
 
     public int RowCapacity => _rows.Length;
+    public CursorHighlight? Highlight { get; private set; }
 
     public ClipScope BeginDraw(Rectangle bounds, bool resetRows, bool clearRows = false)
     {
         var clip = new ClipScope(view, bounds);
         if (resetRows)
         {
+            Highlight = null;
             var rowCount = Math.Max(0, bounds.Height - 1);
             _rows = new RowState[rowCount];
             _layout = PaneColumnLayout.Create(bounds.Width);
@@ -108,7 +110,13 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
     {
         if (highlighted)
         {
-            DrawRow(bounds, row, DirectoryPaneFormatter.BuildRow(parts, layout, selected: true), highlighted: true);
+            var text = DirectoryPaneFormatter.BuildRow(parts, layout, selected: true);
+            DrawRow(bounds, row, text, highlighted: true);
+            // A narrow name or branch label can occupy the last cell, including
+            // the trailing half of a wide grapheme.
+            Highlight = text.EndsWith(' ') && bounds.Width >= 3
+                ? new(bounds.Left, bounds.Right - 1, bounds.Y + row + 1)
+                : null;
             return;
         }
 
@@ -279,6 +287,8 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
     {
         ref var state = ref _rows[row];
         var y = bounds.Y + row + 1;
+        if (Highlight?.Row == y)
+            Highlight = null;
 
         if (state.FullWidth)
         {

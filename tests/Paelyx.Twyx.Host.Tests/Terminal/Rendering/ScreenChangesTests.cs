@@ -8,6 +8,56 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Rendering;
 
 public class ScreenChangesTests
 {
+    [Fact]
+    public void Filter_TracksMaskChangesEvenWhenTheTextAndAttributesStayTheSame()
+    {
+        var buffer = new OutputBufferImpl();
+        buffer.SetSize(6, 2);
+        buffer.CurrentAttribute = TerminalTheme.Default.Cursor;
+        buffer.FillRect(new(0, 0, 6, 2), ' ');
+        var changes = new ScreenChanges();
+        var first = new CursorHighlight(1, 4, 0);
+        var second = first with { Row = 1 };
+        changes.Filter(buffer, first).Should().BeTrue();
+        changes.Filter(buffer, first).Should().BeFalse();
+        DirtyCells(buffer).Should().Be("....../......");
+
+        changes.Filter(buffer, second).Should().BeTrue();
+        DirtyCells(buffer).Should().Be(".#..#./.#..#.");
+        changes.Filter(buffer).Should().BeFalse();
+        DirtyCells(buffer).Should().Be("....../.#..#.");
+
+        changes.Filter(buffer, second).Should().BeTrue();
+        buffer.ClearContents();
+        changes.Filter(buffer, second).Should().BeTrue();
+        buffer.SetSize(1, 1);
+        changes.Filter(buffer).Should().BeFalse();
+        DirtyCells(buffer).Should().Be("#");
+    }
+
+    [Theory]
+    [InlineData("*abc ", true, false)]
+    [InlineData(" abcd", false, false)]
+    [InlineData(" 文a ", true, true)]
+    public void Apply_PreservesNamesAndMarksInBothStyles(string text, bool canMask, bool canUseCaps)
+    {
+        var buffer = new OutputBufferImpl();
+        buffer.SetSize(5, 1);
+        buffer.CurrentAttribute = TerminalTheme.Default.Cursor;
+        buffer.AddStr(text);
+        var cells = buffer.Contents!;
+        var position = new CursorHighlight(0, 4, 0);
+        CursorEdges.Apply(cells, position, HighlightStyle.WezTerm).HasValue.Should().Be(canMask);
+        cells[0, 0].Grapheme.Should().Be(text[..1]);
+        cells[0, 4].Grapheme.Should().Be(text[^1..]);
+
+        var edges = CursorEdges.Apply(cells, position, HighlightStyle.Powerline);
+        edges.HasValue.Should().Be(canUseCaps);
+        edges?.Restore(cells);
+        cells[0, 0].Grapheme.Should().Be(text[..1]);
+        cells[0, 4].Grapheme.Should().Be(text[^1..]);
+    }
+
     [Theory]
     [InlineData(1, 1, ".........../.........../...........")]
     [InlineData(1, 2, ".........../.####....../.####......")]

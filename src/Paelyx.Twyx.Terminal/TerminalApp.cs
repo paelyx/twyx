@@ -53,9 +53,21 @@ public static class TerminalApp
         var theme = TerminalTheme.FromPalette(settings.Colors);
         using var wakeup = new UiWakeup();
         var useConsole = OperatingSystem.IsWindows() && !Console.IsInputRedirected;
+        var output = useConsole ? new PaneOutput(CursorEdges.Resolve(
+            Environment.GetEnvironmentVariable("TERM_PROGRAM"),
+            Environment.GetEnvironmentVariable("TWYX_CURSOR_STYLE"),
+            Environment.GetEnvironmentVariable("WT_SESSION"))) : null;
         using var app = useConsole
-            ? TerminalGuiFactory.Create(new ConsoleComponentFactory(wakeup.Signal))
+            ? TerminalGuiFactory.Create(new ConsoleComponentFactory(wakeup.Signal, output))
             : GuiApplication.Create();
+
+        if (output is not null)
+            output.GetHighlight = () => app.TopRunnableView switch
+            {
+                MainWindow main => main.Highlight,
+                TwyxDialog dialog => dialog.Highlight,
+                _ => null
+            };
 
         app.AnsiStartupGate = new();
         app.Init();

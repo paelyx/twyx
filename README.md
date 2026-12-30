@@ -87,7 +87,7 @@ Every Twyx shortcut is configurable under `keybindings` in `settings.json`, with
 | `Esc` | Close dialog, clear active filter, cancel drive selection, or request cancellation of the active background operation |
 | `Ctrl+Q` | Exit Twyx (prompts to stay or cancel if an operation is running) |
 
-A horizontal drive bar sits above each pane, highlighting the active pane's current drive (for example `[C:]`) in yellow and the other pane's current drive in muted gold. Press `Alt+1` or `Alt+2` to focus the left or right drive bar. The selected drive changes to `‹C:›`, and the file cursor disappears until you leave the selector. Use `←` / `→` or the unmodified digits `1`–`9` (built-in positional input, counted left to right from the start of the full drive list regardless of drive letters) to move the highlight without opening a folder or leaving the selector—for example, with `C: D: F:`, pressing `1` highlights `‹C:›`, `2` highlights `‹D:›`, and `3` highlights `‹F:›`. Configured drive-selector shortcuts take priority (for example `Alt+1`/`Alt+2` switch sides, and a custom binding on a digit runs that command); unbound `0`, out-of-range numbers, and modified digits leave the selection unchanged. Each digit immediately replaces the previous selection, and `←` / `→` continue from the new position. Press `Enter` to open the highlighted drive root, or press a drive letter directly to open it immediately without confirmation—even when reselecting the current drive (for example `C:\Work` → `C:\`). Press `Esc` to cancel without changing directory or canceling an in-flight file operation. Inside subdirectories, a pinned `[..]` row appears at the top of the list for navigating to the parent directory (hidden at drive and UNC share roots).
+A horizontal drive bar sits above each pane, highlighting the active pane's current drive (for example `[C:]`) in yellow and the other pane's current drive in muted gold. Press `Alt+1` or `Alt+2` to focus the left or right drive bar. The file cursor disappears until you leave the selector. The selected drive shows `C:` with rounded ends in WezTerm or `‹C:›` in plain mode. Use `←` / `→` or the unmodified digits `1`–`9` (built-in positional input, counted left to right from the start of the full drive list regardless of drive letters) to move the highlight without opening a folder or leaving the selector—for example, with `C: D: F:`, pressing `1` highlights `C:`, `2` highlights `D:`, and `3` highlights `F:`. Configured drive-selector shortcuts take priority (for example `Alt+1`/`Alt+2` switch sides, and a custom binding on a digit runs that command); unbound `0`, out-of-range numbers, and modified digits leave the selection unchanged. Each digit immediately replaces the previous selection, and `←` / `→` continue from the new position. Press `Enter` to open the highlighted drive root, or press a drive letter directly to open it immediately without confirmation—even when reselecting the current drive (for example `C:\Work` → `C:\`). Press `Esc` to cancel without changing directory or canceling an in-flight file operation. Inside subdirectories, a pinned `[..]` row appears at the top of the list for navigating to the parent directory (hidden at drive and UNC share roots).
 
 ### Quick type-to-filter
 
@@ -187,6 +187,17 @@ twyx --reset-keybindings
 Errors before replacement leave the original file untouched. If replacement is interrupted, Twyx attempts to restore the displaced file without overwriting a concurrent save. If verification fails after replacement, the reset may already be active. On failure, Twyx exits nonzero and prints diagnostics to `stderr`. Check `settings.json` and any reported backup paths for recent edits before retrying. Run `twyx --help` to view CLI usage.
 
 Both `F7` (`newFolder`) and `Ctrl+N` (`newFile`) create inside `SelectedEntry.ParentPath ?? Active.Path`. Set `ui.showKeyHints` to `false` to hide shortcut hints and reclaim the bottom row for the file lists while keeping status, progress, Go to path match counters, and `F1` help available.
+
+### Rounded highlights
+
+In WezTerm, Twyx rounds the ends of the active file row, selected drive, focused dialog list row or button,
+and the selected Go to path suggestion. It uses two small transparent images and needs no special font.
+Windows Terminal and other terminals use plain highlights by default. Text carets and selections stay unchanged.
+
+To turn rounding off, set `$env:TWYX_CURSOR_STYLE = 'plain'` in PowerShell before starting Twyx.
+For a terminal and font that display single-cell Powerline symbols, try `$env:TWYX_CURSOR_STYLE = 'powerline'`.
+Twyx keeps plain edges when space is tight or a Powerline symbol would cover a mark.
+Run `Remove-Item Env:TWYX_CURSOR_STYLE` to restore automatic selection for the next launch.
 
 ### Colors
 

@@ -1,3 +1,4 @@
+using Paelyx.Twyx.Terminal.Rendering;
 using Terminal.Gui.Drawing;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Text;
@@ -8,15 +9,16 @@ internal sealed class ScreenChanges
 {
     private Cell[,]? _buffer;
     private Cell[,] _previous = new Cell[0, 0];
+    private CursorHighlight? _edges;
 
     public void Invalidate() => _buffer = null;
 
-    public void Filter(IOutputBuffer buffer)
+    public bool Filter(IOutputBuffer buffer, CursorHighlight? edges = null)
     {
         if (buffer.Contents is not { } cells)
         {
             Invalidate();
-            return;
+            return false;
         }
 
         // ClearContents and resize replace the array, even for a same-size refresh.
@@ -25,6 +27,18 @@ internal sealed class ScreenChanges
         {
             _buffer = cells;
             _previous = new Cell[buffer.Rows, buffer.Cols];
+            _edges = null;
+        }
+
+        // A mask can appear or disappear without changing a space or its colors.
+        // Only revisit the affected rows, including margins outside dialog controls.
+        var changed = _edges != edges;
+        if (changed)
+        {
+            if (_edges is { } old)
+                buffer.DirtyLines[old.Row] = true;
+            if (edges is { } current)
+                buffer.DirtyLines[current.Row] = true;
         }
 
         for (var y = 0; y < buffer.Rows; y++)
@@ -50,6 +64,25 @@ internal sealed class ScreenChanges
             }
 
             buffer.DirtyLines[y] = dirty;
+        }
+
+        if (changed && _edges is { } removed)
+            Redraw(removed);
+        _edges = edges;
+        if (edges is not { } next)
+            return false;
+
+        var overwritten = buffer.DirtyLines[next.Row] &&
+            (cells[next.Row, next.Left].IsDirty || cells[next.Row, next.Right].IsDirty);
+        if (changed || overwritten)
+            Redraw(next);
+        return changed || overwritten;
+
+        void Redraw(CursorHighlight span)
+        {
+            buffer.DirtyLines[span.Row] = true;
+            cells[span.Row, span.Left].IsDirty = true;
+            cells[span.Row, span.Right].IsDirty = true;
         }
     }
 }

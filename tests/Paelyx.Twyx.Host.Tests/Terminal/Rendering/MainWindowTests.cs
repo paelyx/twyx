@@ -51,6 +51,25 @@ public class MainWindowTests : IDisposable
         await Step(Home, new Rectangle(1, 2, 145, 1), new Rectangle(1, 4, 145, 1));
     }
 
+    [Theory]
+    [InlineData(27)]
+    [InlineData(28)]
+    [InlineData(41)]
+    [InlineData(42)]
+    [InlineData(50)]
+    [InlineData(51)]
+    public async Task Draw_RoundsOnlyRowsWithRoomForBothEdges(int width)
+    {
+        var name = new string('a', 24) + "文";
+        await Prepare(new DirectoryListing([new(name, false)]), 2 * width + 3, 4);
+        CursorHighlight? expected = width < 28 ? null : new(1, width, 2);
+        _window.Highlight.Should().Be(expected);
+        await Step(Up);
+        _window.Highlight.Should().Be(new CursorHighlight(1, width, 2));
+        await Step(Down);
+        _window.Highlight.Should().Be(expected);
+    }
+
     [Fact]
     public async Task Draw_FooterProgressUpdateTouchesOnlyBottomBorderAndLeavesPanesClean()
     {
@@ -937,6 +956,7 @@ public class MainWindowTests : IDisposable
             reference.SetNeedsDraw();
             reference.SetClipToScreen();
             reference.Draw();
+            window.Highlight.Should().Be(reference.Highlight);
             var expected = buffer.Contents!;
             buffer.Contents = actual;
 
@@ -951,6 +971,7 @@ public class MainWindowTests : IDisposable
         // Type "rep" -> left pane shows Filter: rep · 2, dimmed src context, Report.cs, Report.md, and M1 H1 / marked badge
         session.AppendFilterText("rep");
         VerifyParity();
+        window.Highlight.Should().Be(new CursorHighlight(1, 38, 4));
 
         var leftText = string.Join("\n", Enumerable.Range(0, Buffer.Rows)
             .Select(y => string.Concat(Enumerable.Range(0, 40).Select(x => Buffer.Contents![y, x].Grapheme))));
@@ -964,6 +985,7 @@ public class MainWindowTests : IDisposable
         // Edit query to zero matches without cursor moving from match (cursor becomes null)
         session.AppendFilterText("zzz");
         VerifyParity();
+        window.Highlight.Should().BeNull();
         var zeroText = string.Join("\n", Enumerable.Range(0, Buffer.Rows)
             .Select(y => string.Concat(Enumerable.Range(0, 40).Select(x => Buffer.Contents![y, x].Grapheme))));
         zeroText.Should().Contain("Filter: repzzz · 0").And.Contain("No matches");
@@ -1072,6 +1094,7 @@ public class MainWindowTests : IDisposable
             reference.SetNeedsDraw();
             reference.SetClipToScreen();
             reference.Draw();
+            window.Highlight.Should().Be(reference.Highlight);
             var expected = buffer.Contents!;
             buffer.Contents = actual;
 
@@ -1359,6 +1382,7 @@ public class MainWindowTests : IDisposable
             reference.SetNeedsDraw();
             reference.SetClipToScreen();
             reference.Draw();
+            window.Highlight.Should().Be(reference.Highlight);
             var expected = buffer.Contents!;
             buffer.Contents = actual;
 
@@ -1424,6 +1448,7 @@ public class MainWindowTests : IDisposable
         _reference.SetNeedsDraw();
         _reference.SetClipToScreen();
         _reference.Draw();
+        _window.Highlight.Should().Be(_reference.Highlight);
         var expected = buffer.Contents!;
         buffer.Contents = actual;
         actual.GetLength(0).Should().Be(expected.GetLength(0));

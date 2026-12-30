@@ -98,6 +98,11 @@ This schema has no settings for custom file categories, fonts, backgrounds, curs
 initial sort order, startup folders, confirmation rules, macros or new commands. Explain unsupported requests
 without adding speculative properties.
 
+Twyx rounds navigation highlights when `TERM_PROGRAM` is `WezTerm` and `WT_SESSION` is empty. Other terminals use plain
+highlights by default. To override this for the next launch, set the PowerShell environment variable
+`$env:TWYX_CURSOR_STYLE = 'plain'` or use `'powerline'` if the font supports single-cell Powerline caps.
+Keep this variable out of `settings.json`. Run `Remove-Item Env:TWYX_CURSOR_STYLE` to restore automatic selection.
+
 ## Shortcut syntax and conflicts
 
 Each property under `keybindings` replaces that action's complete binding across its supported contexts.
@@ -197,6 +202,9 @@ Bound commands take priority over filter text. With defaults, `Space` inserts a 
 The first `Esc` clears the filter and a second can request operation cancellation.
 
 ### Drive selector
+
+The current drive shows square brackets. The selected drive uses rounded ends around the letter and colon
+when space permits, or angle brackets such as `‹C:›` in plain mode.
 
 | Default | Action ID | Effect |
 | --- | --- | --- |

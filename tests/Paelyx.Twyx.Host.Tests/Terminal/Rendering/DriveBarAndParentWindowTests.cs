@@ -351,6 +351,23 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         ReadRowText(cells, 0, 0, 6).Should().Be(" C C: ");
     }
 
+    [Theory]
+    [InlineData(1, "C")]
+    [InlineData(2, "C:")]
+    [InlineData(3, "C:›")]
+    [InlineData(4, "‹C:›")]
+    public async Task DriveBar_PreservesTheVisiblePartOfTheSelectedToken(int width, string expected)
+    {
+        Resize(2 * width + 3, 8);
+        await StartAndWaitForDrivesAsync();
+        await _session.BeginDriveSelectionAsync(PaneSide.Left);
+        Drain();
+        DrawAndCompare();
+
+        AssertTextAndAttr(Buffer.Contents!, 0, 1, expected, TerminalTheme.Default.ActiveDrive);
+        _window.Highlight.Should().Be(width == 4 ? new CursorHighlight(1, 4, 0, Drive: true) : null);
+    }
+
     [Fact]
     public async Task DriveBar_CancelRestoresHighlightOnParentRow()
     {
@@ -648,6 +665,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         _reference.SetNeedsDraw();
         _reference.SetClipToScreen();
         _reference.Draw();
+        _window.Highlight.Should().Be(_reference.Highlight);
         var expected = buffer.Contents!;
         buffer.Contents = actual;
         for (var y = 0; y < buffer.Rows; y++)

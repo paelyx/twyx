@@ -1,10 +1,32 @@
 """Parse the controlled 293 x 69 fixture. Fail closed on unknown output formats."""
 from collections import defaultdict
+import base64
 import json
 from pathlib import Path
 import re
 import statistics
 import sys
+
+
+def edge_mask(side):
+    assets = Path(__file__).resolve().parents[2] / "src/Paelyx.Twyx.Terminal/Rendering"
+    png = base64.b64encode((assets / f"Edge{side}.png").read_bytes()).decode("ascii")
+    return f"\033]1337;File=inline=1;width=1;height=1;preserveAspectRatio=0:{png}\007"
+
+
+LEFT_MASK, RIGHT_MASK = edge_mask("Left"), edge_mask("Right")
+
+
+def check_edges(body, row, left, expected):
+    # Only the exact pair on the selected row may follow the text frame.
+    # The recorded size and end timestamp still include both images.
+    suffix = f"\0337\033[{row};{left}H{LEFT_MASK}\033[{row};{left+144}H{RIGHT_MASK}\0338"
+    if expected:
+        require(body.endswith(suffix), f"Missing or misplaced masks at {row},{left}")
+        body = body[:-len(suffix)]
+    require("\033]1337;" not in body and "\0337" not in body and "\0338" not in body,
+            "Unexpected cursor image or saved cursor")
+    return body
 
 
 def require(test, message):
@@ -101,6 +123,7 @@ def recorded_frames(path, markers, expected_list_rows):
 def frames(path, keys, markers, expected_list_rows=None):
     recorded, list_rows, first_entry_row, last_entry_row = recorded_frames(path, markers, expected_list_rows)
     yazi = path.name.startswith("yazi")
+    masked = any(LEFT_MASK in body for _, body, _ in recorded)
     pos = 1
     updates = []
     for when, body, size in recorded:
@@ -128,7 +151,7 @@ def frames(path, keys, markers, expected_list_rows=None):
             row = col = None
             bg = None
             match = []
-            for part in re.split(r"(\033\[[0-9;]*[Hm])", body):
+            for part in re.split(r"(\033\[[0-9;]*[Hm])", body.partition("\0337")[0]):
                 if not part:
                     continue
                 if part.startswith("\033[") and part.endswith("H"):
@@ -153,6 +176,7 @@ def frames(path, keys, markers, expected_list_rows=None):
                         col += len(part)
             require(len(match) == 1, f"Unknown Twyx update {body[:100]!r}")
             matched_row, matched_col, prefix, digits = match[0]
+            check_edges(body, matched_row, 2, masked and bool(prefix))
             if not prefix:
                 # The last row stays selected while the list scrolls.
                 require(matched_row == last_entry_row and matched_col == 12 - len(digits),
@@ -190,6 +214,7 @@ def examine_mixed(path, expected_rows, names, reference):
     require(data["exit"] == 0 and len(recorded) == len(data["keys"]) == 165, "Incomplete mixed run")
     metrics = defaultdict(list)
     selected = {}
+    masked = any(LEFT_MASK in body for _, body, _ in recorded)
     left_index = 0
     right = False
     for i, ((when, body, size), key) in enumerate(zip(recorded, data["keys"])):
@@ -201,6 +226,7 @@ def examine_mixed(path, expected_rows, names, reference):
         index = 0 if right else left_index
         row = min(first_entry_row + index, last_entry_row)
         x = 149 if right else 3
+        body = check_edges(body, row, x-1, masked and index < rows)
         cells = list(mixed_cells(body))
         if i < len(reference):
             require(cells == reference[i], f"{path.stem} frame {i+1} differs from first run")

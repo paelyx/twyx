@@ -224,8 +224,10 @@ public class GoToPathDialogTests
             Next(posted)();
             var labels = dialog.SubViews.OfType<Label>().Select(label => label.Text);
             labels.Should().ContainSingle(text => text.StartsWith("1/6"));
+            var first = dialog.Highlight!.Value;
             Press(app, KeyCode.PageDown);
             labels.Should().ContainSingle(text => text.StartsWith("3/6"));
+            dialog.Highlight.Should().Be(first with { Row = first.Row + 1 });
             Press(app, KeyCode.PageDown);
             Press(app, KeyCode.PageDown);
             labels.Should().ContainSingle(text => text.StartsWith("6/6"));
@@ -233,6 +235,7 @@ public class GoToPathDialogTests
             labels.Should().ContainSingle(text => text.StartsWith("4/6"));
             Press(app, KeyCode.Tab);
             dialog.InputField.Text.Should().Be(@"C:\Dir 4\");
+            dialog.Highlight.Should().BeNull();
             dialog.InputField.HasFocus.Should().BeTrue();
             labels.Should().NotContain(text => text.Contains("/6"));
             Press(app, KeyCode.Esc);

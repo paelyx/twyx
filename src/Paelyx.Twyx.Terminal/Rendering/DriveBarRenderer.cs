@@ -13,6 +13,7 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
 
     private SideSnapshot _previousLeft;
     private SideSnapshot _previousRight;
+    public CursorHighlight? Highlight { get; private set; }
 
     private readonly record struct SideSnapshot(
         DriveListing? Drives,
@@ -79,6 +80,8 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
     {
         if (bounds.Width <= 0)
         {
+            if (state.ActiveSide == side)
+                Highlight = null;
             previous = default;
             return;
         }
@@ -93,6 +96,8 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
             return;
 
         using var _ = new ClipScope(view, bounds);
+        if (isActiveSide)
+            Highlight = null;
         if (!focusOnly)
         {
             view.SetAttribute(theme.Text);
@@ -198,6 +203,9 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
             view.SetAttribute(attribute);
             if (slotX >= 0 && slotX + SlotWidth <= available)
             {
+                if (isSelected)
+                    Highlight = new(originX + slotX, originX + slotX + SlotWidth - 1, bounds.Y, Drive: true);
+
                 if (focusOnly)
                 {
                     using var clip = new ClipScope(view, new Rectangle(originX + slotX, bounds.Y, SlotWidth, 1));

@@ -47,6 +47,10 @@ This Twyx-only run creates 30 folders and 290 files of varying sizes and types, 
 
 The report checks the selected name and pane on every frame and compares the positions, characters and RGB colors written by each run with the first recording. It reports latency, bytes and the number of times the default background is set per frame, grouped by movement, Tab and scrolling. A color or layout change will fail the comparison by design.
 
+For rounded highlights, leave `TWYX_CURSOR_STYLE` unset. Check that the candidate casts contain OSC 1337 images.
+The parser checks the exact pair of pane masks at the selected row endpoints, counts their bytes and compares
+the underlying cells. Scrolling keeps the masks in place when both edge cells stay unchanged.
+
 ## Reading the results
 
 Each program runs twice on the same 320 empty files. After 2.5 seconds and a clock marker, the feeder sends 24 Down presses 163 ms apart. At 4.2 seconds from the first press it sends another Down, waits 250 ms and sends 120 more at 30 Hz. The first press is reported separately. The other 24 single steps include the press before the initial repeat delay.

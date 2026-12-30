@@ -11,9 +11,9 @@ namespace Paelyx.Twyx.Terminal.Runtime;
 
 // Keep the ANSI renderer, but read Windows key records before VT input folds
 // Ctrl+Shift+letter and Ctrl+letter into the same control character.
-internal sealed class ConsoleComponentFactory(Action wake) : WindowsComponentFactory
+internal sealed class ConsoleComponentFactory(Action wake, PaneOutput? output = null) : WindowsComponentFactory
 {
-    private readonly AnsiComponentFactory _ansi = new(output: new PaneOutput());
+    private readonly AnsiComponentFactory _ansi = new(output: output ?? new PaneOutput());
 
     public override IInput<InputRecord> CreateInput() =>
         new ConsoleInput(base.CreateInput(), wake);

@@ -16,6 +16,7 @@ internal sealed class DirectoryPaneRenderer(
 
     private readonly PaneCanvas _canvas = new(view, theme);
     private Snapshot _previous;
+    public CursorHighlight? Highlight => _previous is { Highlight: null, ParentHighlight: false } ? null : _canvas.Highlight;
 
     private readonly record struct Snapshot(
         DirectoryPane? Pane,
@@ -67,7 +68,10 @@ internal sealed class DirectoryPaneRenderer(
     public void Draw(DirectoryPane pane, Rectangle bounds, bool active, bool full)
     {
         if (bounds.Width < MinPaneWidth)
+        {
+            _previous = default;
             return;
+        }
 
         var expectedRows = Math.Max(0, bounds.Height - 1);
         var current = CaptureSnapshot(pane, bounds, active, expectedRows);

@@ -30,6 +30,14 @@ internal abstract class TwyxDialog : Dialog
     protected virtual bool AllowListCloseConfirm => true;
     protected bool IsNestedModalOpen => _nestedModalDepth > 0;
 
+    internal virtual CursorHighlight? Highlight => MostFocused switch
+    {
+        DialogListView { HasFocus: true, SelectedItem: int index } list when index >= 0 && index < list.Source?.Count
+            => CursorHighlight.Around(list, index - list.Viewport.Top),
+        Button { HasFocus: true, Enabled: true } button => CursorHighlight.Around(button),
+        _ => null
+    };
+
     protected TwyxDialog(
         string title,
         int width,
