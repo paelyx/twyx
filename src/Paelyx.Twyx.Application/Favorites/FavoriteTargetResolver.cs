@@ -48,16 +48,13 @@ public static class FavoriteTargetResolver
         return true;
     }
 
-    public static string GetComparisonKey(string path)
-    {
-        if (TryCanonicalizePath(path, out var canonical))
-        {
-            var isDriveRoot = canonical.Length == 3 && canonical[1] == ':' && canonical[2] == '\\';
-            return isDriveRoot ? canonical : Path.TrimEndingDirectorySeparator(canonical);
-        }
+    public static string GetComparisonKey(string path) =>
+        TryCanonicalizePath(path, out var canonical)
+            ? GetComparisonKeyFromCanonical(canonical)
+            : PathComparison.Normalize(path);
 
-        return PathComparison.Normalize(path);
-    }
+    public static string GetComparisonKeyFromCanonical(string canonical) =>
+        Path.TrimEndingDirectorySeparator(canonical);
 
     public static string GetDefaultName(string canonicalPath)
     {

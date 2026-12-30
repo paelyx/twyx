@@ -20,23 +20,22 @@ public static class FavoriteListState
         ArgumentNullException.ThrowIfNull(current);
 
         if (!FavoriteTargetResolver.TryCanonicalizePath(path, out var canonical))
-            return new(FavoriteMutationKind.Add, Changed: false, current, Error: FavoriteError.InvalidPath);
+            return new(Changed: false, current, Error: FavoriteError.InvalidPath);
 
         var existingIndex = FindIndexByPath(current, canonical);
         if (existingIndex >= 0)
-            return new(FavoriteMutationKind.Add, Changed: false, current, Entry: current[existingIndex], Error: FavoriteError.AlreadyExists);
+            return new(Changed: false, current, Error: FavoriteError.AlreadyExists);
 
         var defaultName = FavoriteTargetResolver.GetDefaultName(canonical);
         if (FavoriteNameValidator.Validate(defaultName) is { } nameError)
-            return new(FavoriteMutationKind.Add, Changed: false, current, Error: nameError);
+            return new(Changed: false, current, Error: nameError);
 
-        var entry = new Favorite(defaultName, canonical);
         var updated = new Favorite[current.Count + 1];
         for (var i = 0; i < current.Count; i++)
             updated[i] = current[i];
-        updated[^1] = entry;
+        updated[^1] = new Favorite(defaultName, canonical);
 
-        return new(FavoriteMutationKind.Add, Changed: true, updated, Entry: entry);
+        return new(Changed: true, updated);
     }
 
     public static FavoriteMutationOutcome Rename(IReadOnlyList<Favorite> current, string path, string newName)
@@ -44,23 +43,22 @@ public static class FavoriteListState
         ArgumentNullException.ThrowIfNull(current);
 
         if (FavoriteNameValidator.Validate(newName) is { } validationError)
-            return new(FavoriteMutationKind.Rename, Changed: false, current, Error: validationError);
+            return new(Changed: false, current, Error: validationError);
 
         var index = FindIndexByPath(current, path);
         if (index < 0)
-            return new(FavoriteMutationKind.Rename, Changed: false, current, Error: FavoriteError.NotFound);
+            return new(Changed: false, current, Error: FavoriteError.NotFound);
 
         var existing = current[index];
         if (string.Equals(existing.Name, newName, StringComparison.Ordinal))
-            return new(FavoriteMutationKind.Rename, Changed: false, current, Entry: existing);
+            return new(Changed: false, current);
 
         var updated = new Favorite[current.Count];
         for (var i = 0; i < current.Count; i++)
             updated[i] = current[i];
-        var renamed = existing with { Name = newName };
-        updated[index] = renamed;
+        updated[index] = existing with { Name = newName };
 
-        return new(FavoriteMutationKind.Rename, Changed: true, updated, Entry: renamed);
+        return new(Changed: true, updated);
     }
 
     public static FavoriteMutationOutcome Remove(IReadOnlyList<Favorite> current, string path)
@@ -69,15 +67,14 @@ public static class FavoriteListState
 
         var index = FindIndexByPath(current, path);
         if (index < 0)
-            return new(FavoriteMutationKind.Remove, Changed: false, current, Error: FavoriteError.NotFound);
+            return new(Changed: false, current, Error: FavoriteError.NotFound);
 
-        var removed = current[index];
         var updated = new Favorite[current.Count - 1];
         for (var i = 0; i < index; i++)
             updated[i] = current[i];
         for (var i = index + 1; i < current.Count; i++)
             updated[i - 1] = current[i];
 
-        return new(FavoriteMutationKind.Remove, Changed: true, updated, Entry: removed);
+        return new(Changed: true, updated);
     }
 }

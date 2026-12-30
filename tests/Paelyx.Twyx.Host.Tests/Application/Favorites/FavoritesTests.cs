@@ -152,7 +152,7 @@ public class FavoritesTests
         var first = FavoriteListState.Add(initial, @"C:\temp");
         first.Changed.Should().BeTrue();
         first.Error.Should().BeNull();
-        first.Entry.Should().Be(new Favorite("temp", @"C:\temp"));
+        first.Favorites.Should().Equal(new Favorite("temp", @"C:\temp"));
 
         // Different path with the same default name is allowed without numbering.
         var second = FavoriteListState.Add(first.Favorites, @"D:\temp");
@@ -172,7 +172,7 @@ public class FavoritesTests
             var dup = FavoriteListState.Add(renamed.Favorites, equivalent);
             dup.Changed.Should().BeFalse();
             dup.Error.Should().Be(FavoriteError.AlreadyExists);
-            dup.Entry.Should().Be(renamed.Favorites[0]);
+            FavoriteListState.FindIndexByPath(dup.Favorites, equivalent).Should().Be(0);
             dup.Favorites.Should().Equal(renamed.Favorites);
         }
 
@@ -225,8 +225,8 @@ public class FavoritesTests
 
         added.Changed.Should().BeTrue();
         added.Error.Should().BeNull();
-        added.Entry.Should().Be(new Favorite(expectedName, path));
-        FavoriteNameValidator.Validate(added.Entry!.Name).Should().BeNull();
+        added.Favorites.Should().Equal(new Favorite(expectedName, path));
+        FavoriteNameValidator.Validate(added.Favorites.Single().Name).Should().BeNull();
     }
 
     [Theory]
@@ -249,13 +249,14 @@ public class FavoritesTests
         using var posted = new BlockingCollection<Action>();
         var runner = new FavoritesRunner(store, posted.Add);
 
-        var outcomes = new List<FavoriteMutationOutcome>();
-        runner.EnqueueAdd(@"C:\temp", outcomes.Add);
-        runner.EnqueueLoad(outcomes.Add);
-        // Duplicate add & unchanged rename must not save.
-        runner.EnqueueAdd(@"c:/TEMP/", outcomes.Add);
-        runner.EnqueueRename(@"C:\temp", "temp", outcomes.Add);
-        runner.EnqueueRename(@"C:\temp", "Custom", outcomes.Add);
+        var outcomes = new List<(string Command, FavoriteMutationOutcome Result)>();
+        Action<FavoriteMutationOutcome> Record(string command) => result => outcomes.Add((command, result));
+
+        runner.EnqueueAdd(@"C:\temp", Record("Add"));
+        runner.EnqueueLoad(Record("Load"));
+        runner.EnqueueAdd(@"c:/TEMP/", Record("Duplicate"));
+        runner.EnqueueRename(@"C:\temp", "temp", Record("Unchanged"));
+        runner.EnqueueRename(@"C:\temp", "Custom", Record("Rename"));
         using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
         {
             while (outcomes.Count < 5)
@@ -264,22 +265,22 @@ public class FavoritesTests
 
         store.LoadCalls.Should().Be(3);
         store.SaveCalls.Should().Be(2);
-        outcomes.Select(o => (o.Kind, o.Changed, o.Error)).Should().Equal(
-            (FavoriteMutationKind.Add, true, (FavoriteError?)null),
-            (FavoriteMutationKind.Load, false, (FavoriteError?)null),
-            (FavoriteMutationKind.Add, false, (FavoriteError?)FavoriteError.AlreadyExists),
-            (FavoriteMutationKind.Rename, false, (FavoriteError?)null),
-            (FavoriteMutationKind.Rename, true, (FavoriteError?)null));
-        outcomes[1].Favorites.Should().Equal(new Favorite("temp", @"C:\temp"));
-        outcomes[4].Favorites.Should().Equal(new Favorite("Custom", @"C:\temp"));
+        outcomes.Select(o => (o.Command, o.Result.Changed, o.Result.Error)).Should().Equal(
+            ("Add", true, (FavoriteError?)null),
+            ("Load", false, (FavoriteError?)null),
+            ("Duplicate", false, (FavoriteError?)FavoriteError.AlreadyExists),
+            ("Unchanged", false, (FavoriteError?)null),
+            ("Rename", true, (FavoriteError?)null));
+        outcomes[1].Result.Favorites.Should().Equal(new Favorite("temp", @"C:\temp"));
+        outcomes[4].Result.Favorites.Should().Equal(new Favorite("Custom", @"C:\temp"));
 
         // Save error preserves prior in-memory snapshot.
         store.NextSaveResult = new(FavoriteError.IoError, "Disk full");
-        runner.EnqueueRename(@"C:\temp", "Lost", outcomes.Add);
+        runner.EnqueueRename(@"C:\temp", "Lost", Record("Lost"));
         using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
             posted.Take(cts.Token)();
-        outcomes[^1].Error.Should().Be(FavoriteError.IoError);
-        outcomes[^1].Favorites.Should().Equal(new Favorite("Custom", @"C:\temp"));
+        outcomes[^1].Result.Error.Should().Be(FavoriteError.IoError);
+        outcomes[^1].Result.Favorites.Should().Equal(new Favorite("Custom", @"C:\temp"));
 
         // DetachUi blocks UI callbacks while Dispose waits for accepted write to finish.
         using var gate = new ManualResetEventSlim();
@@ -315,7 +316,7 @@ public class FavoritesTests
         var outcome = await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         outcome.Error.Should().Be(FavoriteError.AlreadyExists);
-        outcome.Entry.Should().Be(existing);
+        outcome.Favorites.Should().Equal(existing);
         store.LoadCalls.Should().Be(1);
         store.SaveCalls.Should().Be(0);
     }

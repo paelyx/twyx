@@ -33,41 +33,23 @@ public sealed class JsonFavoritesStore : IFavoritesStore
 
     private readonly string _path;
     private readonly string _lockPath;
-    private readonly Func<string, bool> _fileExists;
-    private readonly Action<string> _createDirectory;
-    private readonly Func<string, byte[]> _readAllBytes;
-    private readonly Action<string, byte[]> _writeTempFile;
-    private readonly Action<string, string> _moveNewFile;
     private readonly Action<string, string> _replaceExistingFile;
-    private readonly Action<string> _deleteFile;
     private readonly Func<string, FileMode, FileAccess, FileShare, FileStream> _openLockFile;
 
     public JsonFavoritesStore(string path)
-        : this(path, null, null, null, null, null, null, null)
+        : this(path, replaceExistingFile: null, openLockFile: null)
     {
     }
 
     internal JsonFavoritesStore(
         string path,
-        Func<string, bool>? fileExists = null,
-        Action<string>? createDirectory = null,
-        Func<string, byte[]>? readAllBytes = null,
-        Action<string, byte[]>? writeTempFile = null,
-        Action<string, string>? moveNewFile = null,
         Action<string, string>? replaceExistingFile = null,
-        Action<string>? deleteFile = null,
         Func<string, FileMode, FileAccess, FileShare, FileStream>? openLockFile = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = path;
         _lockPath = path + ".lock";
-        _fileExists = fileExists ?? File.Exists;
-        _createDirectory = createDirectory ?? (dir => Directory.CreateDirectory(dir));
-        _readAllBytes = readAllBytes ?? File.ReadAllBytes;
-        _writeTempFile = writeTempFile ?? WriteAndFlushFile;
-        _moveNewFile = moveNewFile ?? ((src, dst) => File.Move(src, dst, overwrite: false));
         _replaceExistingFile = replaceExistingFile ?? ((src, dst) => File.Replace(src, dst, destinationBackupFileName: null, ignoreMetadataErrors: true));
-        _deleteFile = deleteFile ?? File.Delete;
         _openLockFile = openLockFile ?? File.Open;
     }
 
@@ -96,7 +78,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
 
                 if (missing)
                 {
-                    if (lockStream is null && _fileExists(_lockPath) && Environment.TickCount64 < deadline)
+                    if (lockStream is null && File.Exists(_lockPath) && Environment.TickCount64 < deadline)
                         continue;
 
                     return new([], null, Version: AbsentVersion);
@@ -135,7 +117,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
         {
             var directory = Path.GetDirectoryName(_path);
             if (!string.IsNullOrEmpty(directory))
-                _createDirectory(directory);
+                Directory.CreateDirectory(directory);
         }
         catch (UnauthorizedAccessException)
         {
@@ -169,11 +151,11 @@ public sealed class JsonFavoritesStore : IFavoritesStore
             }
             else
             {
-                targetExisted = _fileExists(_path);
+                targetExisted = File.Exists(_path);
             }
 
             tempPath = CreateTempPath(_path);
-            _writeTempFile(tempPath, payload);
+            WriteAndFlushFile(tempPath, payload);
 
             if (targetExisted)
             {
@@ -186,16 +168,16 @@ public sealed class JsonFavoritesStore : IFavoritesStore
                     if (expectedVersion is not null)
                         return new(FavoriteError.Conflict, ConflictDetail);
 
-                    _moveNewFile(tempPath, _path);
+                    File.Move(tempPath, _path, overwrite: false);
                 }
             }
             else
             {
                 try
                 {
-                    _moveNewFile(tempPath, _path);
+                    File.Move(tempPath, _path, overwrite: false);
                 }
-                catch (IOException) when (_fileExists(_path))
+                catch (IOException) when (File.Exists(_path))
                 {
                     if (expectedVersion is not null)
                         return new(FavoriteError.Conflict, ConflictDetail);
@@ -228,7 +210,7 @@ public sealed class JsonFavoritesStore : IFavoritesStore
     {
         try
         {
-            return (_readAllBytes(_path), false, null, null, false);
+            return (File.ReadAllBytes(_path), false, null, null, false);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -380,11 +362,11 @@ public sealed class JsonFavoritesStore : IFavoritesStore
                 if (FavoriteNameValidator.Validate(name) is not null)
                     return new(null, FavoriteError.CorruptData, "Favorites file contains an invalid favorite name.");
 
-                if (!FavoriteTargetResolver.TryCanonicalizePath(path, out _))
+                if (!FavoriteTargetResolver.TryCanonicalizePath(path, out var canonical))
                     return new(null, FavoriteError.CorruptData, "Favorites file contains an invalid favorite path.");
 
                 var entryNumber = favorites.Count + 1;
-                var comparisonKey = FavoriteTargetResolver.GetComparisonKey(path!);
+                var comparisonKey = FavoriteTargetResolver.GetComparisonKeyFromCanonical(canonical);
                 if (!seenKeys.TryAdd(comparisonKey, entryNumber))
                 {
                     return new(
@@ -450,12 +432,12 @@ public sealed class JsonFavoritesStore : IFavoritesStore
         stream.Flush(flushToDisk: true);
     }
 
-    private void TryDeleteQuietly(string path)
+    private static void TryDeleteQuietly(string path)
     {
         try
         {
-            if (_fileExists(path))
-                _deleteFile(path);
+            if (File.Exists(path))
+                File.Delete(path);
         }
         catch
         {

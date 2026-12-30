@@ -12,7 +12,7 @@ return HostCli.Run(args, Console.Out, Console.Error, RunInteractive);
 
 static int RunInteractive()
 {
-    var loadResult = SettingsLoader.LoadWithConfigDirectory();
+    var loadResult = SettingsLoader.LoadWithConfigDirectory(SettingsPathEnvironment.Default);
     var operations = new FileSystemOperations();
     var recycleBin = new WindowsRecycleBin();
     var fileLauncher = new WindowsFileLauncher();

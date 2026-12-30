@@ -234,10 +234,12 @@ This field uses its own commands alongside `dialogCancel` and `showKeybindings`.
 The Favorites dialog uses `favorites.json` beside `settings.json` (same path resolution, untouched by `--reset-keybindings`).
 It shares list scrolling (`listUp`–`listEnd`), `dialogNextControl`/`dialogPreviousControl` (to focus an overflowing wrapped path), `showFullPath`, `dialogCancel` and `showKeybindings`. Inline renaming uses `DialogTextField` (`dialogSubmit`, `dialogCancel`, `showKeybindings`).
 Opening the dialog requires an effective `dialogCancel` binding in `Favorites list`. Duplicate equivalent paths in `favorites.json` are rejected without modifying the file, and concurrent edits across sessions return a conflict instead of overwriting.
+After a conflict, leave the rename field with `dialogCancel`. If the long path has focus, use `dialogNextControl`
+to return to the favorites list. Reload from the list with `openFavorite` or close and reopen the dialog.
 
 | Default | Action ID | Effect |
 | --- | --- | --- |
-| `Enter` | `openFavorite` | Open the selected favorite folder in the active pane (or retry after load error) |
+| `Enter` | `openFavorite` | Open the folder in the active pane, retry a failed load or reload after a conflict |
 | `F2` | `renameFavorite` | Rename the selected favorite inline without affecting disk |
 | `Del` | `removeFavorite` | Remove the selected bookmark without affecting disk |
 

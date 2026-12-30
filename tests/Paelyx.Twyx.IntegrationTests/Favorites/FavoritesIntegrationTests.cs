@@ -263,7 +263,7 @@ public class FavoritesIntegrationTests
         var beforeDup = File.ReadAllBytes(path);
         var realDup = await RunAsync(cb => sessionA.EnqueueAdd(folder, cb));
         realDup.Error.Should().Be(FavoriteError.AlreadyExists);
-        realDup.Entry.Should().Be(new Favorite("Custom", folder));
+        realDup.Favorites.Should().Equal(new Favorite("Custom", folder));
         File.ReadAllBytes(path).Should().Equal(beforeDup);
 
         // Session B deletes the entry; session A's next Add must revalidate instead of returning AlreadyExists.
@@ -339,8 +339,7 @@ public class FavoritesIntegrationTests
         var added = FavoriteListState.Add(list, unicodeDir);
         added.Changed.Should().BeTrue();
         added.Error.Should().BeNull();
-        added.Entry!.Name.Should().Be("foo bar");
-        added.Entry.Path.Should().Be(unicodeDir);
+        added.Favorites.Should().Equal(new Favorite("existing", existingDir), new Favorite("foo bar", unicodeDir));
         store.Save(added.Favorites, initial.Version).Succeeded.Should().BeTrue();
 
         var reloaded = new JsonFavoritesStore(path).Load();

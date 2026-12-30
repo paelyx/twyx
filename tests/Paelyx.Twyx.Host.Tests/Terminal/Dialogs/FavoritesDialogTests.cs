@@ -28,9 +28,9 @@ public class FavoritesDialogTests
     [InlineData(FavoriteError.IoError, "Could not save favorites.")]
     public void Formatter_AddOutcomeMessagesAreEnglish(FavoriteError error, string expected)
     {
-        FavoritesMessageFormatter.FormatAddOutcome(new(FavoriteMutationKind.Add, false, [], Error: error))
+        FavoritesMessageFormatter.FormatAddOutcome(new(false, [], Error: error))
             .Should().Be(expected);
-        FavoritesMessageFormatter.FormatAddOutcome(new(FavoriteMutationKind.Add, true, []))
+        FavoritesMessageFormatter.FormatAddOutcome(new(true, []))
             .Should().Be("Added to favorites");
     }
 
@@ -381,6 +381,61 @@ public class FavoritesDialogTests
             Press(app, KeyCode.Enter);
             DrainUntil(posted, () => remappedViews.FavoritesList.Source?.Count == 2);
             Press(app, KeyCode.F12);
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConflictOnLongPath_ShowsHintsForFocusedListAndHidesReloadWhileLoading(bool rename)
+    {
+        var path = @"C:\Root\" + string.Join('\\', Enumerable.Repeat("LongFolderName", 40));
+        var store = new MemoryFavoritesStore([new Favorite("Original", path)])
+        {
+            NextSaveError = new(FavoriteError.Conflict, "Modified elsewhere")
+        };
+        using var posted = new BlockingCollection<Action>();
+        using var session = await StartSessionAsync(posted);
+        using var runner = new FavoritesRunner(store, posted.Add, RunInline);
+        var settings = SettingsLoader.Parse("""
+            { "schemaVersion": 1, "keybindings": { "listClose": "Esc", "openFavorite": "F8" } }
+            """, @"C:\cfg\settings.json");
+        using var app = CreateApp();
+        app.Driver!.SetScreenSize(110, 14);
+        using var dialog = new FavoritesDialog(session, runner, settings, 84, 10);
+        var views = new DialogViews(dialog);
+
+        RunDialog(app, dialog, () =>
+        {
+            DrainUntil(posted, () => views.FavoritesList.Source?.Count == 1);
+            Press(app, rename ? KeyCode.F2 : KeyCode.Delete);
+            if (rename)
+            {
+                views.RenameField.Text = "Draft";
+                Press(app, KeyCode.Enter);
+            }
+
+            DrainUntil(posted, () => views.StatusLabel.Text.Contains("reload", StringComparison.OrdinalIgnoreCase));
+            if (rename)
+                Press(app, KeyCode.Esc);
+
+            views.HelpLabel.Text.Should().ContainAll("F8 Reload", "Esc Close");
+            Press(app, KeyCode.Tab);
+            views.DetailList.HasFocus.Should().BeTrue();
+            views.HelpLabel.Text.Should().Contain("Tab List").And.NotContain("Reload").And.NotContain("Esc Close");
+
+            Press(app, KeyCode.Tab);
+            views.FavoritesList.HasFocus.Should().BeTrue();
+            views.HelpLabel.Text.Should().Contain("F8 Reload");
+            store.Items = [new Favorite("Updated", @"C:\Short")];
+            Press(app, KeyCode.F8);
+            views.StatusLabel.Text.Should().Contain("Loading");
+            views.HelpLabel.Text.Should().ContainAll("Esc Close", "F1 Help").And.NotContain("Reload").And.NotContain("Scroll");
+
+            DrainUntil(posted, () => !views.EmptyLabel.Visible);
+            views.HelpLabel.Text.Should().Contain("F8 Open");
+            views.DetailList.Visible.Should().BeFalse();
+            Press(app, KeyCode.Esc);
         });
     }
 

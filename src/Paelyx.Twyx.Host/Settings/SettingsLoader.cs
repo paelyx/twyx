@@ -7,25 +7,13 @@ internal static class SettingsLoader
 {
     private static readonly Lazy<TerminalSettings> EmbeddedDefaults = new(LoadEmbeddedDefaults);
 
-    internal static SettingsLoadResult LoadWithConfigDirectory(
-        string? configDirectoryOverride = null,
-        SettingsFileStore? fileStore = null)
-    {
-        var environment = configDirectoryOverride is not null
-            ? SettingsPathEnvironment.Default with { GetConfigDirectoryOverride = () => configDirectoryOverride }
-            : SettingsPathEnvironment.Default;
-        return LoadWithConfigDirectory(environment, fileStore);
-    }
-
-    internal static SettingsLoadResult LoadWithConfigDirectory(
-        SettingsPathEnvironment environment,
-        SettingsFileStore? fileStore = null)
+    internal static SettingsLoadResult LoadWithConfigDirectory(SettingsPathEnvironment environment)
     {
         if (!SettingsPathResolver.TryResolve(environment, out var path, out var pathError))
             return new(Fallback(path, pathError!), ConfigDirectory: null, PathError: pathError);
 
         var configDirectory = Path.GetDirectoryName(path);
-        var store = fileStore ?? SettingsFileStore.Default;
+        var store = SettingsFileStore.Default;
         if (!store.TryReadBytes(path, out var bytes, out var notFound, out var readError))
         {
             if (!notFound)

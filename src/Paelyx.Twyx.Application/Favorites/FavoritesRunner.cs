@@ -21,16 +21,16 @@ public sealed class FavoritesRunner(
     private bool _disposed;
 
     public bool EnqueueLoad(Action<FavoriteMutationOutcome> onCompleted, CancellationToken cancellationToken = default) =>
-        Enqueue(new WorkItem(FavoriteMutationKind.Load, null, null, onCompleted, cancellationToken));
+        Enqueue(new WorkItem(WorkItemKind.Load, null, null, onCompleted, cancellationToken));
 
     public bool EnqueueAdd(string path, Action<FavoriteMutationOutcome> onCompleted) =>
-        Enqueue(new WorkItem(FavoriteMutationKind.Add, path, null, onCompleted));
+        Enqueue(new WorkItem(WorkItemKind.Add, path, null, onCompleted));
 
     public bool EnqueueRename(string path, string newName, Action<FavoriteMutationOutcome> onCompleted) =>
-        Enqueue(new WorkItem(FavoriteMutationKind.Rename, path, newName, onCompleted));
+        Enqueue(new WorkItem(WorkItemKind.Rename, path, newName, onCompleted));
 
     public bool EnqueueRemove(string path, Action<FavoriteMutationOutcome> onCompleted) =>
-        Enqueue(new WorkItem(FavoriteMutationKind.Remove, path, null, onCompleted));
+        Enqueue(new WorkItem(WorkItemKind.Remove, path, null, onCompleted));
 
     public void DetachUi() => _uiDetached = true;
 
@@ -67,7 +67,7 @@ public sealed class FavoritesRunner(
                 item = _queue.Dequeue();
             }
 
-            if (item.Kind == FavoriteMutationKind.Load && (_uiDetached || item.CancellationToken.IsCancellationRequested))
+            if (item.Kind == WorkItemKind.Load && (_uiDetached || item.CancellationToken.IsCancellationRequested))
                 continue;
 
             var outcome = Execute(item);
@@ -86,23 +86,23 @@ public sealed class FavoritesRunner(
     {
         switch (item.Kind)
         {
-            case FavoriteMutationKind.Load:
+            case WorkItemKind.Load:
                 using (var load = CancellationTokenSource.CreateLinkedTokenSource(item.CancellationToken, _stopLoads.Token))
-                    return LoadFromStore(FavoriteMutationKind.Load, load.Token);
+                    return LoadFromStore(load.Token);
 
-            case FavoriteMutationKind.Add:
+            case WorkItemKind.Add:
                 if (!FavoriteTargetResolver.TryCanonicalizePath(item.Path, out var canonicalPath))
-                    return new(FavoriteMutationKind.Add, Changed: false, _favorites, Error: FavoriteError.InvalidPath);
+                    return new(Changed: false, _favorites, Error: FavoriteError.InvalidPath);
 
                 var usingSnapshot = _loaded;
-                if (!usingSnapshot && LoadFromStore(FavoriteMutationKind.Add) is { Error: not null } addLoadFailure)
+                if (!usingSnapshot && LoadFromStore() is { Error: not null } addLoadFailure)
                     return addLoadFailure;
 
                 var addResult = FavoriteListState.Add(_favorites, canonicalPath);
                 if (usingSnapshot && addResult.Error == FavoriteError.AlreadyExists)
                 {
                     // Revalidate before reporting a duplicate in case another session deleted the entry.
-                    if (LoadFromStore(FavoriteMutationKind.Add) is { Error: not null } refreshFailure)
+                    if (LoadFromStore() is { Error: not null } refreshFailure)
                         return refreshFailure;
 
                     addResult = FavoriteListState.Add(_favorites, canonicalPath);
@@ -110,11 +110,11 @@ public sealed class FavoritesRunner(
 
                 return addResult.Changed ? PersistMutation(addResult) : addResult;
 
-            case FavoriteMutationKind.Rename:
+            case WorkItemKind.Rename:
                 if (FavoriteNameValidator.Validate(item.Name) is { } validationError)
-                    return new(FavoriteMutationKind.Rename, Changed: false, _favorites, Error: validationError);
+                    return new(Changed: false, _favorites, Error: validationError);
 
-                if (!_loaded && LoadFromStore(FavoriteMutationKind.Rename) is { Error: not null } renameLoadFailure)
+                if (!_loaded && LoadFromStore() is { Error: not null } renameLoadFailure)
                     return renameLoadFailure;
 
                 var renameResult = FavoriteListState.Rename(_favorites, item.Path!, item.Name!);
@@ -123,8 +123,8 @@ public sealed class FavoritesRunner(
 
                 return PersistMutation(renameResult);
 
-            case FavoriteMutationKind.Remove:
-                if (!_loaded && LoadFromStore(FavoriteMutationKind.Remove) is { Error: not null } removeLoadFailure)
+            case WorkItemKind.Remove:
+                if (!_loaded && LoadFromStore() is { Error: not null } removeLoadFailure)
                     return removeLoadFailure;
 
                 var removeResult = FavoriteListState.Remove(_favorites, item.Path!);
@@ -138,7 +138,7 @@ public sealed class FavoritesRunner(
         }
     }
 
-    private FavoriteMutationOutcome? LoadFromStore(FavoriteMutationKind kind, CancellationToken cancellationToken = default)
+    private FavoriteMutationOutcome? LoadFromStore(CancellationToken cancellationToken = default)
     {
         FavoriteStoreLoadResult load;
         try
@@ -153,16 +153,16 @@ public sealed class FavoritesRunner(
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            return new(kind, Changed: false, _favorites, Error: FavoriteError.IoError, Detail: ex.Message);
+            return new(Changed: false, _favorites, Error: FavoriteError.IoError, Detail: ex.Message);
         }
 
         if (load.Error is not null || load.Favorites is null)
-            return new(kind, Changed: false, _favorites, Error: load.Error ?? FavoriteError.IoError, Detail: load.Detail);
+            return new(Changed: false, _favorites, Error: load.Error ?? FavoriteError.IoError, Detail: load.Detail);
 
         _favorites = [.. load.Favorites];
         _loadedVersion = load.Version;
         _loaded = true;
-        return new(kind, Changed: false, _favorites);
+        return new(Changed: false, _favorites);
     }
 
     private FavoriteMutationOutcome PersistMutation(FavoriteMutationOutcome candidate)
@@ -174,7 +174,7 @@ public sealed class FavoritesRunner(
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            return new(candidate.Kind, Changed: false, _favorites, Entry: candidate.Entry, Error: FavoriteError.IoError, Detail: ex.Message);
+            return new(Changed: false, _favorites, Error: FavoriteError.IoError, Detail: ex.Message);
         }
 
         if (!save.Succeeded)
@@ -185,7 +185,7 @@ public sealed class FavoritesRunner(
                 _loadedVersion = null;
             }
 
-            return new(candidate.Kind, Changed: false, _favorites, Entry: candidate.Entry, Error: save.Error, Detail: save.Detail);
+            return new(Changed: false, _favorites, Error: save.Error, Detail: save.Detail);
         }
 
         _favorites = [.. candidate.Favorites];
@@ -213,8 +213,16 @@ public sealed class FavoritesRunner(
         }
     }
 
+    private enum WorkItemKind
+    {
+        Load,
+        Add,
+        Rename,
+        Remove
+    }
+
     private sealed record WorkItem(
-        FavoriteMutationKind Kind,
+        WorkItemKind Kind,
         string? Path,
         string? Name,
         Action<FavoriteMutationOutcome> OnCompleted,
