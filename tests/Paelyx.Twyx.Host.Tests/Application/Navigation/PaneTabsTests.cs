@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Navigation.Loading;
@@ -202,7 +203,7 @@ public sealed class PaneTabsTests
         var nav = new DirectoryNavigation(@"C:\one");
         nav.InitialRead.Complete(new DirectoryListing([new("sub", true)]));
         nav.Execute(PinTab, 10);
-        var tab2Read = nav.Execute(PinTab, 10)!;
+        var tab2Read = nav.Execute(PinTab, 10).ReadRequest!;
         tab2Read.Complete(new DirectoryListing([new("two.txt", false)]));
         var tab2 = nav.Left;
 
@@ -217,17 +218,22 @@ public sealed class PaneTabsTests
     [Fact]
     public async Task PinTab_BlocksWhileLoadingOrRootError_AllowsEmptyParentZeroFilterMatchesAndBranchLoading()
     {
+        var slowStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var failRoot = true;
-        var pending = new Queue<Action>();
+        using var posted = new BlockingCollection<Action>();
         var redraws = 0;
         using var session = new NavigationSession(@"C:\root", (path, _) =>
         {
             if (path == @"C:\root\slow")
             {
+                slowStarted.TrySetResult();
                 gate.Task.Wait(TimeSpan.FromSeconds(5));
                 return new DirectoryListing([new("inside.txt", false)]);
             }
+
+            if (path == @"C:\root\empty")
+                return new DirectoryListing([]);
 
             if (path == @"C:\root" && failRoot)
                 return DirectoryListing.Failure(DirectoryReadError.AccessDenied);
@@ -237,13 +243,13 @@ public sealed class PaneTabsTests
         session.Resize(10);
 
         // Pending initial read: PinTab is ignored and not queued.
-        var start = session.StartAsync(pending.Enqueue, () => redraws++);
+        var start = session.StartAsync(posted.Add, () => redraws++);
         await session.ExecuteAsync(PinTab);
         session.LeftTabs.HasTabs.Should().BeFalse();
         redraws.Should().Be(0);
 
         await start;
-        Drain(pending);
+        Drain(posted);
         session.Left.ReadError.Should().Be(DirectoryReadError.AccessDenied);
 
         // Root ReadError: PinTab is ignored.
@@ -255,11 +261,15 @@ public sealed class PaneTabsTests
         // Recover root via Refresh, then test with [..], zero filter matches, and branch loading.
         failRoot = false;
         await session.ExecuteAsync(Refresh);
-        Drain(pending);
+        Drain(posted);
         session.Left.ReadError.Should().BeNull();
 
-        // Branch loading does not block pinning open root.
+        // Explicitly select "slow" (row 0 = [..], row 1 = empty, row 2 = slow) so branch loading truly blocks in the read callback.
+        await session.ExecuteAsync(Down); // empty
+        await session.ExecuteAsync(Down); // slow
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("slow");
         var expandTask = session.ExecuteAsync(Expand);
+        await slowStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         session.AppendFilterText("zzz"); // 0 matches
         session.Left.FilterMatchCount.Should().Be(0);
         session.Left.IsReadyForDirectoryOperation.Should().BeTrue();
@@ -270,15 +280,23 @@ public sealed class PaneTabsTests
 
         gate.SetResult();
         await expandTask;
-        Drain(pending);
+        Drain(posted);
 
-        // Switching to empty folder and pinning works too.
+        // Open the empty folder itself and pin it while positioned on [..].
         session.ClearFilter();
         await session.ExecuteAsync(Home); // [..]
+        await session.ExecuteAsync(Down); // empty
+        session.Left.SelectedEntry!.Value.Entry.Name.Should().Be("empty");
+        await session.ExecuteAsync(Open);
+        Drain(posted);
+        session.Left.Path.Should().Be(@"C:\root\empty");
+        session.Left.EntryCount.Should().Be(0);
         session.Left.IsParentSelected.Should().BeTrue();
         await session.ExecuteAsync(PinTab);
-        Drain(pending);
-        session.LeftTabs.Tabs.Should().HaveCount(2);
+        Drain(posted);
+        session.LeftTabs.Tabs.Should().Equal(
+            new PaneTab(@"C:\root", "root"),
+            new PaneTab(@"C:\root\empty", "empty"));
     }
 
     [Fact]
@@ -503,19 +521,19 @@ public sealed class PaneTabsTests
     [Fact]
     public async Task SidesAndDriveSelection_OperateIndependentlyPerSide()
     {
-        var pending = new Queue<Action>();
+        using var posted = new BlockingCollection<Action>();
         var drives = new DriveListing([new('C', @"C:\"), new('D', @"D:\")]);
         using var session = new NavigationSession(
             @"C:\work",
             (path, _) => new DirectoryListing([new($"entry-{FolderDisplayName.FromPath(path)}", false)]),
             _ => drives);
         session.Resize(10);
-        await session.StartAsync(pending.Enqueue, () => { });
-        Drain(pending);
+        await session.StartAsync(posted.Add, () => { });
+        DrainUntil(posted, () => session.Left.IsReadyForDirectoryOperation && session.DriveBar.HasLoaded);
 
         await session.ExecuteAsync(PinTab);
         await session.ExecuteAsync(PinTab);
-        Drain(pending);
+        Drain(posted);
         var leftTab1 = session.Left;
         await session.ExecuteAsync(PreviousTab);
         var leftTab0 = session.Left;
@@ -527,9 +545,9 @@ public sealed class PaneTabsTests
 
         // Drive selection on Left opens D:\ in Left's active tab (leftTab0) and leaves leftTab1 untouched.
         await session.BeginDriveSelectionAsync(PaneSide.Left);
-        Drain(pending);
+        Drain(posted);
         await session.ConfirmDriveLetterAsync('D');
-        Drain(pending);
+        Drain(posted);
 
         session.ActiveSide.Should().Be(PaneSide.Left);
         session.Left.Should().BeSameAs(leftTab0);
@@ -806,6 +824,219 @@ public sealed class PaneTabsTests
         tab1.SelectedEntry!.Value.Entry.Name.Should().Be("zeta.txt");
     }
 
+    [Fact]
+    public async Task GoToTabHome_OpensCaseSensitiveSiblingFolderWithDifferentContent()
+    {
+        var readCalls = new List<string>();
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"C:\base\Work", (path, _) =>
+        {
+            readCalls.Add(path);
+            return path switch
+            {
+                @"C:\base\Work" => new DirectoryListing([new("upper.txt", false)]),
+                @"C:\base\work" => new DirectoryListing([new("lower.txt", false)]),
+                @"C:\base" => new DirectoryListing([new("Work", true), new("work", true)]),
+                _ => new DirectoryListing([])
+            };
+        });
+        session.Resize(10);
+        await session.StartAsync(posted.Add, () => { });
+        Drain(posted);
+
+        await session.ExecuteAsync(PinTab);
+        await session.ExecuteAsync(Parent);
+        Drain(posted);
+        await session.ExecuteAsync(Down); // lower-case "work"
+        await session.ExecuteAsync(Open);
+        Drain(posted);
+        session.Left.Path.Should().Be(@"C:\base\work");
+        session.Left.EntryAt(0).Entry.Name.Should().Be("lower.txt");
+
+        readCalls.Clear();
+        await session.ExecuteAsync(GoToTabHome);
+        Drain(posted);
+        readCalls.Should().Equal(@"C:\base\Work");
+        session.Left.Path.Should().Be(@"C:\base\Work");
+        session.Left.EntryAt(0).Entry.Name.Should().Be("upper.txt");
+
+        // Exact same path (case-sensitive) remains a no-op with no reads.
+        readCalls.Clear();
+        await session.ExecuteAsync(GoToTabHome);
+        Drain(posted);
+        readCalls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task SwitchAndClose_PreserveSavedFilterScrollWhenHeightIsUnchanged_AndClampAfterShrink()
+    {
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"C:\root", (path, _) => path switch
+        {
+            @"C:\root" => new DirectoryListing([new("a1", true), new("a2", true), new("a3", true), new("b", true)]),
+            @"C:\root\b" => new DirectoryListing([new("a4", false), new("a5", false), new("a6", false), new("a7", false), new("a8", false)]),
+            _ => new DirectoryListing([])
+        });
+        session.Resize(5); // 5 content rows -> 4 entry rows under active filter bar
+        await session.StartAsync(posted.Add, () => { });
+        Drain(posted);
+
+        await session.ExecuteAsync(PinTab);
+        var tab1 = session.Left;
+        await session.ExecuteAsync(End); // b
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        session.AppendFilterText("a");
+        await session.ExecuteAsync(Home); // cursor = 0 (a1)
+        await session.ExecuteAsync(PageDown);
+        tab1.Cursor.Should().Be(4); // a4 inside context b
+        tab1.Top.Should().Be(4);
+
+        // Pin second tab and return to first with unchanged height -> Top stays 4.
+        await session.ExecuteAsync(PinTab);
+        Drain(posted);
+        await session.ExecuteAsync(PreviousTab);
+        tab1.Cursor.Should().Be(4);
+        tab1.Top.Should().Be(4);
+
+        // Close neighbor tab while returning to first -> Top still stays 4.
+        await session.ExecuteAsync(NextTab);
+        await session.ExecuteAsync(CloseTab);
+        session.Left.Should().BeSameAs(tab1);
+        tab1.Cursor.Should().Be(4);
+        tab1.Top.Should().Be(4);
+
+        // Shrink height while tab 1 is hidden -> returning updates viewport height cleanly.
+        await session.ExecuteAsync(PinTab);
+        Drain(posted);
+        session.Resize(3);
+        await session.ExecuteAsync(PreviousTab);
+        session.Left.Should().BeSameAs(tab1);
+        tab1.Cursor.Should().Be(4);
+    }
+
+    [Fact]
+    public async Task CloseInitialTab_ReleasesClosedPaneReferenceAfterInitialReadCompletes()
+    {
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"C:\work", (_, _) => new DirectoryListing([new("a.txt", false)]));
+        session.Resize(10);
+        await session.StartAsync(posted.Add, () => { });
+        Drain(posted);
+
+        var weakInitial = PinSecondAndCloseInitial(session, posted);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        weakInitial.IsAlive.Should().BeFalse();
+        GC.KeepAlive(session);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference PinSecondAndCloseInitial(NavigationSession session, BlockingCollection<Action> posted)
+    {
+        var weak = new WeakReference(session.Left);
+        session.ExecuteAsync(PinTab).GetAwaiter().GetResult();
+        session.ExecuteAsync(PinTab).GetAwaiter().GetResult();
+        Drain(posted);
+        session.ExecuteAsync(PreviousTab).GetAwaiter().GetResult();
+        session.ExecuteAsync(CloseTab).GetAwaiter().GetResult();
+        return weak;
+    }
+
+    [Fact]
+    public async Task CloseTab_CancelsPendingRefreshAndSortAndEmitsNoLateNotifications()
+    {
+        var refreshStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refreshCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var releaseRefresh = new ManualResetEventSlim();
+        var blockRefresh = false;
+        using var posted = new BlockingCollection<Action>();
+        var redraws = 0;
+
+        using var session = new NavigationSession(@"C:\work", (path, token) =>
+        {
+            if (path == @"C:\work" && Volatile.Read(ref blockRefresh))
+            {
+                refreshStarted.TrySetResult();
+                try
+                {
+                    releaseRefresh.Wait(token);
+                }
+                catch (OperationCanceledException)
+                {
+                    refreshCancelled.TrySetResult();
+                    throw;
+                }
+            }
+
+            return new DirectoryListing([new("b.txt", false), new("a.txt", false)]);
+        });
+        session.Resize(10);
+        await session.StartAsync(posted.Add, () => Interlocked.Increment(ref redraws));
+        Drain(posted);
+
+        await session.ExecuteAsync(PinTab);
+        var tab1 = session.Left;
+        var tab1Sort = tab1.Sort;
+        await session.ExecuteAsync(PinTab);
+        Drain(posted);
+        var tab2 = session.Left;
+
+        // Start a refresh and a deferred sort on tab 2, then close tab 2 before either posts back.
+        Volatile.Write(ref blockRefresh, true);
+        var refreshTask = session.ExecuteAsync(Refresh);
+        await refreshStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var sortTask = session.ExecuteAsync(SortBySize);
+
+        await session.ExecuteAsync(CloseTab);
+        var redrawsAfterClose = Volatile.Read(ref redraws);
+
+        await refreshCancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        releaseRefresh.Set();
+        await Task.WhenAll(refreshTask, sortTask);
+        Drain(posted);
+
+        Volatile.Read(ref redraws).Should().Be(redrawsAfterClose);
+        session.Left.Should().BeSameAs(tab1);
+        tab1.Sort.Should().Be(tab1Sort);
+        tab2.LoadingPath.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task SwitchDuringDeferredSort_AppliesSortOnlyToOriginalTab()
+    {
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"C:\work", (_, _) =>
+            new DirectoryListing([new("a.txt", false, SizeBytes: 10), new("b.txt", false, SizeBytes: 100)]));
+        session.Resize(10);
+        await session.StartAsync(posted.Add, () => { });
+        Drain(posted);
+
+        await session.ExecuteAsync(PinTab);
+        var tab1 = session.Left;
+        var tab1Sort = tab1.Sort;
+        await session.ExecuteAsync(PinTab);
+        Drain(posted);
+        var tab2 = session.Left;
+        tab2.EntryAt(0).Entry.Name.Should().Be("a.txt");
+
+        // Defer applying the sort completion posted to the UI queue until after switching back to tab 1.
+        var sortTask = session.ExecuteAsync(SortBySize);
+        await sortTask;
+        await session.ExecuteAsync(PreviousTab);
+        session.Left.Should().BeSameAs(tab1);
+        tab2.EntryAt(0).Entry.Name.Should().Be("a.txt"); // not yet applied
+
+        Drain(posted);
+        session.Left.Should().BeSameAs(tab1);
+        tab1.Sort.Should().Be(tab1Sort);
+        tab1.EntryAt(0).Entry.Name.Should().Be("a.txt");
+        tab2.Sort.Column.Should().Be(PaneSortColumn.Size);
+        tab2.EntryAt(0).Entry.Name.Should().Be("b.txt");
+    }
+
     private static void Drain(Queue<Action> pending)
     {
         while (pending.Count > 0)
@@ -816,5 +1047,16 @@ public sealed class PaneTabsTests
     {
         while (pending.TryTake(out var action))
             action();
+    }
+
+    private static void DrainUntil(BlockingCollection<Action> pending, Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!condition() && DateTime.UtcNow < deadline)
+        {
+            if (pending.TryTake(out var action, TimeSpan.FromMilliseconds(20)))
+                action();
+        }
+        condition().Should().BeTrue();
     }
 }

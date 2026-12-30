@@ -55,7 +55,7 @@ public class SilentRefreshTests
     {
         var nav = new DirectoryNavigation(@"D:\root");
         nav.InitialRead.Complete(new([new("sub", true)]));
-        var read = nav.Execute(Expand, 10)!;
+        var read = nav.Execute(Expand, 10).ReadRequest!;
         var followUps = new List<DirectoryReadRequest>();
         var scope = new RefreshScope(new([read.Path]));
         nav.Active.PrepareSilentRefresh(scope, followUps.Add).Should().BeEmpty();
@@ -75,9 +75,9 @@ public class SilentRefreshTests
         var nav = new DirectoryNavigation(@"D:\root");
         nav.InitialRead.Complete(new([new("dst", true), new("src", true)]));
         var pane = nav.Active;
-        nav.Execute(Expand, 10)!.Complete(new([]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([]));
         nav.Execute(Down, 10);
-        nav.Execute(Expand, 10)!.Complete(new([new("item", false), new("next", false)]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([new("item", false), new("next", false)]));
         nav.Execute(Down, 10);
         var rename = new PathRename(@"D:\root\src\item", @"D:\root\dst\item");
         var scope = new RefreshScope(new([@"D:\root\src", @"D:\root\dst"], pane.CaptureAnchor(),
@@ -104,9 +104,9 @@ public class SilentRefreshTests
         var nav = new DirectoryNavigation(@"D:\root");
         nav.InitialRead.Complete(new([new("dst", true), new("src", true)]));
         var pane = nav.Active;
-        nav.Execute(Expand, 10)!.Complete(new([]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([]));
         nav.Execute(Down, 10);
-        nav.Execute(Expand, 10)!.Complete(new([new("rep1", true), new("rep2", true)]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([new("rep1", true), new("rep2", true)]));
 
         pane.AppendFilterText("rep", 10).Should().BeTrue();
         pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\src\rep1");
@@ -126,7 +126,7 @@ public class SilentRefreshTests
             destination.Complete(new([new("rep1", true)]));
 
         pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\src\rep2");
-        var expandRequest = nav.Execute(Expand, 10);
+        var expandRequest = nav.Execute(Expand, 10).ReadRequest;
         pane.IsFilterActive.Should().BeFalse();
         expandRequest.Should().NotBeNull();
         expandRequest!.Path.Should().Be(@"D:\root\src\rep2");
@@ -140,9 +140,9 @@ public class SilentRefreshTests
         var nav = new DirectoryNavigation(@"D:\root");
         nav.InitialRead.Complete(new([new("dst", true), new("src", true)]));
         var pane = nav.Active;
-        nav.Execute(Expand, 10)!.Complete(new([]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([]));
         nav.Execute(Down, 10);
-        nav.Execute(Expand, 10)!.Complete(new([new("rep1", true), new("rep2", true)]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([new("rep1", true), new("rep2", true)]));
 
         pane.AppendFilterText("r", 10).Should().BeTrue();
         pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\src\rep1");
@@ -164,7 +164,7 @@ public class SilentRefreshTests
             destination.Complete(new([new("rep1", true)]));
 
         pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\dst\rep1");
-        var expandRequest = nav.Execute(Expand, 10);
+        var expandRequest = nav.Execute(Expand, 10).ReadRequest;
         pane.IsFilterActive.Should().BeFalse();
         expandRequest.Should().NotBeNull();
         expandRequest!.Path.Should().Be(@"D:\root\dst\rep1");
@@ -179,9 +179,9 @@ public class SilentRefreshTests
         nav.InitialRead.Complete(new([new("dst", true), new("src", true)]));
         var pane = nav.Active;
         var folders = new DirectoryListing([new("rep1", true), new("rep2", true)]);
-        nav.Execute(Expand, 10)!.Complete(new([]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([]));
         nav.Execute(Down, 10);
-        nav.Execute(Expand, 10)!.Complete(folders);
+        nav.Execute(Expand, 10).ReadRequest!.Complete(folders);
         pane.AppendFilterText("r", 10);
         nav.Execute(MarkAll, 10);
         nav.Execute(Down, 10);
@@ -205,12 +205,12 @@ public class SilentRefreshTests
         if (!destinationFirst)
         {
             pane.SelectedEntry.Should().BeNull();
-            nav.Execute(Expand, 10).Should().BeNull();
+            nav.Execute(Expand, 10).ReadRequest.Should().BeNull();
             destination.Complete(folders);
         }
 
         pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\dst\rep2");
-        nav.Execute(Expand, 10)!.Path.Should().Be(@"D:\root\dst\rep2");
+        nav.Execute(Expand, 10).ReadRequest!.Path.Should().Be(@"D:\root\dst\rep2");
     }
 
     [Theory]
@@ -221,11 +221,11 @@ public class SilentRefreshTests
         var nav = new DirectoryNavigation(@"D:\root");
         nav.InitialRead.Complete(new([new("a", true), new("b", true), new("dst", true)]));
         var pane = nav.Active;
-        var first = nav.Execute(Expand, 10)!;
+        var first = nav.Execute(Expand, 10).ReadRequest!;
         nav.Execute(Down, 10);
-        var second = nav.Execute(Expand, 10)!;
+        var second = nav.Execute(Expand, 10).ReadRequest!;
         nav.Execute(Down, 10);
-        nav.Execute(Expand, 10)!.Complete(new([]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([]));
         first.Complete(new([new("rep1", true)]));
         second.Complete(new([new("rep2", true)]));
         pane.AppendFilterText("r", 10);
@@ -246,7 +246,7 @@ public class SilentRefreshTests
         reads[selectedSourceFirst ? first.Path : second.Path].Complete(new([]));
         reads[@"D:\root\dst"].Complete(new([new("rep1", true), new("rep2", true)]));
 
-        nav.Execute(Expand, 10)!.Path.Should().Be(@"D:\root\dst\rep2");
+        nav.Execute(Expand, 10).ReadRequest!.Path.Should().Be(@"D:\root\dst\rep2");
     }
 
     [Theory]
@@ -257,7 +257,7 @@ public class SilentRefreshTests
         var nav = new DirectoryNavigation(@"D:\root");
         nav.InitialRead.Complete(new([new("src", true)]));
         var pane = nav.Active;
-        nav.Execute(Expand, 10)!.Complete(new([new("rep1", true), new("rep2", true)]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([new("rep1", true), new("rep2", true)]));
         pane.AppendFilterText("r", 10);
         var scope = new RefreshScope(new([@"D:\root\src", pane.Path], pane.CaptureAnchor(),
             RefreshSelectionKind.KeepPositionAfterRemoval, RenamedPath: new(@"D:\root\src\rep1", @"D:\root\rep1")));
@@ -290,9 +290,9 @@ public class SilentRefreshTests
         var nav = new DirectoryNavigation(@"D:\root");
         nav.InitialRead.Complete(new([new("dst", true), new("src", true)]));
         var pane = nav.Active;
-        nav.Execute(Expand, 10)!.Complete(new([]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([]));
         nav.Execute(Down, 10);
-        nav.Execute(Expand, 10)!.Complete(new([new("rep1", true), new("rep2", true), new("rep3", true)]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([new("rep1", true), new("rep2", true), new("rep3", true)]));
 
         pane.AppendFilterText("r", 10).Should().BeTrue();
         pane.SelectedEntry!.Value.FullPath.Should().Be(@"D:\root\src\rep1");
@@ -329,7 +329,7 @@ public class SilentRefreshTests
         nav.InitialRead.Complete(listing);
         var pane = nav.Active;
         nav.Execute(Down, 10);
-        nav.Execute(Expand, 10)!.Complete(new([new("item", false)]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([new("item", false)]));
         nav.Execute(Down, 10);
         nav.Execute(ToggleMark, 10);
         nav.Execute(Up, 10);
@@ -362,7 +362,7 @@ public class SilentRefreshTests
         var before = new DirectoryListing([new("src", true)]);
         var after = new DirectoryListing([new("src", true), new("item", false)]);
         nav.InitialRead.Complete(before);
-        nav.Execute(Expand, 10)!.Complete(new([new("item", false)]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([new("item", false)]));
         nav.Execute(Down, 10);
         nav.Execute(ToggleMark, 10);
         nav.Execute(Up, 10);
@@ -425,11 +425,11 @@ public class SilentRefreshTests
         var pane = nav.Active;
         for (var i = 0; i < 2; i++)
         {
-            nav.Execute(Expand, 10)!.Complete(new([new("item", false)]));
+            nav.Execute(Expand, 10).ReadRequest!.Complete(new([new("item", false)]));
             nav.Execute(Down, 10);
             nav.Execute(Down, 10);
         }
-        nav.Execute(Expand, 10)!.Complete(new([new("other", false)]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([new("other", false)]));
         nav.Execute(Down, 10);
         nav.Execute(ToggleMark, 10);
         var scope = new RefreshScope(new([@"X:\src", @"X:\dst"],
@@ -454,7 +454,7 @@ public class SilentRefreshTests
     {
         var nav = new DirectoryNavigation(@"D:\root");
         nav.InitialRead.Complete(new([new("d", true), new("a", false)]));
-        var pending = nav.Execute(Expand, 10)!;
+        var pending = nav.Execute(Expand, 10).ReadRequest!;
         nav.Execute(Down, 10);
         nav.Execute(ToggleMark, 10);
         var pane = nav.Active;
@@ -480,7 +480,7 @@ public class SilentRefreshTests
     {
         var nav = new DirectoryNavigation(@"D:\root");
         nav.InitialRead.Complete(new([new("sub", true), new("item", false), new("next", false)]));
-        var pending = nav.Execute(Expand, 10)!;
+        var pending = nav.Execute(Expand, 10).ReadRequest!;
         nav.Execute(Down, 10);
         var pane = nav.Active;
         var scope = new RefreshScope(new([pane.Path], pane.CaptureAnchor(), RefreshSelectionKind.KeepPositionAfterRemoval));
@@ -967,7 +967,7 @@ public class SilentRefreshTests
         var scope = new RefreshScope(new([pane.Path], pane.CaptureAnchor(), RefreshSelectionKind.SelectName,
             pane.Path, "added"));
         var refresh = pane.PrepareSilentRefresh(scope, _ => throw new InvalidOperationException()).Single();
-        var open = nav.Execute(Open, 10)!;
+        var open = nav.Execute(Open, 10).ReadRequest!;
         var updated = new DirectoryListing([new("added", true), new("locked", true)]);
 
         if (openCompletesFirst)
@@ -991,7 +991,7 @@ public class SilentRefreshTests
         var pane = nav.Active;
         var followUps = new List<DirectoryReadRequest>();
         SetFollowUpEnqueuer(pane, followUps);
-        var old = nav.Execute(Expand, 10)!;
+        var old = nav.Execute(Expand, 10).ReadRequest!;
         if (!loading)
         {
             old.Complete(new([new("initial", false)]));
@@ -1017,8 +1017,8 @@ public class SilentRefreshTests
         nav.InitialRead.Complete(new([new("old", true)]));
         var pane = nav.Active;
         var followUps = new List<DirectoryReadRequest>();
-        var old = nav.Execute(Expand, 10)!;
-        var open = nav.Execute(Open, 10)!;
+        var old = nav.Execute(Expand, 10).ReadRequest!;
+        var open = nav.Execute(Open, 10).ReadRequest!;
         var rename = new PathRename(old.Path, @"D:\root\renamed");
         var redirected = pane.PrepareSilentRefresh(new(new([pane.Path], RenamedPath: rename)), followUps.Add).Single();
         old.Complete(new([new("stale", false)]));
@@ -1041,10 +1041,10 @@ public class SilentRefreshTests
     {
         var nav = new DirectoryNavigation(@"D:\root");
         nav.InitialRead.Complete(new([new("DIR", true), new("dir", true)]));
-        nav.Execute(Expand, 10)!.Complete(new([new("upper", false)]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([new("upper", false)]));
         nav.Execute(Down, 10);
         nav.Execute(Down, 10);
-        nav.Execute(Expand, 10)!.Complete(new([new("lower", false)]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([new("lower", false)]));
 
         var root = nav.Active.PrepareFullRefresh().Single(request => request.Path == nav.Active.Path);
         root.Complete(new([new(survivor, true)]));
@@ -1061,9 +1061,9 @@ public class SilentRefreshTests
         nav.InitialRead.Complete(new([new("old", true)]));
         var followUps = new List<DirectoryReadRequest>();
         SetFollowUpEnqueuer(nav.Active, followUps);
-        nav.Execute(Expand, 10)!.Complete(new([new("child", true)]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([new("child", true)]));
         nav.Execute(Down, 10);
-        var old = nav.Execute(Expand, 10)!;
+        var old = nav.Execute(Expand, 10).ReadRequest!;
 
         nav.Active.ApplyPathRewrites(new PathRewriteIndex([new(@"D:\root\old", @"D:\root\new")]));
 
@@ -1082,10 +1082,10 @@ public class SilentRefreshTests
         nav.InitialRead.Complete(root);
         var pane = nav.Active;
         var children = new DirectoryListing([new("file", false)]);
-        nav.Execute(Expand, 10)!.Complete(children);
+        nav.Execute(Expand, 10).ReadRequest!.Complete(children);
         nav.Execute(Down, 10);
         nav.Execute(Down, 10);
-        nav.Execute(Expand, 10)!.Complete(children);
+        nav.Execute(Expand, 10).ReadRequest!.Complete(children);
         nav.Execute(Down, 10);
         foreach (var request in pane.PrepareFullRefresh())
             request.Complete(request.Path == pane.Path ? root : children);
@@ -1115,7 +1115,7 @@ public class SilentRefreshTests
         var nav = new DirectoryNavigation(parent ? @"D:\root\old\child" : @"D:\root");
         nav.InitialRead.Complete(new([new("old", true)]));
         var pane = nav.Active;
-        var stale = nav.Execute(parent ? Parent : Open, 10)!;
+        var stale = nav.Execute(parent ? Parent : Open, 10).ReadRequest!;
         var rename = new PathRename(@"D:\root\old", @"D:\root\new");
         var redirected = pane.PrepareSilentRefresh(new(new([@"D:\root"], RenamedPath: rename)), _ => { }).Single();
 
@@ -1135,7 +1135,7 @@ public class SilentRefreshTests
         var nav = new DirectoryNavigation(@"D:\root\DIR");
         var listing = new DirectoryListing([new("sub", true)]);
         nav.InitialRead.Complete(listing);
-        nav.Execute(Expand, 10)!.Complete(new([new("other", false)]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([new("other", false)]));
         var pane = nav.Active;
         var rename = new PathRename(@"D:\root\dir\sub", @"D:\root\dir\new");
 
@@ -1179,9 +1179,9 @@ public class SilentRefreshTests
         var nav = new DirectoryNavigation(@"D:\root");
         nav.InitialRead.Complete(new([new("src", true), new("README.md", false)]));
         var pane = nav.Active;
-        nav.Execute(Expand, 10)!.Complete(new([new("App", true)]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([new("App", true)]));
         nav.Execute(Down, 10);
-        nav.Execute(Expand, 10)!.Complete(new([new("Program.cs", false)]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([new("Program.cs", false)]));
         nav.Execute(Down, 10); // Program.cs
 
         var refreshes = pane.PrepareSilentRefresh(

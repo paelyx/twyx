@@ -484,9 +484,9 @@ public class BatchOperationsTests
     {
         var nav = new DirectoryNavigation(@"X:\root");
         nav.InitialRead.Complete(new([new("dst", true), new("src", true)]));
-        nav.Execute(Expand, 10)!.Complete(new([]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([]));
         nav.Execute(Down, 10);
-        nav.Execute(Expand, 10)!.Complete(new([new("a", false), new("b", false), new("c", false), new("d", false)]));
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new([new("a", false), new("b", false), new("c", false), new("d", false)]));
         nav.Execute(Down, 10);
         nav.Execute(ToggleMarkAndAdvance, 10);
         var snapshot = new BatchSelection(FileOperationKind.Move, nav.Left.CaptureAnchor(), @"X:\root\dst").Prepare();

@@ -22,6 +22,8 @@ internal sealed class MainWindow : Runnable
     private readonly DirectoryPaneRenderer _right;
     private Cell[,]? _contents;
     private Rectangle _viewport;
+    private (long Version, int Limit, int Width) _leftTabWidth = (-1, -1, 0);
+    private (long Version, int Limit, int Width) _rightTabWidth = (-1, -1, 0);
     private bool _partialDraw;
     private bool _panesDirty;
     private bool _footerDirty;
@@ -153,10 +155,10 @@ internal sealed class MainWindow : Runnable
         if (drawPanes)
         {
             var leftTop = layout.ShowDriveBar
-                ? TopBarLayout.Split(layout.LeftDriveBounds, _navigation.DriveBar, PaneSide.Left, _navigation.LeftTabs)
+                ? TopBarLayout.Split(layout.LeftDriveBounds, _navigation.DriveBar, PaneSide.Left, _navigation.LeftTabs, ref _leftTabWidth)
                 : default;
             var rightTop = layout.ShowDriveBar
-                ? TopBarLayout.Split(layout.RightDriveBounds, _navigation.DriveBar, PaneSide.Right, _navigation.RightTabs)
+                ? TopBarLayout.Split(layout.RightDriveBounds, _navigation.DriveBar, PaneSide.Right, _navigation.RightTabs, ref _rightTabWidth)
                 : default;
 
             _driveBar.Draw(leftTop.DriveBounds, rightTop.DriveBounds, layout.ShowDriveBar, _navigation, full);

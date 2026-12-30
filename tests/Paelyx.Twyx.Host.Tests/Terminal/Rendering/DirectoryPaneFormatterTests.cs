@@ -110,11 +110,11 @@ public class DirectoryPaneFormatterTests
         nav.InitialRead.Complete(new([new("src", true)]));
         var pane = nav.Left;
         nav.Execute(NavigationCommand.ToggleMark, 1);
-        nav.Execute(NavigationCommand.Expand, 1)!.Complete(new([new("rep1", true), new("rep2", true)]));
+        nav.Execute(NavigationCommand.Expand, 1).ReadRequest!.Complete(new([new("rep1", true), new("rep2", true)]));
         pane.AppendFilterText("re", 1);
         var read = command == NavigationCommand.Refresh
             ? pane.PrepareFullRefresh().Single(r => r.Path == pane.Path)
-            : nav.Execute(command, 1)!;
+            : nav.Execute(command, 1).ReadRequest!;
         read.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
 
         var header = Header(pane, width, "Ctrl+R", filterInHeader: true);
@@ -144,7 +144,7 @@ public class DirectoryPaneFormatterTests
         var pane = navigation.Left;
         Status(pane).Should().Be("Loading…");
         navigation.InitialRead.Complete(new DirectoryListing([new("folder", true)]));
-        var request = navigation.Execute(NavigationCommand.Open, 5)!;
+        var request = navigation.Execute(NavigationCommand.Open, 5).ReadRequest!;
 
         Header(pane, 40).Title.Should().Be(request.Path);
         Status(pane).Should().Be("Loading…");
@@ -306,7 +306,7 @@ public class DirectoryPaneFormatterTests
         narrowTypeHeader.Columns.Select(c => c.Text).Should().Equal(" Type ↑ ", " Size ");
 
         // Error takes priority over headers on constrained width
-        navigation.Execute(NavigationCommand.Open, 10)!.Complete(DirectoryListing.Failure(DirectoryReadError.ReadFailed));
+        navigation.Execute(NavigationCommand.Open, 10).ReadRequest!.Complete(DirectoryListing.Failure(DirectoryReadError.ReadFailed));
         var errorHeader = Header(pane, 30);
         errorHeader.Title.Should().Be("Could not read directory");
         errorHeader.Columns.Should().BeEmpty();
@@ -344,7 +344,7 @@ public class DirectoryPaneFormatterTests
         var pane = nav.Left;
 
         // Expand Sub, mark child, collapse Sub, mark a.txt -> 2 marked, 1 hidden
-        nav.Execute(NavigationCommand.Expand, 10)!.Complete(new DirectoryListing([new("child.txt", false)]));
+        nav.Execute(NavigationCommand.Expand, 10).ReadRequest!.Complete(new DirectoryListing([new("child.txt", false)]));
         nav.Execute(NavigationCommand.Down, 10); // child.txt
         nav.Execute(NavigationCommand.ToggleMark, 10);
         nav.Execute(NavigationCommand.Up, 10); // Sub

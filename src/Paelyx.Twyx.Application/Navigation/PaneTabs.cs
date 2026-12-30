@@ -20,10 +20,6 @@ internal sealed class PaneTabs
         _unpinnedPane = initialPane;
     }
 
-    public bool HasTabs => _slots.Count > 0;
-    public int Count => _slots.Count;
-    public int ActiveIndex => _activeIndex;
-    public long Version => _version;
     public DirectoryPane Active => _unpinnedPane ?? _slots[_activeIndex].Pane;
     public PaneTabStrip Strip => new(_slots.Count == 0 ? EmptyTabs : _tabInfos, _activeIndex, _version);
 
@@ -74,7 +70,7 @@ internal sealed class PaneTabs
         _activeIndex = (_activeIndex + delta + _slots.Count) % _slots.Count;
         _version++;
         if (rows > 0)
-            Active.EnsureVisible(rows);
+            Active.EnsureVisibleAfterTabShow(rows);
         return new(Changed: true);
     }
 
@@ -85,7 +81,10 @@ internal sealed class PaneTabs
 
         var slot = _slots[_activeIndex];
         var pane = slot.Pane;
-        var isAtHome = PathComparison.AreEqual(pane.Path, slot.Info.HomePath);
+        var isAtHome = string.Equals(
+            PathComparison.Normalize(pane.Path),
+            PathComparison.Normalize(slot.Info.HomePath),
+            StringComparison.Ordinal);
         var isHealthyWithoutTransition =
             pane.LoadingPath is null &&
             pane.VisibleListing is { Error: null } &&
@@ -95,7 +94,7 @@ internal sealed class PaneTabs
             return default;
 
         if (rows > 0)
-            pane.EnsureVisible(rows);
+            pane.EnsureVisibleAfterTabShow(rows);
 
         var request = pane.OpenPath(slot.Info.HomePath);
         return new(Changed: true, ReadRequest: request);
@@ -125,7 +124,7 @@ internal sealed class PaneTabs
         _version++;
         closedPane.Close();
         if (rows > 0)
-            Active.EnsureVisible(rows);
+            Active.EnsureVisibleAfterTabShow(rows);
         return new(Changed: true);
     }
 

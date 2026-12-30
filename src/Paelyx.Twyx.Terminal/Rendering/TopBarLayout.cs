@@ -11,25 +11,34 @@ internal static class TopBarLayout
         PaneSide side,
         PaneTabStrip tabs)
     {
+        var cache = (-1L, -1, 0);
+        return Split(sideBounds, driveState, side, tabs, ref cache);
+    }
+
+    public static SideTopBarLayout Split(
+        Rectangle sideBounds,
+        DriveBarState driveState,
+        PaneSide side,
+        PaneTabStrip tabs,
+        ref (long Version, int Limit, int Width) tabWidthCache)
+    {
         if (sideBounds.Width <= 0)
             return new(Rectangle.Empty, Rectangle.Empty, -1, Rectangle.Empty);
 
         if (!tabs.HasTabs)
             return new(sideBounds, Rectangle.Empty, -1, Rectangle.Empty);
 
-        var driveNatural = DriveBarRenderer.MeasureNaturalWidth(driveState);
-        var tabsNatural = TabBarRenderer.MeasureNaturalWidth(tabs);
-
         if (driveState.ActiveSide == side)
         {
+            var driveNaturalSelecting = DriveBarRenderer.MeasureNaturalWidth(driveState);
             const int sepWidthWhenSelecting = 3;
-            if (sideBounds.Width < 10 || driveNatural + sepWidthWhenSelecting + 4 > sideBounds.Width)
+            if (sideBounds.Width < 10 || driveNaturalSelecting + sepWidthWhenSelecting + 4 > sideBounds.Width)
                 return new(sideBounds, Rectangle.Empty, -1, Rectangle.Empty);
 
-            var driveRect = new Rectangle(sideBounds.X, sideBounds.Y, driveNatural, 1);
-            var sepRect = new Rectangle(sideBounds.X + driveNatural, sideBounds.Y, sepWidthWhenSelecting, 1);
-            var tabRect = new Rectangle(sideBounds.X + driveNatural + sepWidthWhenSelecting, sideBounds.Y,
-                sideBounds.Width - driveNatural - sepWidthWhenSelecting, 1);
+            var driveRect = new Rectangle(sideBounds.X, sideBounds.Y, driveNaturalSelecting, 1);
+            var sepRect = new Rectangle(sideBounds.X + driveNaturalSelecting, sideBounds.Y, sepWidthWhenSelecting, 1);
+            var tabRect = new Rectangle(sideBounds.X + driveNaturalSelecting + sepWidthWhenSelecting, sideBounds.Y,
+                sideBounds.Width - driveNaturalSelecting - sepWidthWhenSelecting, 1);
             return new(driveRect, sepRect, sepRect.X + 1, tabRect);
         }
 
@@ -38,8 +47,20 @@ internal static class TopBarLayout
 
         var sepWidth = sideBounds.Width >= 12 ? 3 : 1;
         var available = sideBounds.Width - sepWidth;
+        var tabsLimit = available / 2;
+        var driveNatural = DriveBarRenderer.MeasureNaturalWidth(driveState);
         var minDriveWidth = Math.Min(driveNatural, sideBounds.Width >= 12 ? 5 : 4);
-        var minTabsWidth = Math.Min(tabsNatural, available / 2);
+        int minTabsWidth;
+        if (tabWidthCache.Version == tabs.Version && tabWidthCache.Limit == tabsLimit)
+        {
+            minTabsWidth = tabWidthCache.Width;
+        }
+        else
+        {
+            minTabsWidth = TabBarRenderer.MeasureNaturalWidth(tabs, tabsLimit);
+            tabWidthCache = (tabs.Version, tabsLimit, minTabsWidth);
+        }
+
         var maxDriveWidth = Math.Max(minDriveWidth, available - minTabsWidth);
         var driveWidth = Math.Min(driveNatural, Math.Clamp(driveNatural, minDriveWidth, maxDriveWidth));
         var tabWidth = available - driveWidth;

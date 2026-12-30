@@ -96,5 +96,23 @@ public class PaneLayoutTests
         var ultraNarrow = TopBarLayout.Split(new Rectangle(1, 0, 7, 1), threeDrives, PaneSide.Left, twoTabs);
         ultraNarrow.DriveBounds.Should().Be(Rectangle.Empty);
         ultraNarrow.TabBounds.Should().Be(new Rectangle(1, 0, 7, 1));
+
+        // Early-stop threshold caps measured natural width without requiring a full scan.
+        var manyTabs = new PaneTabStrip([.. Enumerable.Range(1, 40).Select(i => new PaneTab($@"C:\dir-{i}", $"Материалы проекта {i}"))], 0, 1);
+        TabBarRenderer.MeasureNaturalWidth(manyTabs, maxNeeded: 15).Should().Be(15);
+
+        // Cache reuses the clamped width for unchanged version and limit, and refreshes on version change.
+        var cache = (Version: -1L, Limit: -1, Width: 0);
+        var first = TopBarLayout.Split(wideBounds, tenDrives, PaneSide.Left, manyTabs, ref cache);
+        cache.Version.Should().Be(manyTabs.Version);
+        cache.Limit.Should().Be((wideBounds.Width - 3) / 2);
+        cache.Width.Should().Be(cache.Limit);
+        var second = TopBarLayout.Split(wideBounds, tenDrives, PaneSide.Left, manyTabs, ref cache);
+        second.Should().Be(first);
+
+        var updatedTabs = new PaneTabStrip([new(@"C:\a", "a")], 0, 2);
+        var afterChange = TopBarLayout.Split(wideBounds, tenDrives, PaneSide.Left, updatedTabs, ref cache);
+        cache.Version.Should().Be(2);
+        afterChange.TabBounds.Width.Should().Be(3);
     }
 }

@@ -18,12 +18,12 @@ public class DirectoryTreeNavigationTests
 
         navigation.Execute(Down, 10);
         navigation.Execute(Down, 10); // Folder3
-        var expandRequest = navigation.Execute(Expand, 10)!;
+        var expandRequest = navigation.Execute(Expand, 10).ReadRequest!;
 
         expandRequest.Path.Should().Be(Path.Combine("root", "Folder3"));
         pane.Cursor.Should().Be(2);
         pane.SelectedEntry!.Value.BranchState.Should().Be(BranchState.Loading);
-        navigation.Execute(Expand, 10).Should().BeNull(); // ignored while loading
+        navigation.Execute(Expand, 10).ReadRequest.Should().BeNull(); // ignored while loading
 
         expandRequest.Complete(Folder3Listing());
 
@@ -36,12 +36,12 @@ public class DirectoryTreeNavigationTests
         pane.EntryAt(3).Depth.Should().Be(1);
 
         // Second → moves to first child without starting a new read.
-        navigation.Execute(Expand, 10).Should().BeNull();
+        navigation.Execute(Expand, 10).ReadRequest.Should().BeNull();
         pane.Cursor.Should().Be(3);
         pane.SelectedEntry!.Value.Entry.Name.Should().Be("Projects");
 
         // Enter on nested folder replaces root listing and clears all expansions.
-        var openRequest = navigation.Execute(Open, 10)!;
+        var openRequest = navigation.Execute(Open, 10).ReadRequest!;
         openRequest.Path.Should().Be(Path.Combine("root", "Folder3", "Projects"));
         openRequest.Complete(new DirectoryListing([new("plan.txt", false)]));
 
@@ -59,17 +59,17 @@ public class DirectoryTreeNavigationTests
         var pane = navigation.Left;
 
         // Expand Folder1 (sibling that must survive)
-        navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([new("sibling.txt", false)]));
+        navigation.Execute(Expand, 10).ReadRequest!.Complete(new DirectoryListing([new("sibling.txt", false)]));
 
         // Move to Folder3 (now row 3), expand it
         navigation.Execute(Down, 10); // sibling.txt
         navigation.Execute(Down, 10); // Folder2
         navigation.Execute(Down, 10); // Folder3
-        navigation.Execute(Expand, 10)!.Complete(Folder3Listing());
+        navigation.Execute(Expand, 10).ReadRequest!.Complete(Folder3Listing());
 
         // Expand Projects and select its file.
         navigation.Execute(Expand, 10); // cursor -> Projects (row 4)
-        navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([new("plan.txt", false)]));
+        navigation.Execute(Expand, 10).ReadRequest!.Complete(new DirectoryListing([new("plan.txt", false)]));
         navigation.Execute(Expand, 10); // cursor -> plan.txt (row 5)
         pane.SelectedEntry!.Value.Entry.Name.Should().Be("plan.txt");
         pane.SelectedEntry!.Value.Depth.Should().Be(2);
@@ -90,7 +90,7 @@ public class DirectoryTreeNavigationTests
         pane.EntryCount.Should().Be(5);
 
         // Re-expanding Folder3 reads disk again and does not remember Projects expansion
-        var reread = navigation.Execute(Expand, 10)!;
+        var reread = navigation.Execute(Expand, 10).ReadRequest!;
         reread.Complete(Folder3Listing());
         pane.EntryAt(4).BranchState.Should().Be(BranchState.Collapsed);
     }
@@ -156,7 +156,7 @@ public class DirectoryTreeNavigationTests
         pane.Cursor.Should().Be(0);
 
         // A failed expand clears expanded state, so Ctrl+↑/↓ still act as ↑/↓.
-        navigation.Execute(Expand, 10)!.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+        navigation.Execute(Expand, 10).ReadRequest!.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
         pane.EntryAt(0).IsExpanded.Should().BeFalse();
         pane.EntryAt(0).BranchError.Should().Be(DirectoryReadError.AccessDenied);
 
@@ -172,12 +172,12 @@ public class DirectoryTreeNavigationTests
         var navigation = Prepare(new Builder().WithSampleRoot());
         var pane = navigation.Left;
 
-        var emptyRequest = navigation.Execute(Expand, 10)!;
+        var emptyRequest = navigation.Execute(Expand, 10).ReadRequest!;
         emptyRequest.Complete(new DirectoryListing([]));
         pane.EntryAt(0).BranchState.Should().Be(BranchState.Empty);
         pane.EntryAt(0).IsExpanded.Should().BeTrue();
         var version = pane.ContentVersion;
-        navigation.Execute(Expand, 10).Should().BeNull();
+        navigation.Execute(Expand, 10).ReadRequest.Should().BeNull();
         pane.ContentVersion.Should().Be(version);
 
         navigation.Execute(Collapse, 10);
@@ -190,12 +190,12 @@ public class DirectoryTreeNavigationTests
         var navigation = Prepare(new Builder().WithSampleRoot());
         var pane = navigation.Left;
 
-        var failedRequest = navigation.Execute(Expand, 10)!;
+        var failedRequest = navigation.Execute(Expand, 10).ReadRequest!;
         failedRequest.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
         pane.EntryAt(0).BranchState.Should().Be(BranchState.Collapsed);
         pane.EntryAt(0).BranchError.Should().Be(DirectoryReadError.AccessDenied);
 
-        var retry = navigation.Execute(Expand, 10)!;
+        var retry = navigation.Execute(Expand, 10).ReadRequest!;
         pane.EntryAt(0).BranchState.Should().Be(BranchState.Loading);
         pane.EntryAt(0).BranchError.Should().BeNull();
         retry.Complete(new DirectoryListing([new("recovered.txt", false)]));
@@ -214,14 +214,14 @@ public class DirectoryTreeNavigationTests
         navigation.Execute(Down, 2);
         pane.Position().Should().Be((2, 1));
 
-        navigation.Execute(Expand, 2)!.Complete(new DirectoryListing([new("child1", false), new("child2", false)]));
+        navigation.Execute(Expand, 2).ReadRequest!.Complete(new DirectoryListing([new("child1", false), new("child2", false)]));
         pane.Position().Should().Be((2, 2)); // scrolled by 1 to show child1 at row 3
 
         // With 1-row viewport, do not scroll off the folder
         navigation.Execute(Collapse, 1);
-        navigation.Resize(1);
+        navigation.Resize(1, 1);
         pane.Position().Should().Be((2, 2));
-        navigation.Execute(Expand, 1)!.Complete(new DirectoryListing([new("child1", false)]));
+        navigation.Execute(Expand, 1).ReadRequest!.Complete(new DirectoryListing([new("child1", false)]));
         pane.Position().Should().Be((2, 2));
     }
 
@@ -235,7 +235,7 @@ public class DirectoryTreeNavigationTests
         var pane = navigation.Left;
 
         // Expand dir0 at row 0, then move cursor down to dir4 (row 4, Top = 1, screenRow = 3)
-        var req0 = navigation.Execute(Expand, 4)!;
+        var req0 = navigation.Execute(Expand, 4).ReadRequest!;
         navigation.Execute(Down, 4);
         navigation.Execute(Down, 4);
         navigation.Execute(Down, 4);
@@ -261,10 +261,10 @@ public class DirectoryTreeNavigationTests
         var navigation = Prepare(new Builder().WithSampleRoot());
         var pane = navigation.Left;
 
-        var req1 = navigation.Execute(Expand, 10)!; // Folder1 (row 0)
+        var req1 = navigation.Execute(Expand, 10).ReadRequest!; // Folder1 (row 0)
         navigation.Execute(Down, 10);
         navigation.Execute(Down, 10);
-        var req3 = navigation.Execute(Expand, 10)!; // Folder3 (row 2)
+        var req3 = navigation.Execute(Expand, 10).ReadRequest!; // Folder3 (row 2)
         navigation.Execute(Down, 10); // Folder4 (row 3)
 
         // Complete req3 first, then req1
@@ -285,12 +285,12 @@ public class DirectoryTreeNavigationTests
         var navigation = Prepare(new Builder().WithSampleRoot());
         var pane = navigation.Left;
 
-        var first = navigation.Execute(Expand, 10)!;
+        var first = navigation.Execute(Expand, 10).ReadRequest!;
         navigation.Execute(Collapse, 10);
         first.IsCancelled.Should().BeTrue();
 
         // Re-expand same folder before stale response arrives
-        var second = navigation.Execute(Expand, 10)!;
+        var second = navigation.Execute(Expand, 10).ReadRequest!;
         first.Complete(new DirectoryListing([new("stale", false)])).Should().BeFalse();
         pane.EntryAt(0).BranchState.Should().Be(BranchState.Loading);
 
@@ -304,14 +304,14 @@ public class DirectoryTreeNavigationTests
     {
         var navigation = Prepare(new Builder().WithDirectories("a", "b"));
 
-        navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([new("shared", true)]));
+        navigation.Execute(Expand, 10).ReadRequest!.Complete(new DirectoryListing([new("shared", true)]));
         navigation.Execute(Down, 10);
         navigation.Execute(Down, 10);
-        navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([new("shared", true)]));
+        navigation.Execute(Expand, 10).ReadRequest!.Complete(new DirectoryListing([new("shared", true)]));
 
         navigation.Execute(Down, 10); // b\shared
         navigation.Left.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine("root", "b", "shared"));
-        var openB = navigation.Execute(Open, 10)!;
+        var openB = navigation.Execute(Open, 10).ReadRequest!;
         openB.Path.Should().Be(Path.Combine("root", "b", "shared"));
     }
 
@@ -498,9 +498,9 @@ public class DirectoryTreeNavigationTests
         var one = new DirectoryListing([new("c0", false)]);
 
         // Start expanding A (row 0) and C (row 2), then park cursor on B (row 1, Top = 0)
-        var reqA = navigation.Execute(Expand, 10)!;
+        var reqA = navigation.Execute(Expand, 10).ReadRequest!;
         navigation.Execute(End, 10);
-        var reqC = navigation.Execute(Expand, 10)!;
+        var reqC = navigation.Execute(Expand, 10).ReadRequest!;
         navigation.Execute(Up, 10);
         pane.Position().Should().Be((1, 0));
 
@@ -559,13 +559,13 @@ public class DirectoryTreeNavigationTests
 
         var listingA = new DirectoryListing([.. Enumerable.Range(0, 1000).Select(i => new DirectoryEntry($"a{i}", false))]);
         var weakA = new WeakReference(listingA);
-        navigation.Execute(Expand, 10)!.Complete(listingA);
+        navigation.Execute(Expand, 10).ReadRequest!.Complete(listingA);
 
         navigation.Execute(End, 10); // C
-        var slowRequest = navigation.Execute(Expand, 10)!;
+        var slowRequest = navigation.Execute(Expand, 10).ReadRequest!;
 
         navigation.Execute(Up, 10); // B
-        navigation.Execute(Open, 10)!.Complete(new DirectoryListing([new("insideB", false)]));
+        navigation.Execute(Open, 10).ReadRequest!.Complete(new DirectoryListing([new("insideB", false)]));
         return (navigation, slowRequest, weakA);
     }
 
@@ -581,17 +581,17 @@ public class DirectoryTreeNavigationTests
 
         // Expand sibling S first
         navigation.Execute(Down, rows);
-        navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("s-child", false)]));
+        navigation.Execute(Expand, rows).ReadRequest!.Complete(new DirectoryListing([new("s-child", false)]));
 
         // Return to A and expand 3 nested levels: A -> B -> C -> D
         navigation.Execute(Home, rows);
-        navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("A1", true), new("B", true)]));
+        navigation.Execute(Expand, rows).ReadRequest!.Complete(new DirectoryListing([new("A1", true), new("B", true)]));
         navigation.Execute(Down, rows);
         navigation.Execute(Down, rows); // B
-        navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("B1", true), new("C", true)]));
+        navigation.Execute(Expand, rows).ReadRequest!.Complete(new DirectoryListing([new("B1", true), new("C", true)]));
         navigation.Execute(Down, rows);
         navigation.Execute(Down, rows); // C
-        navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("c1", false), new("D", false)]));
+        navigation.Execute(Expand, rows).ReadRequest!.Complete(new DirectoryListing([new("c1", false), new("D", false)]));
         navigation.Execute(Down, rows);
         navigation.Execute(Down, rows); // D (scrolled!)
         pane.SelectedEntry!.Value.Entry.Name.Should().Be("D");
@@ -626,7 +626,7 @@ public class DirectoryTreeNavigationTests
         pane.EntryAt(2).Entry.Name.Should().Be("s-child");
 
         // Re-expanding A shows B collapsed
-        navigation.Execute(Expand, rows)!.Complete(new DirectoryListing([new("A1", true), new("B", true)]));
+        navigation.Execute(Expand, rows).ReadRequest!.Complete(new DirectoryListing([new("A1", true), new("B", true)]));
         pane.EntryAt(2).BranchState.Should().Be(BranchState.Collapsed);
     }
 
@@ -641,15 +641,15 @@ public class DirectoryTreeNavigationTests
         // Expand Folder3 (row 2)
         navigation.Execute(Down, 10);
         navigation.Execute(Down, 10);
-        navigation.Execute(Expand, 10)!.Complete(Folder3Listing());
+        navigation.Execute(Expand, 10).ReadRequest!.Complete(Folder3Listing());
 
         // Expand Projects (row 3)
         navigation.Execute(Expand, 10);
-        navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([new("plan.txt", false)]));
+        navigation.Execute(Expand, 10).ReadRequest!.Complete(new DirectoryListing([new("plan.txt", false)]));
 
         // Expand Folder4 (row 6)
         navigation.Execute(End, 10);
-        navigation.Execute(Expand, 10)!.Complete(new DirectoryListing([new("doc.txt", false)]));
+        navigation.Execute(Expand, 10).ReadRequest!.Complete(new DirectoryListing([new("doc.txt", false)]));
 
         navigation.Execute(Home, 10);
         var pane = navigation.Left;

@@ -45,9 +45,6 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
         return 1 + count * SlotWidth + (count - 1) * SlotGap;
     }
 
-    public void Draw(PaneLayout layout, NavigationSession navigation, bool full) =>
-        Draw(layout.LeftDriveBounds, layout.RightDriveBounds, layout.ShowDriveBar, navigation, full);
-
     public void Draw(
         Rectangle leftBounds,
         Rectangle rightBounds,

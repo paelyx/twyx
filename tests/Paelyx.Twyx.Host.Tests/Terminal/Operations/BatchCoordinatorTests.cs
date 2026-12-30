@@ -582,7 +582,7 @@ public class BatchCoordinatorTests
         using var posted = new BlockingCollection<Action>();
         var nav = new DirectoryNavigation(@"X:\root");
         nav.InitialRead.Complete(new([new("folder", true)]));
-        nav.Execute(NavigationCommand.Expand, 10)!.Complete(
+        nav.Execute(NavigationCommand.Expand, 10).ReadRequest!.Complete(
             new([.. Enumerable.Range(1, 64).Select(n => new DirectoryEntry($"file{n}", false))]));
         nav.Execute(NavigationCommand.MarkAll, 10);
         nav.Execute(NavigationCommand.Collapse, 10);
@@ -643,7 +643,7 @@ public class BatchCoordinatorTests
     {
         var nav = new DirectoryNavigation(@"X:\root");
         nav.InitialRead.Complete(new([new("folder", true)]));
-        nav.Execute(NavigationCommand.Expand, 10)!.Complete(
+        nav.Execute(NavigationCommand.Expand, 10).ReadRequest!.Complete(
             new([.. Enumerable.Range(1, 100_000).Select(n => new DirectoryEntry($"file{n}", false))]));
         nav.Execute(NavigationCommand.MarkAll, 10);
         nav.Execute(NavigationCommand.Collapse, 10);
@@ -665,7 +665,7 @@ public class BatchCoordinatorTests
         app.Driver!.SetScreenSize(44, 22);
         var nav = new DirectoryNavigation(@"X:\root");
         nav.InitialRead.Complete(new([new("folder", true)]));
-        nav.Execute(NavigationCommand.Expand, 10)!.Complete(
+        nav.Execute(NavigationCommand.Expand, 10).ReadRequest!.Complete(
             new([.. Enumerable.Range(1, 10_000).Select(n => new DirectoryEntry($"file{n}", false))]));
         nav.Execute(NavigationCommand.MarkAll, 10);
         nav.Execute(NavigationCommand.ToggleMark, 10);
@@ -832,7 +832,7 @@ public class BatchCoordinatorTests
         using var posted = new BlockingCollection<Action>();
         var nav = new DirectoryNavigation(@"X:\root");
         nav.InitialRead.Complete(new([new("folder", true)]));
-        nav.Execute(NavigationCommand.Expand, 10)!.Complete(
+        nav.Execute(NavigationCommand.Expand, 10).ReadRequest!.Complete(
             new([.. Enumerable.Range(1, 65).Select(n => new DirectoryEntry($"file{n}", height == 14))]));
         nav.Execute(NavigationCommand.MarkAll, 10);
         nav.Execute(NavigationCommand.ToggleMark, 10);
@@ -889,7 +889,7 @@ public class BatchCoordinatorTests
         var entries = new DirectoryListing([.. Enumerable.Range(1, count).Select(i => new DirectoryEntry($"item-{i:D4}", false))]);
         nav.InitialRead.Complete(conflicts ? entries : new DirectoryListing([new("parent", true)]));
         if (!conflicts)
-            nav.Execute(NavigationCommand.Expand, 10)!.Complete(entries);
+            nav.Execute(NavigationCommand.Expand, 10).ReadRequest!.Complete(entries);
         nav.Execute(NavigationCommand.MarkAll, 10);
         var kind = conflicts ? FileOperationKind.Copy : FileOperationKind.DeletePermanently;
         var selection = new BatchSelection(kind, nav.Left.CaptureAnchor(), @"D:\out");

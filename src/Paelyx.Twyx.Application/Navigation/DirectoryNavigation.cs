@@ -4,8 +4,6 @@ namespace Paelyx.Twyx.Application.Navigation;
 
 internal sealed class DirectoryNavigation
 {
-    private readonly DirectoryPane _initialLeft;
-    private readonly DirectoryPane _initialRight;
     private readonly PaneTabs _leftTabs;
     private readonly PaneTabs _rightTabs;
     private DriveListing _drives = DriveListing.Empty;
@@ -26,16 +24,25 @@ internal sealed class DirectoryNavigation
 
     public DirectoryNavigation(string path)
     {
-        InitialRead = new DirectoryReadRequest(path, PaneSort.Default, CompleteInitialRead);
-        _initialLeft = new DirectoryPane(InitialRead);
-        _initialRight = new DirectoryPane(InitialRead);
-        _leftTabs = new PaneTabs(_initialLeft);
-        _rightTabs = new PaneTabs(_initialRight);
+        DirectoryPane? initialLeft = null;
+        DirectoryPane? initialRight = null;
+        InitialRead = new DirectoryReadRequest(path, PaneSort.Default, (request, listing, sortedWith) =>
+        {
+            var left = initialLeft;
+            var right = initialRight;
+            initialLeft = null;
+            initialRight = null;
+            var leftChanged = left?.Complete(request, listing, sortedWith) ?? false;
+            var rightChanged = right?.Complete(request, listing, sortedWith) ?? false;
+            return leftChanged || rightChanged;
+        });
+        initialLeft = new DirectoryPane(InitialRead);
+        initialRight = new DirectoryPane(InitialRead);
+        _leftTabs = new PaneTabs(initialLeft);
+        _rightTabs = new PaneTabs(initialRight);
     }
 
     public DirectoryPane PaneFor(PaneSide side) => TabsGroupFor(side).Active;
-
-    public PaneTabStrip TabsFor(PaneSide side) => TabsGroupFor(side).Strip;
 
     private PaneTabs TabsGroupFor(PaneSide side) => side == PaneSide.Left ? _leftTabs : _rightTabs;
 
@@ -48,17 +55,7 @@ internal sealed class DirectoryNavigation
             yield return pane;
     }
 
-    private bool CompleteInitialRead(DirectoryReadRequest request, DirectoryListing listing, PaneSort sortedWith)
-    {
-        var leftChanged = _initialLeft.Complete(request, listing, sortedWith);
-        var rightChanged = _initialRight.Complete(request, listing, sortedWith);
-        return leftChanged || rightChanged;
-    }
-
-    public DirectoryReadRequest? Execute(NavigationCommand command, int rows) =>
-        ExecuteCore(command, rows).ReadRequest;
-
-    public TabCommandResult ExecuteCore(NavigationCommand command, int rows)
+    public TabCommandResult Execute(NavigationCommand command, int rows)
     {
         if (command == NavigationCommand.SwitchPane)
         {
@@ -186,8 +183,6 @@ internal sealed class DirectoryNavigation
 
         return _drives.Drives[0].Letter;
     }
-
-    public void Resize(int rows) => Resize(rows, rows);
 
     public void Resize(int leftRows, int rightRows)
     {

@@ -755,6 +755,53 @@ public sealed class DirectoryPane
         return request;
     }
 
+    internal void EnsureVisibleAfterTabShow(int rows)
+    {
+        if (rows <= 0)
+            return;
+
+        if (_viewport.ContentRows != rows)
+        {
+            EnsureVisible(rows);
+            return;
+        }
+
+        if (VisibleTree is null)
+            return;
+
+        if (_filter.IsActive)
+        {
+            var entryRows = EffectiveEntryRows(rows, hasParent: false, hasFilterBar: true);
+            if (_projection.MatchCount > 0 &&
+                entryRows > 0 &&
+                _viewport.Cursor is int cursor &&
+                _projection.IsEligible(cursor) &&
+                cursor >= _viewport.Top &&
+                cursor < _viewport.Top + entryRows &&
+                _viewport.Top >= 0 &&
+                _viewport.Top <= Math.Max(0, _projection.Count - entryRows))
+            {
+                return;
+            }
+        }
+        else if (!_viewport.ParentSelected &&
+            EntryCount > 0 &&
+            _viewport.Cursor is int cursor)
+        {
+            var entryRows = EffectiveEntryRows(rows, HasParent);
+            if (entryRows > 0 &&
+                cursor >= _viewport.Top &&
+                cursor < _viewport.Top + entryRows &&
+                _viewport.Top >= 0 &&
+                _viewport.Top <= Math.Max(0, EntryCount - entryRows))
+            {
+                return;
+            }
+        }
+
+        EnsureVisible(rows);
+    }
+
     internal void EnsureVisible(int rows)
     {
         _viewport.ContentRows = rows;

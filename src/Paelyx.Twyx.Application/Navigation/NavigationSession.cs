@@ -48,8 +48,6 @@ public sealed class NavigationSession : IDisposable
     public DirectoryPane Inactive => _navigation.Inactive;
     public DriveBarState DriveBar => _navigation.DriveBar;
 
-    public PaneTabStrip TabsFor(PaneSide side) => _navigation.TabsFor(side);
-
     private int ActiveRows => ActiveSide == PaneSide.Left ? _leftRows : _rightRows;
 
     internal IEnumerable<DirectoryPane> EnumerateOpenPanes() => _navigation.EnumerateOpenPanes();
@@ -124,7 +122,7 @@ public sealed class NavigationSession : IDisposable
             return SortPaneAsync(Active, sortColumn);
 
         var before = Selection;
-        var result = _navigation.ExecuteCore(command, ActiveRows);
+        var result = _navigation.Execute(command, ActiveRows);
         if (result.NewPane is { } newPane)
             AttachBackgroundEnqueuers(newPane);
 

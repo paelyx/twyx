@@ -22,20 +22,24 @@ internal sealed class TabBarRenderer(View view, TerminalTheme theme)
         int Columns,
         bool IsActive);
 
-    public static int MeasureNaturalWidth(PaneTabStrip strip)
+    public static int MeasureNaturalWidth(PaneTabStrip strip, int maxNeeded = int.MaxValue)
     {
-        if (!strip.HasTabs)
+        if (!strip.HasTabs || maxNeeded <= 0)
             return 0;
 
         var tabs = strip.Tabs;
         var count = tabs.Count;
         var activeIndex = Math.Clamp(strip.ActiveIndex, 0, count - 1);
-        var width = (count - 1) * TabGap;
+        var width = 0;
         for (var i = 0; i < count; i++)
         {
+            if (i > 0)
+                width += TabGap;
             width += TerminalText.MeasureColumns(tabs[i].Label);
             if (i == activeIndex)
                 width += 2;
+            if (width >= maxNeeded)
+                return maxNeeded;
         }
 
         return width;
