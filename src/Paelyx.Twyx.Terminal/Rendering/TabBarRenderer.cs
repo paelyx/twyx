@@ -15,64 +15,94 @@ internal sealed class TabBarRenderer(View view, TerminalTheme theme)
     private readonly record struct SideSnapshot(
         long Version,
         bool IsFocused,
-        Rectangle Bounds);
+        SideTopBarLayout Layout);
 
     private readonly record struct TabSegment(
         string Text,
         int Columns,
         bool IsActive);
 
-    public void Draw(PaneLayout layout, NavigationSession navigation, bool selectingDrive, bool full)
+    public static int MeasureNaturalWidth(PaneTabStrip strip)
     {
-        if (layout.ShowLeftTabBar)
+        if (!strip.HasTabs)
+            return 0;
+
+        var tabs = strip.Tabs;
+        var count = tabs.Count;
+        var activeIndex = Math.Clamp(strip.ActiveIndex, 0, count - 1);
+        var width = (count - 1) * TabGap;
+        for (var i = 0; i < count; i++)
         {
-            DrawSide(
-                layout.LeftTabBounds,
-                navigation.LeftTabs,
-                focused: !selectingDrive && navigation.ActiveSide == PaneSide.Left,
-                full,
-                ref _previousLeft);
-        }
-        else
-        {
-            _previousLeft = default;
+            width += TerminalText.MeasureColumns(tabs[i].Label);
+            if (i == activeIndex)
+                width += 2;
         }
 
-        if (layout.ShowRightTabBar)
+        return width;
+    }
+
+    public void Draw(
+        SideTopBarLayout leftLayout,
+        SideTopBarLayout rightLayout,
+        bool showTopBar,
+        NavigationSession navigation,
+        bool selectingDrive,
+        bool full)
+    {
+        if (!showTopBar)
         {
-            DrawSide(
-                layout.RightTabBounds,
-                navigation.RightTabs,
-                focused: !selectingDrive && navigation.ActiveSide == PaneSide.Right,
-                full,
-                ref _previousRight);
-        }
-        else
-        {
+            _previousLeft = default;
             _previousRight = default;
+            return;
         }
+
+        DrawSide(
+            leftLayout,
+            navigation.LeftTabs,
+            focused: !selectingDrive && navigation.ActiveSide == PaneSide.Left,
+            full,
+            ref _previousLeft);
+        DrawSide(
+            rightLayout,
+            navigation.RightTabs,
+            focused: !selectingDrive && navigation.ActiveSide == PaneSide.Right,
+            full,
+            ref _previousRight);
     }
 
     private void DrawSide(
-        Rectangle bounds,
+        SideTopBarLayout sideLayout,
         PaneTabStrip strip,
         bool focused,
         bool full,
         ref SideSnapshot previous)
     {
+        var bounds = sideLayout.TabBounds;
         if (bounds.Width <= 0 || !strip.HasTabs)
+        {
+            previous = default;
             return;
+        }
 
-        var snapshot = new SideSnapshot(strip.Version, focused, bounds);
+        var snapshot = new SideSnapshot(strip.Version, focused, sideLayout);
         if (!full && snapshot == previous)
             return;
+
+        if (sideLayout.HasSeparator && (full || sideLayout.SeparatorBounds != previous.Layout.SeparatorBounds || sideLayout.SeparatorX != previous.Layout.SeparatorX))
+        {
+            using var sepClip = new ClipScope(view, sideLayout.SeparatorBounds);
+            view.SetAttribute(theme.Text);
+            view.FillRect(sideLayout.SeparatorBounds, default(Rune));
+            view.SetAttribute(theme.Frame);
+            view.AddRune(sideLayout.SeparatorX, sideLayout.SeparatorBounds.Y, new Rune('│'));
+        }
 
         using var _ = new ClipScope(view, bounds);
         view.SetAttribute(theme.Text);
         view.FillRect(bounds, default(Rune));
 
         var segments = BuildVisibleSegments(strip, bounds.Width, out var totalWidth);
-        var leftPad = totalWidth + 1 <= bounds.Width ? 1 : 0;
+        var leftPad = !sideLayout.HasSeparator && totalWidth + 1 <= bounds.Width ? 1 : 0;
         var x = bounds.X + leftPad;
         for (var i = 0; i < segments.Count; i++)
         {

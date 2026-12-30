@@ -1258,79 +1258,68 @@ public class MainWindowTests : IDisposable
     }
 
     [Fact]
-    public async Task Draw_PinnedTabsRenderJunctionsPartialUpdatesAndRecalculatePerSideHeight()
+    public async Task Draw_PinnedTabsShareDriveBarRowPreserveVerticalHeightAndUsePartialUpdates()
     {
         await Prepare(Listing(25), width: 80, height: 12);
 
         string Row(int y) =>
             string.Concat(Enumerable.Range(0, 80).Select(x => Buffer.Contents![y, x].Grapheme));
 
-        // Initially no tabs: top border at y=1 across both sides, 8 content rows each.
+        // Top border stays at y=1 across both sides (8 content rows each).
         Row(1)[0].Should().Be('┌');
         Row(1)[39].Should().Be('┬');
         Row(1)[79].Should().Be('┐');
 
-        // First pin on Left: Left shifts down by 1 (7 content rows), Right stays at 8 content rows.
-        await _session.ExecuteAsync(End); // cursor = 24
-        await _session.ExecuteAsync(PinTab);
-        // Height recalculated immediately before Draw(): 7 content rows -> 6 entry rows ([..] takes 1) -> Top = 25 - 6 = 19.
-        _session.Left.Top.Should().Be(19);
+        // First pin on Left: shares row 0 with drive bar (│ separator), keeps pane height untouched,
+        // and updates ONLY Left's top bar row (y=0) via partial redraw!
+        await _session.ExecuteAsync(End); // cursor = 24, Top = 25 - 7 = 18
         CompareFrame();
+        await _session.ExecuteAsync(PinTab);
+        _session.Left.Top.Should().Be(18);
+        CompareFrame(new Rectangle(1, 0, 38, 1));
 
-        Row(1).Should().Contain("[files]");
-        Row(1)[39].Should().Be('┌');
+        Row(0)[..39].Should().Contain("│ [files]");
+        Row(1)[0].Should().Be('┌');
+        Row(1)[39].Should().Be('┬');
         Row(1)[79].Should().Be('┐');
-        Row(2)[0].Should().Be('┌');
-        Row(2)[39].Should().Be('┤');
-        Row(2)[79].Should().Be('│');
 
-        // Second pin on Left with same path & identical versions: switching tabs touches ONLY Left side and matches full redraw!
+        // Second pin on Left with same path & identical versions.
         _reads.Enqueue(Listing(25));
         await _session.ExecuteAsync(PinTab);
         CompleteRead();
-        Row(1).Should().Contain("files [files]");
+        Row(0)[..39].Should().Contain("│ files [files]");
 
-        // Cursor movement with tabs open still touches ONLY the old and new highlight rows (tab bar untouched!).
-        await Step(Down, new Rectangle(1, 4, 38, 2)); // entry 0 (y=4) -> entry 1 (y=5)
+        // Cursor movement with tabs open still touches ONLY the old and new highlight rows (row 0 untouched!).
+        await Step(Down, new Rectangle(1, 3, 38, 2)); // entry 0 (y=3) -> entry 1 (y=4)
 
-        // Switching back to tab 0 touches ONLY Left (tab bar + left pane) and leaves Right completely clean!
+        // Switching back to tab 0 touches ONLY Left's tab area on row 0 and Left pane (rows 1..9), leaving Right clean!
         await _session.ExecuteAsync(PreviousTab);
-        CompareFrame(new Rectangle(1, 1, 38, 9));
+        CompareFrame(new Rectangle(14, 0, 25, 1), new Rectangle(1, 1, 38, 9));
 
-        // Pin on Right too -> both sides shifted down, symmetric ┌───┬───┐ at y=2.
+        // Pin on Right too -> Right's row 0 shows its own tab while Left keeps its tabs.
         await _session.ExecuteAsync(SwitchPane);
         await _session.ExecuteAsync(PinTab);
         CompareFrame();
-        Row(1).Should().Contain("[files]");
-        Row(2)[0].Should().Be('┌');
-        Row(2)[39].Should().Be('┬');
-        Row(2)[79].Should().Be('┐');
+        Row(0)[40..].Should().Contain("│ [files]");
+        Row(1)[39].Should().Be('┬');
 
-        // Close Left tabs (2 -> 1 -> 0) -> Right-only tab bar with ┌───┐ at y=1 and ├───┐ at y=2.
-        await _session.ExecuteAsync(SwitchPane);
-        await _session.ExecuteAsync(CloseTab);
-        CompareFrame();
-        await _session.ExecuteAsync(CloseTab);
-        CompareFrame();
-        Row(1)[0].Should().Be('┌');
-        Row(1)[39].Should().Be('┐');
-        Row(2)[0].Should().Be('│');
-        Row(2)[39].Should().Be('├');
-        Row(2)[79].Should().Be('┐');
-
-        // Shrink height to 5 (only 1 content row available): tab bar hides while keeping tab state, then restores on resize!
+        // Height 5 (1 list row + drive bar + hints) STILL displays tabs inline on row 0!
         Resize(80, 5);
+        CompareFrame();
+        Row(0)[40..].Should().Contain("[files]");
+
+        // Height 3 hides top bar (drives + tabs) while keeping tab state, then restores on resize!
+        Resize(80, 3);
         CompareFrame();
         _session.RightTabs.HasTabs.Should().BeTrue();
         Resize(80, 12);
         CompareFrame();
-        Row(1).Should().Contain("[files]");
+        Row(0)[40..].Should().Contain("[files]");
 
-        // Close last Right tab -> back to no-tabs geometry.
-        await _session.ExecuteAsync(SwitchPane);
+        // Closing last Right tab updates ONLY Right's row 0 via partial redraw!
         await _session.ExecuteAsync(CloseTab);
-        CompareFrame();
-        Row(1)[39].Should().Be('┬');
+        CompareFrame(new Rectangle(40, 0, 39, 1));
+        Row(0)[40..].Should().NotContain("[files]");
     }
 
     [Fact]

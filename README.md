@@ -115,7 +115,7 @@ Each pane maintains an independent set of marked files and folders identified by
 
 ### Pinned folder tabs
 
-Each pane maintains its own independent set of session-only pinned folder tabs displayed directly below the drive bar and above the pane path header. Tabs are kept in memory for the current Twyx session and are separate from `favorites.json`.
+Each pane maintains its own independent set of session-only pinned folder tabs displayed inline on the top bar beside the drive selector (above the pane path header), keeping full vertical space for file lists. Tabs are kept in memory for the current Twyx session and are separate from `favorites.json`.
 
 - **Pinning (`Alt+P` / `keybindings.pinTab`):** Pins the active pane's currently open root directory (ignoring cursor position inside expanded branches, empty lists, `[..]`, filter matches, or background branch loads; waits while a root directory read is in flight). The first pin turns the existing view into a single tab without re-reading disk; each additional pin appends a new tab at the end inheriting the active tab's sort order with a clean selection, filter, and mark set. Duplicate paths and labels are allowed.
 - **Switching (`Ctrl+Alt+Left` / `Ctrl+Alt+Right`):** Cycles through tabs on the active side only (wrapping around) without touching the opposite pane or re-reading disk. `Tab` continues to switch between the left and right panes while preserving each side's selected tab. Each tab retains its own working directory, cursor, scroll position, expanded branches, filter, sort order, and marks.

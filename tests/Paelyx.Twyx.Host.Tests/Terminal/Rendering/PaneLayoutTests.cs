@@ -1,5 +1,6 @@
 using System.Drawing;
 using FluentAssertions;
+using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Terminal.Rendering;
 using Xunit;
 
@@ -47,36 +48,53 @@ public class PaneLayoutTests
             layout.ShowKeyHints, layout.HintsRowY, layout.Left, layout.Right, layout.DividerX).Should().Be(expected);
     }
 
-    [Theory]
-    [InlineData(80, 24, true, false, false, false, false, -1, -1, 1, 1, 20, 20)]
-    [InlineData(80, 24, true, true, false, true, false, 1, -1, 2, 1, 19, 20)]
-    [InlineData(80, 24, true, false, true, false, true, -1, 1, 1, 2, 20, 19)]
-    [InlineData(80, 24, true, true, true, true, true, 1, 1, 2, 2, 19, 19)]
-    [InlineData(80, 6, true, true, false, true, false, 1, -1, 2, 1, 1, 2)]
-    [InlineData(80, 5, true, true, true, false, false, -1, -1, 1, 1, 1, 1)]
-    [InlineData(80, 4, false, true, true, false, false, -1, -1, 1, 1, 1, 1)]
-    [InlineData(80, 5, false, true, true, true, true, 1, 1, 2, 2, 1, 1)]
-    [InlineData(80, 3, true, true, true, false, false, -1, -1, 0, 0, 1, 1)]
-    public void Create_ShiftsHeaderAndReservesTabBarPerSideUnlessItWouldHideLastRow(
-        int width, int height, bool requestHints, bool leftHasTabs, bool rightHasTabs,
-        bool showLeftTabs, bool showRightTabs, int leftTabY, int rightTabY,
-        int leftTopY, int rightTopY, int leftContentRows, int rightContentRows)
+    [Fact]
+    public void TopBarLayout_SplitsDriveAndTabRegionsCleanlyAcrossWidthsAndDriveSelection()
     {
-        var layout = PaneLayout.Create(new Rectangle(0, 0, width, height), requestHints, leftHasTabs, rightHasTabs);
+        var threeDrives = new DriveBarState(
+            new DriveListing([new('C', @"C:\"), new('D', @"D:\"), new('E', @"E:\")]),
+            HasLoaded: true,
+            ActiveSide: null,
+            SelectedLetter: null);
+        var noTabs = new PaneTabStrip([], -1, 0);
+        var twoTabs = new PaneTabStrip([new(@"C:\alpha", "alpha"), new(@"C:\beta", "beta")], 0, 1);
+        var wideBounds = new Rectangle(1, 0, 38, 1);
 
-        (layout.ShowLeftTabBar, layout.ShowRightTabBar, layout.LeftTabBarY, layout.RightTabBarY,
-            layout.Left.Y, layout.Right.Y, layout.LeftContentRows, layout.RightContentRows)
-            .Should().Be((showLeftTabs, showRightTabs, leftTabY, rightTabY,
-                leftTopY, rightTopY, leftContentRows, rightContentRows));
+        // No tabs: entire width goes to drives.
+        var unpinned = TopBarLayout.Split(wideBounds, threeDrives, PaneSide.Left, noTabs);
+        unpinned.DriveBounds.Should().Be(wideBounds);
+        unpinned.HasSeparator.Should().BeFalse();
+        unpinned.TabBounds.Should().Be(Rectangle.Empty);
 
-        if (showLeftTabs)
-            layout.LeftTabBounds.Should().Be(new Rectangle(layout.Left.X, leftTabY, layout.Left.Width, 1));
-        else
-            layout.LeftTabBounds.Should().Be(Rectangle.Empty);
+        // Drives + tabs fit together on row 0 without gaps or overlaps.
+        var pinned = TopBarLayout.Split(wideBounds, threeDrives, PaneSide.Left, twoTabs);
+        pinned.DriveBounds.Should().Be(new Rectangle(1, 0, 15, 1));
+        pinned.HasSeparator.Should().BeTrue();
+        pinned.SeparatorBounds.Should().Be(new Rectangle(16, 0, 3, 1));
+        pinned.SeparatorX.Should().Be(17);
+        pinned.TabBounds.Should().Be(new Rectangle(19, 0, 20, 1));
+        (pinned.DriveBounds.Width + pinned.SeparatorBounds.Width + pinned.TabBounds.Width).Should().Be(wideBounds.Width);
 
-        if (showRightTabs)
-            layout.RightTabBounds.Should().Be(new Rectangle(layout.Right.X, rightTabY, layout.Right.Width, 1));
-        else
-            layout.RightTabBounds.Should().Be(Rectangle.Empty);
+        // Many drives do not starve tabs: drives shrink to keep at least half of content area for tabs.
+        var tenDrives = new DriveBarState(
+            new DriveListing([.. Enumerable.Range(0, 10).Select(i => new DriveEntry((char)('C' + i), $@"{(char)('C' + i)}:\"))]),
+            HasLoaded: true,
+            ActiveSide: null,
+            SelectedLetter: null);
+        var balanced = TopBarLayout.Split(wideBounds, tenDrives, PaneSide.Left, twoTabs);
+        balanced.DriveBounds.Width.Should().BeGreaterThanOrEqualTo(5);
+        balanced.TabBounds.Width.Should().BeGreaterThanOrEqualTo(12);
+        (balanced.DriveBounds.Width + balanced.SeparatorBounds.Width + balanced.TabBounds.Width).Should().Be(wideBounds.Width);
+
+        // Active drive selector on tight width prioritizes drives so selection remains usable.
+        var selecting = tenDrives with { ActiveSide = PaneSide.Left, SelectedLetter = 'C' };
+        var duringSelect = TopBarLayout.Split(new Rectangle(1, 0, 24, 1), selecting, PaneSide.Left, twoTabs);
+        duringSelect.DriveBounds.Should().Be(new Rectangle(1, 0, 24, 1));
+        duringSelect.TabBounds.Should().Be(Rectangle.Empty);
+
+        // Ultra-narrow width (< 8) dedicates row 0 to tabs rather than unreadable split stubs.
+        var ultraNarrow = TopBarLayout.Split(new Rectangle(1, 0, 7, 1), threeDrives, PaneSide.Left, twoTabs);
+        ultraNarrow.DriveBounds.Should().Be(Rectangle.Empty);
+        ultraNarrow.TabBounds.Should().Be(new Rectangle(1, 0, 7, 1));
     }
 }
