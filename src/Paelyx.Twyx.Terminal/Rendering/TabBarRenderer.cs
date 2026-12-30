@@ -1,0 +1,185 @@
+using System.Drawing;
+using System.Text;
+using Paelyx.Twyx.Application.Navigation;
+using Terminal.Gui.ViewBase;
+
+namespace Paelyx.Twyx.Terminal.Rendering;
+
+internal sealed class TabBarRenderer(View view, TerminalTheme theme)
+{
+    private const int TabGap = 1;
+
+    private SideSnapshot _previousLeft;
+    private SideSnapshot _previousRight;
+
+    private readonly record struct SideSnapshot(
+        long Version,
+        bool IsFocused,
+        Rectangle Bounds);
+
+    private readonly record struct TabSegment(
+        string Text,
+        int Columns,
+        bool IsActive);
+
+    public void Draw(PaneLayout layout, NavigationSession navigation, bool selectingDrive, bool full)
+    {
+        if (layout.ShowLeftTabBar)
+        {
+            DrawSide(
+                layout.LeftTabBounds,
+                navigation.LeftTabs,
+                focused: !selectingDrive && navigation.ActiveSide == PaneSide.Left,
+                full,
+                ref _previousLeft);
+        }
+        else
+        {
+            _previousLeft = default;
+        }
+
+        if (layout.ShowRightTabBar)
+        {
+            DrawSide(
+                layout.RightTabBounds,
+                navigation.RightTabs,
+                focused: !selectingDrive && navigation.ActiveSide == PaneSide.Right,
+                full,
+                ref _previousRight);
+        }
+        else
+        {
+            _previousRight = default;
+        }
+    }
+
+    private void DrawSide(
+        Rectangle bounds,
+        PaneTabStrip strip,
+        bool focused,
+        bool full,
+        ref SideSnapshot previous)
+    {
+        if (bounds.Width <= 0 || !strip.HasTabs)
+            return;
+
+        var snapshot = new SideSnapshot(strip.Version, focused, bounds);
+        if (!full && snapshot == previous)
+            return;
+
+        using var _ = new ClipScope(view, bounds);
+        view.SetAttribute(theme.Text);
+        view.FillRect(bounds, default(Rune));
+
+        var segments = BuildVisibleSegments(strip, bounds.Width, out var totalWidth);
+        var leftPad = totalWidth + 1 <= bounds.Width ? 1 : 0;
+        var x = bounds.X + leftPad;
+        for (var i = 0; i < segments.Count; i++)
+        {
+            if (i > 0)
+                x += TabGap;
+
+            var segment = segments[i];
+            view.SetAttribute(segment.IsActive
+                ? (focused ? theme.ActiveDrive : theme.InactiveDrive)
+                : theme.Text);
+            view.AddStr(x, bounds.Y, segment.Text);
+            x += segment.Columns;
+        }
+
+        previous = snapshot;
+    }
+
+    private static List<TabSegment> BuildVisibleSegments(PaneTabStrip strip, int maxWidth, out int totalWidth)
+    {
+        var tabs = strip.Tabs;
+        var count = tabs.Count;
+        var activeIndex = Math.Clamp(strip.ActiveIndex, 0, count - 1);
+
+        var natural = new TabSegment[count];
+        var sumWidth = 0;
+        for (var i = 0; i < count; i++)
+        {
+            var isActive = i == activeIndex;
+            var text = isActive ? $"[{tabs[i].Label}]" : tabs[i].Label;
+            var cols = TerminalText.MeasureColumns(text);
+            natural[i] = new TabSegment(text, cols, isActive);
+            sumWidth += cols;
+        }
+
+        var allWidth = sumWidth + (count - 1) * TabGap;
+        if (allWidth <= maxWidth)
+        {
+            totalWidth = allWidth;
+            return [.. natural];
+        }
+
+        // Keep the active tab visible; clip its label if it alone exceeds available width.
+        var activeSegment = natural[activeIndex];
+        if (activeSegment.Columns > maxWidth)
+        {
+            string clippedText;
+            if (maxWidth >= 3)
+                clippedText = $"[{TerminalText.Clip(tabs[activeIndex].Label, maxWidth - 2)}]";
+            else
+                clippedText = TerminalText.Clip(activeSegment.Text, maxWidth);
+
+            var clippedCols = TerminalText.MeasureColumns(clippedText);
+            totalWidth = clippedCols;
+            return [new TabSegment(clippedText, clippedCols, IsActive: true)];
+        }
+
+        var first = activeIndex;
+        var last = activeIndex;
+        var used = activeSegment.Columns;
+
+        var expanded = true;
+        while (expanded)
+        {
+            expanded = false;
+            if (last + 1 < count && used + TabGap + natural[last + 1].Columns <= maxWidth)
+            {
+                last++;
+                used += TabGap + natural[last].Columns;
+                expanded = true;
+            }
+
+            if (first - 1 >= 0 && used + TabGap + natural[first - 1].Columns <= maxWidth)
+            {
+                first--;
+                used += TabGap + natural[first].Columns;
+                expanded = true;
+            }
+        }
+
+        var result = new List<TabSegment>(last - first + 3);
+        for (var i = first; i <= last; i++)
+            result.Add(natural[i]);
+
+        // Show a clipped immediate neighbor if meaningful space remains.
+        const int minClippedNeighborSpace = TabGap + 2;
+        if (last + 1 < count && maxWidth - used >= minClippedNeighborSpace)
+        {
+            var clipped = TerminalText.Clip(tabs[last + 1].Label, maxWidth - used - TabGap);
+            var cols = TerminalText.MeasureColumns(clipped);
+            if (cols > 0)
+            {
+                result.Add(new TabSegment(clipped, cols, IsActive: false));
+                used += TabGap + cols;
+            }
+        }
+        else if (first - 1 >= 0 && maxWidth - used >= minClippedNeighborSpace)
+        {
+            var clipped = TerminalText.Clip(tabs[first - 1].Label, maxWidth - used - TabGap);
+            var cols = TerminalText.MeasureColumns(clipped);
+            if (cols > 0)
+            {
+                result.Insert(0, new TabSegment(clipped, cols, IsActive: false));
+                used += TabGap + cols;
+            }
+        }
+
+        totalWidth = used;
+        return result;
+    }
+}

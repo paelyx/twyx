@@ -1000,7 +1000,7 @@ public class MainWindowTests : IDisposable
         using var session = new NavigationSession(@"C:\files", (path, _) => fs[path]);
         using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = _app };
         var driver = _app.Driver!;
-        driver.SetScreenSize(240, 12);
+        driver.SetScreenSize(280, 12);
         window.Frame = driver.Screen;
         window.Layout();
 
@@ -1012,7 +1012,7 @@ public class MainWindowTests : IDisposable
         {
             window.SetClipToScreen();
             window.Draw();
-            return string.Concat(Enumerable.Range(0, 240).Select(x => Buffer.Contents![11, x].Grapheme));
+            return string.Concat(Enumerable.Range(0, 280).Select(x => Buffer.Contents![11, x].Grapheme));
         }
 
         HintsRow().Should().Contain("Space Mark").And.NotContain("Clear filter");
@@ -1257,6 +1257,158 @@ public class MainWindowTests : IDisposable
             _posted.Dequeue()();
     }
 
+    [Fact]
+    public async Task Draw_PinnedTabsRenderJunctionsPartialUpdatesAndRecalculatePerSideHeight()
+    {
+        await Prepare(Listing(25), width: 80, height: 12);
+
+        string Row(int y) =>
+            string.Concat(Enumerable.Range(0, 80).Select(x => Buffer.Contents![y, x].Grapheme));
+
+        // Initially no tabs: top border at y=1 across both sides, 8 content rows each.
+        Row(1)[0].Should().Be('┌');
+        Row(1)[39].Should().Be('┬');
+        Row(1)[79].Should().Be('┐');
+
+        // First pin on Left: Left shifts down by 1 (7 content rows), Right stays at 8 content rows.
+        await _session.ExecuteAsync(End); // cursor = 24
+        await _session.ExecuteAsync(PinTab);
+        // Height recalculated immediately before Draw(): 7 content rows -> 6 entry rows ([..] takes 1) -> Top = 25 - 6 = 19.
+        _session.Left.Top.Should().Be(19);
+        CompareFrame();
+
+        Row(1).Should().Contain("[files]");
+        Row(1)[39].Should().Be('┌');
+        Row(1)[79].Should().Be('┐');
+        Row(2)[0].Should().Be('┌');
+        Row(2)[39].Should().Be('┤');
+        Row(2)[79].Should().Be('│');
+
+        // Second pin on Left with same path & identical versions: switching tabs touches ONLY Left side and matches full redraw!
+        _reads.Enqueue(Listing(25));
+        await _session.ExecuteAsync(PinTab);
+        CompleteRead();
+        Row(1).Should().Contain("files [files]");
+
+        // Cursor movement with tabs open still touches ONLY the old and new highlight rows (tab bar untouched!).
+        await Step(Down, new Rectangle(1, 4, 38, 2)); // entry 0 (y=4) -> entry 1 (y=5)
+
+        // Switching back to tab 0 touches ONLY Left (tab bar + left pane) and leaves Right completely clean!
+        await _session.ExecuteAsync(PreviousTab);
+        CompareFrame(new Rectangle(1, 1, 38, 9));
+
+        // Pin on Right too -> both sides shifted down, symmetric ┌───┬───┐ at y=2.
+        await _session.ExecuteAsync(SwitchPane);
+        await _session.ExecuteAsync(PinTab);
+        CompareFrame();
+        Row(1).Should().Contain("[files]");
+        Row(2)[0].Should().Be('┌');
+        Row(2)[39].Should().Be('┬');
+        Row(2)[79].Should().Be('┐');
+
+        // Close Left tabs (2 -> 1 -> 0) -> Right-only tab bar with ┌───┐ at y=1 and ├───┐ at y=2.
+        await _session.ExecuteAsync(SwitchPane);
+        await _session.ExecuteAsync(CloseTab);
+        CompareFrame();
+        await _session.ExecuteAsync(CloseTab);
+        CompareFrame();
+        Row(1)[0].Should().Be('┌');
+        Row(1)[39].Should().Be('┐');
+        Row(2)[0].Should().Be('│');
+        Row(2)[39].Should().Be('├');
+        Row(2)[79].Should().Be('┐');
+
+        // Shrink height to 5 (only 1 content row available): tab bar hides while keeping tab state, then restores on resize!
+        Resize(80, 5);
+        CompareFrame();
+        _session.RightTabs.HasTabs.Should().BeTrue();
+        Resize(80, 12);
+        CompareFrame();
+        Row(1).Should().Contain("[files]");
+
+        // Close last Right tab -> back to no-tabs geometry.
+        await _session.ExecuteAsync(SwitchPane);
+        await _session.ExecuteAsync(CloseTab);
+        CompareFrame();
+        Row(1)[39].Should().Be('┬');
+    }
+
+    [Fact]
+    public async Task Draw_TabBarHandlesLongUnicodeLabelsNarrowWidthsAndClearsRemnants()
+    {
+        var longFolder = "ОченьДлиннаяПапка-文字-👩‍💻-1234567890";
+        var shortFolder = "ok";
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"C:\root"] = new([new(longFolder, true), new(shortFolder, true)]),
+            [$@"C:\root\{longFolder}"] = new([new("a.txt", false)]),
+            [$@"C:\root\{shortFolder}"] = new([new("b.txt", false)])
+        };
+        using var session = new NavigationSession(@"C:\root", (path, _) => fs[path]);
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = _app };
+        using var reference = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = _app };
+
+        var driver = _app.Driver!;
+        driver.SetScreenSize(40, 10);
+        foreach (var w in new[] { window, reference })
+        {
+            w.Frame = driver.Screen;
+            w.Layout();
+        }
+
+        await session.StartAsync(_posted.Enqueue, window.NavigationChanged);
+        while (_posted.Count > 0) _posted.Dequeue()();
+
+        void VerifyParity()
+        {
+            var buffer = Buffer;
+            window.SetClipToScreen();
+            window.Draw();
+            var actual = buffer.Contents!;
+
+            buffer.ClearContents();
+            reference.SetNeedsDraw();
+            reference.SetClipToScreen();
+            reference.Draw();
+            var expected = buffer.Contents!;
+            buffer.Contents = actual;
+
+            for (var y = 0; y < buffer.Rows; y++)
+                for (var x = 0; x < buffer.Cols; x++)
+                    (actual[y, x].Grapheme, actual[y, x].Attribute).Should().Be((expected[y, x].Grapheme, expected[y, x].Attribute), $"Cell ({x}, {y})");
+        }
+
+        // Open longFolder and pin it, then pin shortFolder as tab 2, then close longFolder -> remnants cleared!
+        await session.ExecuteAsync(Open); // longFolder (first alphabetically? let's select by name)
+        while (_posted.Count > 0) _posted.Dequeue()();
+        await session.ExecuteAsync(PinTab);
+        VerifyParity();
+
+        await session.ExecuteAsync(Parent);
+        while (_posted.Count > 0) _posted.Dequeue()();
+        await session.ExecuteAsync(End); // select other folder
+        await session.ExecuteAsync(Open);
+        while (_posted.Count > 0) _posted.Dequeue()();
+        await session.ExecuteAsync(PinTab);
+        while (_posted.Count > 0) _posted.Dequeue()();
+        VerifyParity();
+
+        // Narrow window further and cycle tabs.
+        driver.SetScreenSize(18, 10);
+        foreach (var w in new[] { window, reference })
+        {
+            w.Frame = driver.Screen;
+            w.Layout();
+        }
+        VerifyParity();
+
+        await session.ExecuteAsync(PreviousTab);
+        VerifyParity();
+
+        await session.ExecuteAsync(CloseTab);
+        VerifyParity();
+    }
+
     private void CompareFrame(params Rectangle[] dirty)
     {
         var buffer = Buffer;
@@ -1274,7 +1426,7 @@ public class MainWindowTests : IDisposable
             {
                 buffer.DirtyLines[y].Should().Be(dirty.Any(r => y >= r.Top && y < r.Bottom));
                 for (var x = 0; x < buffer.Cols; x++)
-                    actual[y, x].IsDirty.Should().Be(dirty.Any(r => r.Contains(x, y)));
+                    actual[y, x].IsDirty.Should().Be(dirty.Any(r => r.Contains(x, y)), $"Cell ({x}, {y})");
             }
         }
 

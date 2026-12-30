@@ -688,9 +688,9 @@ public class BatchCoordinatorTests
             dialog.SubViews.OfType<Label>().Should().Contain(label =>
                 label.Visible && label.Text.Contains("10000 hidden") && label.Frame.Bottom <= Review(dialog).Frame.Top);
             Confirm(dialog).Text.Should().StartWith("Recycle");
-            Confirm(dialog).Frame.Left.Should().BeGreaterThanOrEqualTo(0);
-            Confirm(dialog).Frame.Right.Should().BeLessThanOrEqualTo(Cancel(dialog).Frame.Left);
-            Cancel(dialog).Frame.Right.Should().BeLessThanOrEqualTo(Cancel(dialog).SuperView!.Viewport.Width);
+            Cancel(dialog).Frame.Left.Should().BeGreaterThanOrEqualTo(0);
+            Cancel(dialog).Frame.Right.Should().BeLessThanOrEqualTo(Confirm(dialog).Frame.Left);
+            Confirm(dialog).Frame.Right.Should().BeLessThanOrEqualTo(Confirm(dialog).SuperView!.Viewport.Width);
             Confirm(dialog).SetFocus();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
             if (!dialog.Confirmed)
@@ -698,6 +698,69 @@ public class BatchCoordinatorTests
         });
 
         BatchDeleteDialog.Show(app, plan, TestSettings.Default).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(FileOperationKind.Recycle, 80, 24, false)]
+    [InlineData(FileOperationKind.Recycle, 44, 16, true)]
+    [InlineData(FileOperationKind.DeletePermanently, 80, 24, false)]
+    [InlineData(FileOperationKind.DeletePermanently, 44, 16, true)]
+    public void BatchDeleteDialog_CancelIsLeftDefaultAndFocusedWhileRightThenEnterConfirms(
+        FileOperationKind kind, int width, int height, bool withHiddenMarks)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(width, height);
+
+        var nav = new DirectoryNavigation(@"X:\root");
+        nav.InitialRead.Complete(new([new("folder", true), new("visible.txt", false)]));
+        if (withHiddenMarks)
+        {
+            nav.Execute(NavigationCommand.Expand, 10)!.Complete(new([new("hidden.txt", false)]));
+            nav.Execute(NavigationCommand.Down, 10);
+            nav.Execute(NavigationCommand.ToggleMark, 10);
+            nav.Execute(NavigationCommand.Collapse, 10);
+        }
+        nav.Execute(NavigationCommand.End, 10);
+        nav.Execute(NavigationCommand.ToggleMark, 10);
+
+        var selection = new BatchSelection(kind, nav.Left.CaptureAnchor(), null);
+        var plan = BatchDeletionPreparer.Prepare(selection.Prepare(), new BatchStubOps(), _ => { }, default)
+            .PreparedBatchDeletion!;
+
+        // 1. Immediate Enter cancels without deleting.
+        app.Invoke(() =>
+        {
+            var dialog = (BatchDeleteDialog)app.TopRunnableView!;
+            dialog.Buttons[0].Should().BeSameAs(Cancel(dialog));
+            dialog.Buttons[1].Should().BeSameAs(Confirm(dialog));
+            dialog.DefaultAcceptView.Should().BeSameAs(Cancel(dialog));
+            Cancel(dialog).HasFocus.Should().BeTrue();
+            Cancel(dialog).Frame.Right.Should().BeLessThanOrEqualTo(Confirm(dialog).Frame.Left);
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+        BatchDeleteDialog.Show(app, plan, TestSettings.Default).Should().BeFalse();
+
+        // 2. Esc cancels without deleting.
+        app.Invoke(() => app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc)));
+        BatchDeleteDialog.Show(app, plan, TestSettings.Default).Should().BeFalse();
+
+        // 3. Enter while review list has focus does not confirm or delete; then Right from Cancel + Enter confirms!
+        app.Invoke(() =>
+        {
+            var dialog = (BatchDeleteDialog)app.TopRunnableView!;
+            Review(dialog).SetFocus();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            dialog.Confirmed.Should().BeFalse();
+            dialog.IsRunning.Should().BeTrue();
+
+            Cancel(dialog).SetFocus();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
+            Confirm(dialog).HasFocus.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+        BatchDeleteDialog.Show(app, plan, TestSettings.Default).Should().BeTrue();
+        nav.Left.MarkCount.Should().Be(withHiddenMarks ? 2 : 1);
     }
 
     [Theory]
@@ -807,6 +870,11 @@ public class BatchCoordinatorTests
             Cancel(dialog).SetFocus();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
+            if (!conflicts)
+            {
+                dialog.MostFocused.Should().Be(dialog.SubViews.OfType<Button>().Single(button => button.Text == "Prev"));
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
+            }
             dialog.MostFocused.Should().Be(dialog.SubViews.OfType<Button>().Single(button => button.Text == "Next"));
             for (var page = 0; page < selection.TotalMarkCount / 64; page++)
                 app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
@@ -988,7 +1056,7 @@ public class BatchCoordinatorTests
 
     private static TextField Field(TwyxDialog dialog) => dialog.SubViews.OfType<TextField>().Single();
     private static ListView Review(TwyxDialog dialog) => dialog.SubViews.OfType<ListView>().Single();
-    private static Button Confirm(TwyxDialog dialog) => dialog.Buttons[0];
+    private static Button Confirm(TwyxDialog dialog) => dialog.Buttons.Single(button => button.Text != "Cancel");
     private static Button Cancel(TwyxDialog dialog) => dialog.Buttons.Single(button => button.Text == "Cancel");
 
     private sealed class BatchStubOps : IFileOperations

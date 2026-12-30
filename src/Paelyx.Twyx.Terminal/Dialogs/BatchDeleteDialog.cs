@@ -148,8 +148,8 @@ internal sealed class BatchDeleteDialog : TwyxDialog
             RequestClose();
         };
 
-        AddActionButton(_confirmButton);
         AddActionButton(_cancelButton);
+        AddActionButton(_confirmButton);
 
         if (_totalPages > 1)
         {

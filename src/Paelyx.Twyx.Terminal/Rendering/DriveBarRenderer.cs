@@ -38,7 +38,7 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
             return;
 
         var state = navigation.DriveBar;
-        var focusedSide = state.ActiveSide ?? (navigation.Active == navigation.Left ? PaneSide.Left : PaneSide.Right);
+        var focusedSide = state.ActiveSide ?? navigation.ActiveSide;
 
         DrawSide(layout.LeftDriveBounds, state, DriveBarState.GetDriveLetter(navigation.Left.Path),
             PaneSide.Left, focusedSide, full, ref _previousLeft);

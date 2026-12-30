@@ -30,7 +30,12 @@ internal static class KeyHintsFormatter
         KeyAction.SortByDate,
         KeyAction.SortBySize,
         KeyAction.ShowFavorites,
-        KeyAction.AddFavorite
+        KeyAction.AddFavorite,
+        KeyAction.PinTab,
+        KeyAction.PreviousTab,
+        KeyAction.NextTab,
+        KeyAction.GoToTabHome,
+        KeyAction.CloseTab
     ];
 
     private static readonly KeyAction[] PrimaryFilterActions =
@@ -59,7 +64,12 @@ internal static class KeyHintsFormatter
         KeyAction.SortByDate,
         KeyAction.SortBySize,
         KeyAction.ShowFavorites,
-        KeyAction.AddFavorite
+        KeyAction.AddFavorite,
+        KeyAction.PinTab,
+        KeyAction.PreviousTab,
+        KeyAction.NextTab,
+        KeyAction.GoToTabHome,
+        KeyAction.CloseTab
     ];
 
     public static KeyHint[] Format(

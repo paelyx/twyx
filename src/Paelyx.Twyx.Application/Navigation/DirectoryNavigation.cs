@@ -4,47 +4,90 @@ namespace Paelyx.Twyx.Application.Navigation;
 
 internal sealed class DirectoryNavigation
 {
+    private readonly DirectoryPane _initialLeft;
+    private readonly DirectoryPane _initialRight;
+    private readonly PaneTabs _leftTabs;
+    private readonly PaneTabs _rightTabs;
     private DriveListing _drives = DriveListing.Empty;
     private bool _drivesLoaded;
+    private PaneSide _activeSide = PaneSide.Left;
     private PaneSide? _driveSelectionSide;
     private char? _selectedDriveLetter;
 
-    public DirectoryPane Left { get; }
-    public DirectoryPane Right { get; }
-    public DirectoryPane Active { get; private set; }
-    public DirectoryPane Inactive => Active == Left ? Right : Left;
+    public DirectoryPane Left => _leftTabs.Active;
+    public DirectoryPane Right => _rightTabs.Active;
+    public PaneTabStrip LeftTabs => _leftTabs.Strip;
+    public PaneTabStrip RightTabs => _rightTabs.Strip;
+    public PaneSide ActiveSide => _activeSide;
+    public DirectoryPane Active => PaneFor(_activeSide);
+    public DirectoryPane Inactive => PaneFor(_activeSide == PaneSide.Left ? PaneSide.Right : PaneSide.Left);
     public DirectoryReadRequest InitialRead { get; }
     public DriveBarState DriveBar => new(_drives, _drivesLoaded, _driveSelectionSide, _selectedDriveLetter);
 
     public DirectoryNavigation(string path)
     {
         InitialRead = new DirectoryReadRequest(path, PaneSort.Default, CompleteInitialRead);
-        Left = new DirectoryPane(InitialRead);
-        Right = new DirectoryPane(InitialRead);
-        Active = Left;
+        _initialLeft = new DirectoryPane(InitialRead);
+        _initialRight = new DirectoryPane(InitialRead);
+        _leftTabs = new PaneTabs(_initialLeft);
+        _rightTabs = new PaneTabs(_initialRight);
     }
 
-    public DirectoryPane PaneFor(PaneSide side) => side == PaneSide.Left ? Left : Right;
+    public DirectoryPane PaneFor(PaneSide side) => TabsGroupFor(side).Active;
+
+    public PaneTabStrip TabsFor(PaneSide side) => TabsGroupFor(side).Strip;
+
+    private PaneTabs TabsGroupFor(PaneSide side) => side == PaneSide.Left ? _leftTabs : _rightTabs;
+
+    public IEnumerable<DirectoryPane> EnumerateOpenPanes()
+    {
+        foreach (var pane in _leftTabs.EnumeratePanes())
+            yield return pane;
+
+        foreach (var pane in _rightTabs.EnumeratePanes())
+            yield return pane;
+    }
 
     private bool CompleteInitialRead(DirectoryReadRequest request, DirectoryListing listing, PaneSort sortedWith)
     {
-        var leftChanged = Left.Complete(request, listing, sortedWith);
-        var rightChanged = Right.Complete(request, listing, sortedWith);
+        var leftChanged = _initialLeft.Complete(request, listing, sortedWith);
+        var rightChanged = _initialRight.Complete(request, listing, sortedWith);
         return leftChanged || rightChanged;
     }
 
-    public DirectoryReadRequest? Execute(NavigationCommand command, int rows)
+    public DirectoryReadRequest? Execute(NavigationCommand command, int rows) =>
+        ExecuteCore(command, rows).ReadRequest;
+
+    public TabCommandResult ExecuteCore(NavigationCommand command, int rows)
     {
         if (command == NavigationCommand.SwitchPane)
         {
-            Active = Active == Left ? Right : Left;
-            return null;
+            _activeSide = _activeSide == PaneSide.Left ? PaneSide.Right : PaneSide.Left;
+            return new(Changed: true);
+        }
+
+        switch (command)
+        {
+            case NavigationCommand.PinTab:
+                return TabsGroupFor(_activeSide).PinCurrent(rows);
+            case NavigationCommand.PreviousTab:
+                return TabsGroupFor(_activeSide).Switch(-1, rows);
+            case NavigationCommand.NextTab:
+                return TabsGroupFor(_activeSide).Switch(1, rows);
+            case NavigationCommand.GoToTabHome:
+                return TabsGroupFor(_activeSide).GoToHome(rows);
+            case NavigationCommand.CloseTab:
+                return TabsGroupFor(_activeSide).CloseActive(rows);
         }
 
         if (command == NavigationCommand.Open)
-            return ExecuteOpen(rows).DirectoryRead;
+        {
+            var read = ExecuteOpen(rows).DirectoryRead;
+            return new(Changed: read is not null, ReadRequest: read);
+        }
 
-        return Active.Navigate(command, rows);
+        var navRead = Active.Navigate(command, rows);
+        return new(Changed: navRead is not null, ReadRequest: navRead);
     }
 
     public OpenTarget ExecuteOpen(int rows) => Active.ResolveOpenTarget(rows);
@@ -109,9 +152,8 @@ internal sealed class DirectoryNavigation
 
         _driveSelectionSide = null;
         _selectedDriveLetter = null;
-        var pane = PaneFor(side);
-        Active = pane;
-        return pane.OpenPath(drive.RootPath);
+        _activeSide = side;
+        return PaneFor(side).OpenPath(drive.RootPath);
     }
 
     public bool ApplyDriveListing(DriveListing listing)
@@ -145,9 +187,11 @@ internal sealed class DirectoryNavigation
         return _drives.Drives[0].Letter;
     }
 
-    public void Resize(int rows)
+    public void Resize(int rows) => Resize(rows, rows);
+
+    public void Resize(int leftRows, int rightRows)
     {
-        Left.EnsureVisible(rows);
-        Right.EnsureVisible(rows);
+        _leftTabs.Resize(leftRows);
+        _rightTabs.Resize(rightRows);
     }
 }

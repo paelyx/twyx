@@ -58,11 +58,19 @@ public class KeyboardInputTests
     {
         var bindings = TestSettings.DefaultBindings;
 
+        var expectedWithAlt = code == KeyCode.Home ? NavigationCommand.GoToTabHome : (NavigationCommand?)null;
+        var expectedWithCtrlAlt = code switch
+        {
+            KeyCode.CursorLeft => NavigationCommand.PreviousTab,
+            KeyCode.CursorRight => NavigationCommand.NextTab,
+            _ => (NavigationCommand?)null
+        };
+
         ResolveNavigation(bindings, new Key(code)).Should().Be(expected);
         ResolveNavigation(bindings, new Key(code | KeyCode.ShiftMask)).Should().Be(expectedWithShift);
-        ResolveNavigation(bindings, new Key(code | KeyCode.AltMask)).Should().BeNull();
+        ResolveNavigation(bindings, new Key(code | KeyCode.AltMask)).Should().Be(expectedWithAlt);
         ResolveNavigation(bindings, new Key(code | KeyCode.CtrlMask | KeyCode.ShiftMask)).Should().BeNull();
-        ResolveNavigation(bindings, new Key(code | KeyCode.CtrlMask | KeyCode.AltMask)).Should().BeNull();
+        ResolveNavigation(bindings, new Key(code | KeyCode.CtrlMask | KeyCode.AltMask)).Should().Be(expectedWithCtrlAlt);
         ResolveNavigation(bindings, new Key(code | KeyCode.ShiftMask | KeyCode.AltMask)).Should().BeNull();
         ResolveNavigation(bindings, new Key(code | KeyCode.CtrlMask | KeyCode.ShiftMask | KeyCode.AltMask)).Should().BeNull();
     }
@@ -106,6 +114,36 @@ public class KeyboardInputTests
         ResolveNavigation(bindings, ruAlt).Should().Be(expected);
 
         // Unmodified, Ctrl, Shift, Ctrl+Alt, Ctrl+Shift, Alt+Shift, Ctrl+Alt+Shift must NOT map to sort
+        ResolveNavigation(bindings, new Key(enKey)).Should().BeNull();
+        ResolveNavigation(bindings, new Key(enKey | KeyCode.CtrlMask)).Should().BeNull();
+        ResolveNavigation(bindings, new Key(enKey | KeyCode.ShiftMask)).Should().BeNull();
+        ResolveNavigation(bindings, new Key(enKey | KeyCode.CtrlMask | KeyCode.AltMask)).Should().BeNull();
+        ResolveNavigation(bindings, new Key(enKey | KeyCode.CtrlMask | KeyCode.ShiftMask)).Should().BeNull();
+        ResolveNavigation(bindings, new Key(enKey | KeyCode.AltMask | KeyCode.ShiftMask)).Should().BeNull();
+        ResolveNavigation(bindings, new Key(enKey | KeyCode.CtrlMask | KeyCode.AltMask | KeyCode.ShiftMask)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(KeyCode.P, (KeyCode)'з', (KeyCode)'p', NavigationCommand.PinTab)]
+    [InlineData(KeyCode.W, (KeyCode)'ц', (KeyCode)'w', NavigationCommand.CloseTab)]
+    public void DefaultBindings_MapAltTabKeysAcrossLayoutsAndRejectOtherModifiersAndAltGr(
+        KeyCode enKey, KeyCode ruChar, KeyCode ruBase, NavigationCommand expected)
+    {
+        var bindings = TestSettings.DefaultBindings;
+
+        ResolveNavigation(bindings, new Key(enKey | KeyCode.AltMask)).Should().Be(expected);
+        ResolveNavigation(bindings, new Key(ruChar | KeyCode.AltMask) { BaseLayoutKeyCode = ruBase }).Should().Be(expected);
+
+        // Also active in Filter context, inactive in DriveSelector context.
+        MainWindowInputResolver.Resolve(new Key(enKey | KeyCode.AltMask), bindings, EmptyCommands, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true, isFilterActive: true)
+            .Navigation.Should().Be(expected);
+        MainWindowInputResolver.Resolve(new Key(enKey | KeyCode.AltMask), bindings, EmptyCommands, hasCoordinator: true, isSelectingDrive: true, canSelectDrive: true)
+            .Navigation.Should().BeNull();
+
+        // AltGr printable key never triggers tab commands.
+        ResolveNavigation(bindings, new AltGrKey((char)enKey)).Should().BeNull();
+
+        // Other modifier combinations do not match.
         ResolveNavigation(bindings, new Key(enKey)).Should().BeNull();
         ResolveNavigation(bindings, new Key(enKey | KeyCode.CtrlMask)).Should().BeNull();
         ResolveNavigation(bindings, new Key(enKey | KeyCode.ShiftMask)).Should().BeNull();

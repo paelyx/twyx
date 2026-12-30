@@ -158,7 +158,7 @@ public class ClipboardCopyTerminalTests
     [Fact]
     public void KeyHints_IncludeConfiguredCopyBindingsAndPrioritizeOperationsOn80Columns()
     {
-        var wide = FormatHints(TestSettings.DefaultBindings, AllBarCommands, 280);
+        var wide = FormatHints(TestSettings.DefaultBindings, AllBarCommands, 400);
         wide.Should().Contain("Alt+Shift+C Copy path").And.Contain("Ctrl+Shift+C Copy name");
 
         var compact80 = FormatHints(TestSettings.DefaultBindings, AllBarCommands, 80);
@@ -166,7 +166,7 @@ public class ClipboardCopyTerminalTests
 
         var custom = TestSettings.WithKeybindings("""{ "copyFullPath": "F9", "copyName": null }""", out var warning);
         warning.Should().BeNull();
-        var customWide = FormatHints(custom, AllBarCommands, 280);
+        var customWide = FormatHints(custom, AllBarCommands, 400);
         customWide.Should().Contain("F9 Copy path").And.NotContain("Copy name").And.NotContain("Alt+Shift+C");
     }
 

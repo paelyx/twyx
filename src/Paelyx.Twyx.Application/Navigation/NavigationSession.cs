@@ -18,7 +18,8 @@ public sealed class NavigationSession : IDisposable
     private FileLaunchRunner? _fileLaunchRunner;
     private Action? _onChanged;
     private long _operationRefreshVersion;
-    private int _rows;
+    private int _leftRows;
+    private int _rightRows;
     private bool _disposed;
 
     public NavigationSession(
@@ -38,11 +39,20 @@ public sealed class NavigationSession : IDisposable
     }
 
     public bool SupportsGoToPath => _probe is not null;
+    public PaneSide ActiveSide => _navigation.ActiveSide;
     public DirectoryPane Left => _navigation.Left;
     public DirectoryPane Right => _navigation.Right;
+    public PaneTabStrip LeftTabs => _navigation.LeftTabs;
+    public PaneTabStrip RightTabs => _navigation.RightTabs;
     public DirectoryPane Active => _navigation.Active;
     public DirectoryPane Inactive => _navigation.Inactive;
     public DriveBarState DriveBar => _navigation.DriveBar;
+
+    public PaneTabStrip TabsFor(PaneSide side) => _navigation.TabsFor(side);
+
+    private int ActiveRows => ActiveSide == PaneSide.Left ? _leftRows : _rightRows;
+
+    internal IEnumerable<DirectoryPane> EnumerateOpenPanes() => _navigation.EnumerateOpenPanes();
 
     // Called on the UI thread after the first frame. Post must enqueue without waiting for the UI.
     public Task StartAsync(Action<Action> post, Action onChanged, Action<FileLaunchFailure>? onFileLaunchFailed = null)
@@ -56,8 +66,8 @@ public sealed class NavigationSession : IDisposable
         _loader = new DirectoryLoader(_read, post, onChanged);
         if (_fileLauncher is not null)
             _fileLaunchRunner = new FileLaunchRunner(_fileLauncher, post, onFileLaunchFailed);
-        Left.SetBackgroundEnqueuers(EnqueueFollowUp, EnqueueTreeSort, EnqueueListingSort);
-        Right.SetBackgroundEnqueuers(EnqueueFollowUp, EnqueueTreeSort, EnqueueListingSort);
+        foreach (var pane in EnumerateOpenPanes())
+            AttachBackgroundEnqueuers(pane);
 
         var initialRead = _loader.LoadAsync(_navigation.InitialRead);
         if (_readDrives is not null)
@@ -77,7 +87,7 @@ public sealed class NavigationSession : IDisposable
         var pane = Active;
         var version = pane.UserNavigationVersion;
         return new PathNavigation(pane, _read, _probe, _post,
-            () => !_disposed && Active == pane && pane.UserNavigationVersion == version,
+            () => !_disposed && ReferenceEquals(Active, pane) && pane.UserNavigationVersion == version,
             () => _operationRefreshVersion,
             () => _onChanged?.Invoke());
     }
@@ -90,7 +100,7 @@ public sealed class NavigationSession : IDisposable
         if (command == NavigationCommand.Open)
         {
             var openErrorBefore = Active.OpenError;
-            var openTarget = _navigation.ExecuteOpen(_rows);
+            var openTarget = _navigation.ExecuteOpen(ActiveRows);
             if (openTarget.DirectoryRead is { } readRequest)
             {
                 _onChanged?.Invoke();
@@ -114,11 +124,14 @@ public sealed class NavigationSession : IDisposable
             return SortPaneAsync(Active, sortColumn);
 
         var before = Selection;
-        var request = _navigation.Execute(command, _rows);
-        if (request is not null || before != Selection)
+        var result = _navigation.ExecuteCore(command, ActiveRows);
+        if (result.NewPane is { } newPane)
+            AttachBackgroundEnqueuers(newPane);
+
+        if (result.ReadRequest is not null || result.Changed || before != Selection)
             _onChanged?.Invoke();
 
-        return request is null ? Task.CompletedTask : _loader.LoadAsync(request);
+        return result.ReadRequest is null ? Task.CompletedTask : _loader.LoadAsync(result.ReadRequest);
     }
 
     public bool AppendFilterText(string text)
@@ -126,7 +139,7 @@ public sealed class NavigationSession : IDisposable
         if (_disposed || _loader is null)
             return false;
 
-        if (!Active.AppendFilterText(text, _rows))
+        if (!Active.AppendFilterText(text, ActiveRows))
             return false;
 
         _onChanged?.Invoke();
@@ -138,7 +151,7 @@ public sealed class NavigationSession : IDisposable
         if (_disposed || _loader is null)
             return false;
 
-        if (!Active.DeleteFilterGrapheme(_rows))
+        if (!Active.DeleteFilterGrapheme(ActiveRows))
             return false;
 
         _onChanged?.Invoke();
@@ -150,7 +163,7 @@ public sealed class NavigationSession : IDisposable
         if (_disposed || _loader is null)
             return false;
 
-        if (!Active.ClearFilter(_rows))
+        if (!Active.ClearFilter(ActiveRows))
             return false;
 
         _onChanged?.Invoke();
@@ -220,8 +233,14 @@ public sealed class NavigationSession : IDisposable
             _onChanged?.Invoke();
     }
 
-    public PaneSelectionAnchor CaptureOperationAnchor() =>
-        Active.CaptureAnchor() with { OtherPaneLastMarkId = Inactive.LastMarkId };
+    public PaneSelectionAnchor CaptureOperationAnchor()
+    {
+        var limits = new Dictionary<DirectoryPane, long>(ReferenceEqualityComparer.Instance);
+        foreach (var pane in EnumerateOpenPanes())
+            limits[pane] = pane.LastMarkId;
+
+        return Active.CaptureAnchor() with { PaneMarkLimits = limits };
+    }
 
     public void ReconcileInvalidatedMarks(BatchOperationSnapshot snapshot, IReadOnlySet<long> ids)
     {
@@ -255,14 +274,15 @@ public sealed class NavigationSession : IDisposable
             return changed;
         }
 
-        var panesChanged = ApplyChanges(Left);
-        panesChanged |= ApplyChanges(Right);
+        var panesChanged = false;
+        foreach (var pane in EnumerateOpenPanes())
+            panesChanged |= ApplyChanges(pane);
         if (panesChanged)
             _onChanged?.Invoke();
 
         var tasks = new List<Task>();
-        EnqueuePaneRefresh(Left, scope, loader, tasks);
-        EnqueuePaneRefresh(Right, scope, loader, tasks);
+        foreach (var pane in EnumerateOpenPanes())
+            EnqueuePaneRefresh(pane, scope, loader, tasks);
 
         return tasks.Count == 0 ? Task.CompletedTask : Task.WhenAll(tasks);
     }
@@ -310,6 +330,9 @@ public sealed class NavigationSession : IDisposable
             tasks.Add(loader.LoadAsync(request));
     }
 
+    private void AttachBackgroundEnqueuers(DirectoryPane pane) =>
+        pane.SetBackgroundEnqueuers(EnqueueFollowUp, EnqueueTreeSort, EnqueueListingSort);
+
     private void EnqueueFollowUp(DirectoryReadRequest followUp)
     {
         if (!_disposed && _loader is not null)
@@ -328,13 +351,16 @@ public sealed class NavigationSession : IDisposable
             _ = _loader.SortListingAsync(sortRequest);
     }
 
-    private (DirectoryPane Pane, long ContentVersion, long ViewVersion, long MarkVersion, bool ParentSelected, int? Cursor, int Top, DirectoryReadError? Error, DirectoryReadError? RefreshError, PaneSort Sort) Selection =>
-        (Active, Active.ContentVersion, Active.ViewVersion, Active.MarkVersion, Active.IsParentSelected, Active.Cursor, Active.Top, Active.OpenError, Active.RefreshError, Active.Sort);
+    private (DirectoryPane Pane, long LeftTabsVersion, long RightTabsVersion, long ContentVersion, long ViewVersion, long MarkVersion, bool ParentSelected, int? Cursor, int Top, DirectoryReadError? Error, DirectoryReadError? RefreshError, PaneSort Sort) Selection =>
+        (Active, LeftTabs.Version, RightTabs.Version, Active.ContentVersion, Active.ViewVersion, Active.MarkVersion, Active.IsParentSelected, Active.Cursor, Active.Top, Active.OpenError, Active.RefreshError, Active.Sort);
 
-    public void Resize(int rows)
+    public void Resize(int rows) => Resize(rows, rows);
+
+    public void Resize(int leftRows, int rightRows)
     {
-        _rows = rows;
-        _navigation.Resize(rows);
+        _leftRows = leftRows;
+        _rightRows = rightRows;
+        _navigation.Resize(leftRows, rightRows);
     }
 
     public void Dispose()

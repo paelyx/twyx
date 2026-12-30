@@ -62,31 +62,7 @@ public static class FavoriteTargetResolver
             return "";
 
         var normalized = canonicalPath.Replace('/', '\\');
-        string rawName;
-        var root = Path.GetPathRoot(normalized);
-        if (!string.IsNullOrEmpty(root))
-        {
-            var trimmedNormalized = Path.TrimEndingDirectorySeparator(normalized);
-            var trimmedRoot = Path.TrimEndingDirectorySeparator(root);
-            if (string.Equals(trimmedNormalized, trimmedRoot, StringComparison.OrdinalIgnoreCase))
-            {
-                if (root.StartsWith(@"\\", StringComparison.Ordinal))
-                {
-                    var lastSlash = trimmedRoot.LastIndexOf('\\');
-                    rawName = lastSlash >= 0 && lastSlash + 1 < trimmedRoot.Length
-                        ? trimmedRoot[(lastSlash + 1)..]
-                        : trimmedRoot;
-                }
-                else
-                {
-                    rawName = root.EndsWith('\\') ? root : root + '\\';
-                }
-
-                return FavoriteNameValidator.SanitizeDefaultName(rawName, normalized);
-            }
-        }
-
-        rawName = PathComparison.GetEntryName(normalized);
+        var rawName = FolderDisplayName.FromPath(normalized);
         return FavoriteNameValidator.SanitizeDefaultName(rawName, normalized);
     }
 }

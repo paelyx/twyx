@@ -46,4 +46,37 @@ public class PaneLayoutTests
         (layout.IsDrawable, layout.ContentRows, layout.ShowDriveBar, layout.DriveBarY, layout.TopBorderY, layout.BottomBorderY,
             layout.ShowKeyHints, layout.HintsRowY, layout.Left, layout.Right, layout.DividerX).Should().Be(expected);
     }
+
+    [Theory]
+    [InlineData(80, 24, true, false, false, false, false, -1, -1, 1, 1, 20, 20)]
+    [InlineData(80, 24, true, true, false, true, false, 1, -1, 2, 1, 19, 20)]
+    [InlineData(80, 24, true, false, true, false, true, -1, 1, 1, 2, 20, 19)]
+    [InlineData(80, 24, true, true, true, true, true, 1, 1, 2, 2, 19, 19)]
+    [InlineData(80, 6, true, true, false, true, false, 1, -1, 2, 1, 1, 2)]
+    [InlineData(80, 5, true, true, true, false, false, -1, -1, 1, 1, 1, 1)]
+    [InlineData(80, 4, false, true, true, false, false, -1, -1, 1, 1, 1, 1)]
+    [InlineData(80, 5, false, true, true, true, true, 1, 1, 2, 2, 1, 1)]
+    [InlineData(80, 3, true, true, true, false, false, -1, -1, 0, 0, 1, 1)]
+    public void Create_ShiftsHeaderAndReservesTabBarPerSideUnlessItWouldHideLastRow(
+        int width, int height, bool requestHints, bool leftHasTabs, bool rightHasTabs,
+        bool showLeftTabs, bool showRightTabs, int leftTabY, int rightTabY,
+        int leftTopY, int rightTopY, int leftContentRows, int rightContentRows)
+    {
+        var layout = PaneLayout.Create(new Rectangle(0, 0, width, height), requestHints, leftHasTabs, rightHasTabs);
+
+        (layout.ShowLeftTabBar, layout.ShowRightTabBar, layout.LeftTabBarY, layout.RightTabBarY,
+            layout.Left.Y, layout.Right.Y, layout.LeftContentRows, layout.RightContentRows)
+            .Should().Be((showLeftTabs, showRightTabs, leftTabY, rightTabY,
+                leftTopY, rightTopY, leftContentRows, rightContentRows));
+
+        if (showLeftTabs)
+            layout.LeftTabBounds.Should().Be(new Rectangle(layout.Left.X, leftTabY, layout.Left.Width, 1));
+        else
+            layout.LeftTabBounds.Should().Be(Rectangle.Empty);
+
+        if (showRightTabs)
+            layout.RightTabBounds.Should().Be(new Rectangle(layout.Right.X, rightTabY, layout.Right.Width, 1));
+        else
+            layout.RightTabBounds.Should().Be(Rectangle.Empty);
+    }
 }

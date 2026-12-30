@@ -17,6 +17,7 @@ internal sealed class MainWindow : Runnable
     private readonly TerminalSettings _settings;
     private readonly IReadOnlySet<FileCommand> _availableCommands;
     private readonly DriveBarRenderer _driveBar;
+    private readonly TabBarRenderer _tabBar;
     private readonly DirectoryPaneRenderer _left;
     private readonly DirectoryPaneRenderer _right;
     private Cell[,]? _contents;
@@ -27,11 +28,15 @@ internal sealed class MainWindow : Runnable
     private InputContext _lastHintsContext = InputContext.None;
     private bool _selectingDrive;
     private bool _activeFilter;
+    private bool _lastShowLeftTabBar;
+    private bool _lastShowRightTabBar;
+    private int _lastLeftContentRows = -1;
+    private int _lastRightContentRows = -1;
 
     internal event Action? DriveSelectionChanged;
     internal event Action? FilterStateChanged;
     internal string? FooterText { get; private set; }
-    internal bool IsDriveBarVisible => PaneLayout.Create(Viewport, _settings.ShowKeyHints).ShowDriveBar;
+    internal bool IsDriveBarVisible => CreateLayout().ShowDriveBar;
 
     public MainWindow(
         NavigationSession navigation,
@@ -50,14 +55,15 @@ internal sealed class MainWindow : Runnable
             ? _settings.KeyBindings.GetPrimaryGesture(InputContext.Filter, KeyAction.Refresh)?.Format()
             : null;
         _driveBar = new DriveBarRenderer(this, theme);
-        _left = new DirectoryPaneRenderer(this, navigation.Left, theme, paneRetryKeyText, filterRetryKeyText);
-        _right = new DirectoryPaneRenderer(this, navigation.Right, theme, paneRetryKeyText, filterRetryKeyText);
+        _tabBar = new TabBarRenderer(this, theme);
+        _left = new DirectoryPaneRenderer(this, theme, paneRetryKeyText, filterRetryKeyText);
+        _right = new DirectoryPaneRenderer(this, theme, paneRetryKeyText, filterRetryKeyText);
         ViewportChanged += (_, _) =>
         {
-            var layout = PaneLayout.Create(Viewport, _settings.ShowKeyHints);
+            var layout = CreateLayout();
             if (!layout.ShowDriveBar)
                 _navigation.CancelDriveSelection();
-            _navigation.Resize(layout.ContentRows);
+            SyncViewportRows(layout);
         };
         Title = "Twyx";
         CanFocus = false;
@@ -71,8 +77,27 @@ internal sealed class MainWindow : Runnable
         });
     }
 
+    private PaneLayout CreateLayout() =>
+        PaneLayout.Create(Viewport, _settings.ShowKeyHints, _navigation.LeftTabs.HasTabs, _navigation.RightTabs.HasTabs);
+
+    private void SyncViewportRows(PaneLayout layout)
+    {
+        if (!layout.IsDrawable)
+            return;
+
+        if (layout.LeftContentRows != _lastLeftContentRows || layout.RightContentRows != _lastRightContentRows)
+        {
+            _lastLeftContentRows = layout.LeftContentRows;
+            _lastRightContentRows = layout.RightContentRows;
+            _navigation.Resize(layout.LeftContentRows, layout.RightContentRows);
+        }
+    }
+
     public void NavigationChanged()
     {
+        var layout = CreateLayout();
+        SyncViewportRows(layout);
+
         if (_selectingDrive != _navigation.DriveBar.IsSelecting)
         {
             _selectingDrive = _navigation.DriveBar.IsSelecting;
@@ -83,6 +108,12 @@ internal sealed class MainWindow : Runnable
         {
             _activeFilter = _navigation.Active.IsFilterActive;
             FilterStateChanged?.Invoke();
+        }
+
+        if (layout.ShowLeftTabBar != _lastShowLeftTabBar || layout.ShowRightTabBar != _lastShowRightTabBar)
+        {
+            RequestFullRedraw();
+            return;
         }
 
         _panesDirty = true;
@@ -134,7 +165,8 @@ internal sealed class MainWindow : Runnable
         _footerDirty = false;
         _contents = null;
 
-        var layout = PaneLayout.Create(Viewport, _settings.ShowKeyHints);
+        var layout = CreateLayout();
+        SyncViewportRows(layout);
         if (!layout.IsDrawable)
             return true;
 
@@ -153,8 +185,9 @@ internal sealed class MainWindow : Runnable
             if (layout.ShowDriveBar)
                 _driveBar.Draw(layout, _navigation, full);
 
-            _left.Draw(layout.Left, !selectingDrive && _navigation.Active == _navigation.Left, full);
-            _right.Draw(layout.Right, !selectingDrive && _navigation.Active == _navigation.Right, full);
+            _tabBar.Draw(layout, _navigation, selectingDrive, full);
+            _left.Draw(_navigation.Left, layout.Left, !selectingDrive && _navigation.ActiveSide == PaneSide.Left, full);
+            _right.Draw(_navigation.Right, layout.Right, !selectingDrive && _navigation.ActiveSide == PaneSide.Right, full);
         }
 
         if (drawFooter)
@@ -170,6 +203,8 @@ internal sealed class MainWindow : Runnable
             _lastHintsContext = InputContext.None;
         }
 
+        _lastShowLeftTabBar = layout.ShowLeftTabBar;
+        _lastShowRightTabBar = layout.ShowRightTabBar;
         _viewport = Viewport;
         _contents = ScreenContents;
         return true;
@@ -180,8 +215,50 @@ internal sealed class MainWindow : Runnable
         SetAttribute(_theme.Frame);
         var leftLine = new string('─', layout.Left.Width);
         var rightLine = new string('─', layout.Right.Width);
-        AddStr(0, layout.TopBorderY, $"┌{leftLine}┬{rightLine}┐");
-        for (var y = layout.TopBorderY + 1; y < layout.BottomBorderY; y++)
+
+        if (!layout.ShowLeftTabBar && !layout.ShowRightTabBar)
+        {
+            AddStr(0, layout.TopBorderY, $"┌{leftLine}┬{rightLine}┐");
+            for (var y = layout.TopBorderY + 1; y < layout.BottomBorderY; y++)
+            {
+                AddRune(0, y, new('│'));
+                AddRune(layout.DividerX, y, new('│'));
+                AddRune(layout.ViewportWidth - 1, y, new('│'));
+            }
+            return;
+        }
+
+        if (layout.ShowLeftTabBar && layout.ShowRightTabBar)
+        {
+            var topY = layout.Left.Y;
+            AddStr(0, topY, $"┌{leftLine}┬{rightLine}┐");
+            for (var y = topY + 1; y < layout.BottomBorderY; y++)
+            {
+                AddRune(0, y, new('│'));
+                AddRune(layout.DividerX, y, new('│'));
+                AddRune(layout.ViewportWidth - 1, y, new('│'));
+            }
+            return;
+        }
+
+        if (layout.ShowLeftTabBar)
+        {
+            AddStr(layout.DividerX, layout.Right.Y, $"┌{rightLine}┐");
+            AddStr(0, layout.Left.Y, $"┌{leftLine}┤");
+            AddRune(layout.ViewportWidth - 1, layout.Left.Y, new('│'));
+            for (var y = layout.Left.Y + 1; y < layout.BottomBorderY; y++)
+            {
+                AddRune(0, y, new('│'));
+                AddRune(layout.DividerX, y, new('│'));
+                AddRune(layout.ViewportWidth - 1, y, new('│'));
+            }
+            return;
+        }
+
+        AddStr(0, layout.Left.Y, $"┌{leftLine}┐");
+        AddRune(0, layout.Right.Y, new('│'));
+        AddStr(layout.DividerX, layout.Right.Y, $"├{rightLine}┐");
+        for (var y = layout.Right.Y + 1; y < layout.BottomBorderY; y++)
         {
             AddRune(0, y, new('│'));
             AddRune(layout.DividerX, y, new('│'));
