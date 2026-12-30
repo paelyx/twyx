@@ -60,8 +60,12 @@ internal sealed class DirectoryNavigation
         if (command == NavigationCommand.SwitchPane)
         {
             _activeSide = _activeSide == PaneSide.Left ? PaneSide.Right : PaneSide.Left;
+            Active.ClearInactiveHighlight();
             return new(Changed: true);
         }
+
+        if (command is NavigationCommand.OpenInRightPane or NavigationCommand.OpenInLeftPane)
+            return ExecuteOpenInOppositePane(command);
 
         switch (command)
         {
@@ -88,6 +92,28 @@ internal sealed class DirectoryNavigation
     }
 
     public OpenTarget ExecuteOpen(int rows) => Active.ResolveOpenTarget(rows);
+
+    private TabCommandResult ExecuteOpenInOppositePane(NavigationCommand command)
+    {
+        var targetSide = command == NavigationCommand.OpenInRightPane ? PaneSide.Right : PaneSide.Left;
+        if (_activeSide == targetSide)
+            return default;
+
+        var source = Active;
+        if (!source.IsReadyForEntryOperation || source.SelectedEntry is not { } selected)
+            return default;
+
+        var targetPane = PaneFor(targetSide);
+        if (selected.Entry.IsDirectory)
+            return new(Changed: true, ReadRequest: targetPane.OpenPath(selected.FullPath));
+
+        return new(
+            Changed: true,
+            ReadRequest: targetPane.OpenPath(
+                selected.ParentPath,
+                RootSelectionTarget.RequiredFile(selected.Entry.Name),
+                () => !ReferenceEquals(Active, targetPane)));
+    }
 
     public void BeginDriveSelection(PaneSide side)
     {
@@ -150,7 +176,9 @@ internal sealed class DirectoryNavigation
         _driveSelectionSide = null;
         _selectedDriveLetter = null;
         _activeSide = side;
-        return PaneFor(side).OpenPath(drive.RootPath);
+        var pane = PaneFor(side);
+        pane.ClearInactiveHighlight();
+        return pane.OpenPath(drive.RootPath);
     }
 
     public bool ApplyDriveListing(DriveListing listing)

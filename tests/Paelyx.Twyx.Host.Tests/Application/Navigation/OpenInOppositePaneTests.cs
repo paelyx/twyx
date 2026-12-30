@@ -1,0 +1,647 @@
+using System.Collections.Concurrent;
+using FluentAssertions;
+using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Application.Navigation.Loading;
+using Paelyx.Twyx.Application.Navigation.Refresh;
+using Paelyx.Twyx.Application.Paths;
+using Paelyx.Twyx.Host.Tests.Infrastructure;
+using Xunit;
+using static Paelyx.Twyx.Application.Navigation.NavigationCommand;
+
+namespace Paelyx.Twyx.Host.Tests.Application.Navigation;
+
+public sealed class OpenInOppositePaneTests
+{
+    private const string Root = @"C:\work";
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AcceptanceScenario_OpensFolderAndRevealsFilesInOppositePaneWithoutLaunchingOrMovingFocus(bool leftToRight)
+    {
+        var fs = BuildScrollableTree();
+        var launcher = new FakeFileLauncher();
+        var posted = new Queue<Action>();
+        var redraws = 0;
+
+        using var session = new NavigationSession(Root, (path, _) => fs[path], fileLauncher: launcher);
+        session.Resize(leftRows: 4, rightRows: 4);
+        await session.StartAsync(posted.Enqueue, () => redraws++);
+        Drain(posted);
+
+        if (!leftToRight)
+            await session.ExecuteAsync(SwitchPane);
+
+        var sourceSide = session.ActiveSide;
+        var source = session.Active;
+        var target = session.Inactive;
+        var command = leftToRight ? OpenInRightPane : OpenInLeftPane;
+
+        // Pick a different sort order in destination (Name descending).
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(SortByName);
+        Drain(posted);
+        target.Sort.Should().Be(new PaneSort(PaneSortColumn.Name, SortDirection.Descending));
+        await session.ExecuteAsync(SwitchPane);
+
+        // Expand both src and tests in source, and mark an unrelated file to confirm marks are ignored.
+        await MoveToNameAsync(session, "src");
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        await MoveToNameAsync(session, "tests");
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        await MoveToFullPathAsync(session, Path.Combine(Root, "src", "z-00.txt"));
+        await session.ExecuteAsync(ToggleMark);
+
+        // 1. On folder src -> destination opens C:\work\src, source keeps both branches expanded.
+        await MoveToNameAsync(session, "src");
+        var sourceSnapshot = Snapshot(source);
+        await session.ExecuteAsync(command);
+        Drain(posted);
+
+        session.ActiveSide.Should().Be(sourceSide);
+        Snapshot(source).Should().BeEquivalentTo(sourceSnapshot);
+        target.Path.Should().Be(Path.Combine(Root, "src"));
+        target.Sort.Should().Be(new PaneSort(PaneSortColumn.Name, SortDirection.Descending));
+        target.HighlightWhenInactive.Should().BeFalse();
+        target.OpenError.Should().BeNull();
+        launcher.Calls.Should().BeEmpty();
+
+        // 2. On src\Program.cs -> parent already open, re-reads, scrolls to file, highlights it without launching.
+        var readsBeforeReveal = 0;
+        using var revealSession = new NavigationSession(Root, (path, _) =>
+        {
+            readsBeforeReveal++;
+            return fs[path];
+        }, fileLauncher: launcher);
+        revealSession.Resize(leftRows: 4, rightRows: 4);
+        await revealSession.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+        if (!leftToRight)
+            await revealSession.ExecuteAsync(SwitchPane);
+
+        var rSource = revealSession.Active;
+        var rTarget = revealSession.Inactive;
+        await revealSession.ExecuteAsync(SwitchPane);
+        await revealSession.ExecuteAsync(SortByName);
+        Drain(posted);
+        await revealSession.ExecuteAsync(SwitchPane);
+
+        await MoveToNameAsync(revealSession, "src");
+        await revealSession.ExecuteAsync(Expand);
+        Drain(posted);
+        await MoveToNameAsync(revealSession, "tests");
+        await revealSession.ExecuteAsync(Expand);
+        Drain(posted);
+
+        await revealSession.ExecuteAsync(command); // src folder
+        Drain(posted);
+        readsBeforeReveal = 0;
+
+        await MoveToFullPathAsync(revealSession, Path.Combine(Root, "src", "Program.cs"));
+        var sourceBeforeFile = Snapshot(rSource);
+        await revealSession.ExecuteAsync(command);
+        Drain(posted);
+
+        readsBeforeReveal.Should().Be(1);
+        revealSession.ActiveSide.Should().Be(sourceSide);
+        Snapshot(rSource).Should().BeEquivalentTo(sourceBeforeFile);
+        rTarget.Path.Should().Be(Path.Combine(Root, "src"));
+        rTarget.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(Root, "src", "Program.cs"));
+        rTarget.HighlightWhenInactive.Should().BeTrue();
+        rTarget.Cursor!.Value.Should().BeInRange(rTarget.Top, rTarget.Top + 2); // 1 row reserved for [..]
+        launcher.Calls.Should().BeEmpty();
+
+        // 3. On tests\Program.cs -> destination reveals C:\work\tests\Program.cs; Tab focuses it and clears inactive highlight.
+        await MoveToFullPathAsync(revealSession, Path.Combine(Root, "tests", "Program.cs"));
+        var sourceBeforeSecond = Snapshot(rSource);
+        await revealSession.ExecuteAsync(command);
+        Drain(posted);
+
+        revealSession.ActiveSide.Should().Be(sourceSide);
+        Snapshot(rSource).Should().BeEquivalentTo(sourceBeforeSecond);
+        rTarget.Path.Should().Be(Path.Combine(Root, "tests"));
+        rTarget.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(Root, "tests", "Program.cs"));
+        rTarget.HighlightWhenInactive.Should().BeTrue();
+        rTarget.Cursor!.Value.Should().BeInRange(rTarget.Top, rTarget.Top + 2);
+        launcher.Calls.Should().BeEmpty();
+
+        await revealSession.ExecuteAsync(SwitchPane);
+        revealSession.Active.Should().BeSameAs(rTarget);
+        rTarget.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(Root, "tests", "Program.cs"));
+        rTarget.HighlightWhenInactive.Should().BeFalse();
+
+        // Switching back leaves no lingering inactive highlight.
+        await revealSession.ExecuteAsync(SwitchPane);
+        rTarget.HighlightWhenInactive.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WrongDirection_IsCompleteNoOp(bool onLeft)
+    {
+        var reads = 0;
+        var redraws = 0;
+        var posted = new Queue<Action>();
+        var launcher = new FakeFileLauncher();
+        using var session = new NavigationSession(Root, (path, _) =>
+        {
+            reads++;
+            return path == Root
+                ? new DirectoryListing([new("folder", true), new("file.txt", false)])
+                : DirectoryListing.Failure(DirectoryReadError.AccessDenied);
+        }, fileLauncher: launcher);
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => redraws++);
+        Drain(posted);
+
+        if (!onLeft)
+            await session.ExecuteAsync(SwitchPane);
+
+        // Set OpenError on active pane to ensure wrong-direction command does not clear it.
+        await session.ExecuteAsync(Open);
+        Drain(posted);
+        session.Active.OpenError.Should().Be(DirectoryReadError.AccessDenied);
+
+        reads = 0;
+        var redrawsBefore = redraws;
+        var navBefore = session.Active.UserNavigationVersion;
+        var targetBefore = Snapshot(session.Inactive);
+
+        await session.ExecuteAsync(onLeft ? OpenInLeftPane : OpenInRightPane);
+
+        reads.Should().Be(0);
+        redraws.Should().Be(redrawsBefore);
+        session.Active.OpenError.Should().Be(DirectoryReadError.AccessDenied);
+        session.Active.UserNavigationVersion.Should().Be(navBefore);
+        Snapshot(session.Inactive).Should().BeEquivalentTo(targetBefore);
+        launcher.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task IneligiblePositions_ReturnNoOpWithoutTouchingDestinationOrErrors()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [Root] = new([new("Sub", true)]),
+            [Path.Combine(Root, "Sub")] = new([new("match.txt", false)]),
+            [@"C:\Empty"] = new([]),
+            [@"C:\Denied"] = DirectoryListing.Failure(DirectoryReadError.AccessDenied)
+        };
+        var reads = 0;
+        var redraws = 0;
+        var posted = new Queue<Action>();
+        var launcher = new FakeFileLauncher();
+
+        using var session = new NavigationSession(Root, (path, _) =>
+        {
+            reads++;
+            return fs[path];
+        }, fileLauncher: launcher);
+        session.Resize(10);
+
+        // Loading root
+        var startTask = session.StartAsync(posted.Enqueue, () => redraws++);
+        var readsWhileLoading = reads;
+        var redrawsWhileLoading = redraws;
+        await session.ExecuteAsync(OpenInRightPane);
+        reads.Should().Be(readsWhileLoading);
+        redraws.Should().Be(redrawsWhileLoading);
+        await startTask;
+        Drain(posted);
+
+        // On [..] row
+        await session.ExecuteAsync(Home);
+        session.Left.IsParentSelected.Should().BeTrue();
+        reads = 0;
+        redraws = 0;
+        await session.ExecuteAsync(OpenInRightPane);
+        reads.Should().Be(0);
+        redraws.Should().Be(0);
+
+        // Context ancestor & zero filter matches
+        await session.ExecuteAsync(Down); // Sub
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        session.AppendFilterText("mat").Should().BeTrue();
+        session.Left.IsContextEntry(0).Should().BeTrue();
+        session.Left.IsEntryEligible(0).Should().BeFalse();
+
+        // Force direct filter match to work first, then zero matches
+        session.Left.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(Root, "Sub", "match.txt"));
+        session.AppendFilterText("zzz").Should().BeTrue();
+        session.Left.FilterMatchCount.Should().Be(0);
+        reads = 0;
+        redraws = 0;
+        await session.ExecuteAsync(OpenInRightPane);
+        reads.Should().Be(0);
+        redraws.Should().Be(0);
+
+        // Empty directory
+        using var emptySession = new NavigationSession(@"C:\Empty", (p, _) => fs[p], fileLauncher: launcher);
+        emptySession.Resize(10);
+        await emptySession.StartAsync(posted.Enqueue, () => redraws++);
+        Drain(posted);
+        redraws = 0;
+        await emptySession.ExecuteAsync(OpenInRightPane);
+        redraws.Should().Be(0);
+
+        // Root error
+        using var deniedSession = new NavigationSession(@"C:\Denied", (p, _) => fs[p], fileLauncher: launcher);
+        deniedSession.Resize(10);
+        await deniedSession.StartAsync(posted.Enqueue, () => redraws++);
+        Drain(posted);
+        redraws = 0;
+        await deniedSession.ExecuteAsync(OpenInRightPane);
+        redraws.Should().Be(0);
+
+        launcher.Calls.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task FilterDirectMatch_RevealsFileWithoutClearingSourceFilterOrLaunching()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [Root] = new([new("src", true), new("tests", true)]),
+            [Path.Combine(Root, "src")] = new([new("Report.cs", false)]),
+            [Path.Combine(Root, "tests")] = new([new("Report.cs", false)])
+        };
+        var launcher = new FakeFileLauncher();
+        var posted = new Queue<Action>();
+
+        using var session = new NavigationSession(Root, (p, _) => fs[p], fileLauncher: launcher);
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        await MoveToNameAsync(session, "src");
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        await MoveToNameAsync(session, "tests");
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+
+        session.AppendFilterText("rep").Should().BeTrue();
+        await session.ExecuteAsync(Down); // tests\Report.cs
+        session.Left.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(Root, "tests", "Report.cs"));
+
+        await session.ExecuteAsync(OpenInRightPane);
+        Drain(posted);
+
+        session.Left.IsFilterActive.Should().BeTrue();
+        session.Left.FilterQuery.Should().Be("rep");
+        session.Right.Path.Should().Be(Path.Combine(Root, "tests"));
+        session.Right.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(Root, "tests", "Report.cs"));
+        session.Right.HighlightWhenInactive.Should().BeTrue();
+        launcher.Calls.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("ambiguous")]
+    [InlineData("replaced-by-dir")]
+    [InlineData("access-denied")]
+    public async Task RevealFile_FailurePreservesPreviousDestinationViewAndAllowsRetry(string failureKind)
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [Root] = new([new("src", true), new("keep.txt", false)]),
+            [Path.Combine(Root, "src")] = new([new("Program.cs", false)])
+        };
+        var posted = new Queue<Action>();
+        var failMode = false;
+
+        using var session = new NavigationSession(Root, (path, _) =>
+        {
+            if (failMode && path == Path.Combine(Root, "src"))
+            {
+                return failureKind switch
+                {
+                    "missing" => new DirectoryListing([new("other.cs", false)]),
+                    "ambiguous" => new DirectoryListing([new("program.cs", false), new("PROGRAM.CS", false)]),
+                    "replaced-by-dir" => new DirectoryListing([new("Program.cs", true)]),
+                    "access-denied" => DirectoryListing.Failure(DirectoryReadError.AccessDenied),
+                    _ => throw new InvalidOperationException()
+                };
+            }
+
+            return fs[path];
+        });
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        // Set up destination pane with a filter and a mark.
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(Down); // keep.txt
+        await session.ExecuteAsync(ToggleMark);
+        session.AppendFilterText("keep").Should().BeTrue();
+        var targetBefore = Snapshot(session.Right);
+        await session.ExecuteAsync(SwitchPane);
+
+        // Expand src in source and select Program.cs
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        await session.ExecuteAsync(Down); // Program.cs
+
+        failMode = true;
+        await session.ExecuteAsync(OpenInRightPane);
+        Drain(posted);
+
+        var expectedError = failureKind == "access-denied"
+            ? DirectoryReadError.AccessDenied
+            : DirectoryReadError.ReadFailed;
+        session.Right.OpenError.Should().Be(expectedError);
+        Snapshot(session.Right).Should().BeEquivalentTo(targetBefore, options => options.Excluding(s => s.ContentVersion).Excluding(s => s.UserNavigationVersion));
+        session.Right.IsFilterActive.Should().BeTrue();
+        session.Right.MarkCount.Should().Be(1);
+
+        // Retry after recovery succeeds.
+        failMode = false;
+        await session.ExecuteAsync(OpenInRightPane);
+        Drain(posted);
+
+        session.Right.OpenError.Should().BeNull();
+        session.Right.Path.Should().Be(Path.Combine(Root, "src"));
+        session.Right.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(Root, "src", "Program.cs"));
+        session.Right.IsFilterActive.Should().BeFalse();
+        session.Right.MarkCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task RevealFile_ReverseOrderResponsesAndTabCloseAndFastTabAndResizeWorkCleanly()
+    {
+        var nav = new DirectoryNavigation(Root);
+        nav.InitialRead.Complete(new DirectoryListing([new("src", true), new("tests", true)]));
+        var srcDir = Path.Combine(Root, "src");
+        var testsDir = Path.Combine(Root, "tests");
+
+        // Expand src and tests in Left.
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new DirectoryListing([new("a.cs", false), new("b.cs", false)]));
+        nav.Execute(Down, 10);
+        nav.Execute(Down, 10);
+        nav.Execute(Down, 10);
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new DirectoryListing([new("c.cs", false)]));
+
+        // Pin two tabs on Right so we can verify original tab targeting and close cancellation.
+        nav.Execute(SwitchPane, 10);
+        nav.Execute(PinTab, 10);
+        var originalRightTab = nav.Right;
+        nav.Execute(PinTab, 10).ReadRequest!.Complete(new DirectoryListing([new("other.txt", false)]));
+        var secondRightTab = nav.Right;
+        nav.Execute(PreviousTab, 10);
+        nav.Right.Should().BeSameAs(originalRightTab);
+        nav.Execute(SwitchPane, 10);
+
+        // Trigger two fast requests on Left toward Right: first src\a.cs, then tests\c.cs.
+        nav.Execute(Home, 10);
+        nav.Execute(Down, 10); // src
+        nav.Execute(Down, 10); // src\a.cs
+        var first = nav.Execute(OpenInRightPane, 10).ReadRequest!;
+        nav.Execute(Down, 10); // src\b.cs
+        nav.Execute(Down, 10); // tests
+        nav.Execute(Down, 10); // tests\c.cs
+        var second = nav.Execute(OpenInRightPane, 10).ReadRequest!;
+        first.IsCancelled.Should().BeTrue();
+
+        // Switch Right to second tab before second completes.
+        nav.Execute(SwitchPane, 10);
+        nav.Execute(NextTab, 10);
+        nav.Right.Should().BeSameAs(secondRightTab);
+        nav.Execute(SwitchPane, 10);
+
+        // Complete second, then late error from first.
+        second.Complete(new DirectoryListing([new("c.cs", false)]));
+        first.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+
+        originalRightTab.OpenError.Should().BeNull();
+        originalRightTab.Path.Should().Be(testsDir);
+        originalRightTab.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(testsDir, "c.cs"));
+        originalRightTab.HighlightWhenInactive.Should().BeTrue();
+        secondRightTab.Path.Should().Be(Root);
+
+        // Fast Tab into destination while read is in flight clears inactive highlight on completion.
+        nav.Execute(Home, 10);
+        nav.Execute(Down, 10); // src
+        nav.Execute(Down, 10); // src\a.cs
+        var third = nav.Execute(OpenInRightPane, 10).ReadRequest!;
+        nav.Execute(SwitchPane, 10); // activates secondRightTab
+        nav.Active.Should().BeSameAs(secondRightTab);
+        third.Complete(new DirectoryListing([new("a.cs", false)]));
+        secondRightTab.Path.Should().Be(srcDir);
+        secondRightTab.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(srcDir, "a.cs"));
+        secondRightTab.HighlightWhenInactive.Should().BeFalse();
+
+        // Closing active destination tab cancels its in-flight read.
+        nav.Execute(SwitchPane, 10);
+        var fourth = nav.Execute(OpenInRightPane, 10).ReadRequest!;
+        nav.Execute(SwitchPane, 10);
+        nav.Execute(CloseTab, 10);
+        fourth.IsCancelled.Should().BeTrue();
+
+        // Resizing destination pane before completion scrolls with destination height, not source height.
+        nav.Execute(SwitchPane, 10);
+        nav.Resize(leftRows: 10, rightRows: 3);
+        var files = Enumerable.Range(0, 12).Select(i => new DirectoryEntry($"f-{i:D2}.cs", false)).ToArray();
+        var fifth = nav.Execute(OpenInRightPane, 10).ReadRequest!;
+        nav.Resize(leftRows: 10, rightRows: 3);
+        fifth.Complete(new DirectoryListing([.. files.Append(new DirectoryEntry("a.cs", false))]));
+        var right = nav.Right;
+        right.Cursor!.Value.Should().BeInRange(right.Top, right.Top + 1); // 3 rows minus [..] = 2 entry rows
+    }
+
+    [Fact]
+    public async Task RevealFile_RecalculatesIndexWhenDestinationSortChangesDuringLoad()
+    {
+        var srcDir = Path.Combine(Root, "src");
+        var entries = new DirectoryEntry[]
+        {
+            new("a.cs", false, SizeBytes: 10),
+            new("m.cs", false, SizeBytes: 500),
+            new("z.cs", false, SizeBytes: 100)
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(Root, (path, _) =>
+            path == Root
+                ? new DirectoryListing([new("src", true)])
+                : new DirectoryListing([.. entries]));
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+        await session.ExecuteAsync(Down); // src\a.cs (small)
+
+        // Start reveal in Right under Name ↑ (a.cs at index 0), wait for loader to post completion,
+        // then change Right's sort twice (Size ↓ -> Size ↑) before draining!
+        await session.ExecuteAsync(OpenInRightPane);
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(SortBySize); // Size ↓ (a.cs moves to index 2)
+        await session.ExecuteAsync(SortBySize); // Size ↑ (a.cs at index 0)
+        await session.ExecuteAsync(SortBySize); // Size ↓ again (a.cs moves to index 2)
+        await session.ExecuteAsync(SwitchPane);
+
+        // Drain until background re-sort completes and updates Right.
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < deadline && session.Right.LoadingPath is not null)
+        {
+            Drain(posted);
+            await Task.Delay(5);
+        }
+        Drain(posted);
+
+        session.Right.LoadingPath.Should().BeNull();
+        session.Right.Sort.Should().Be(new PaneSort(PaneSortColumn.Size, SortDirection.Descending));
+        session.Right.Path.Should().Be(srcDir);
+        session.Right.Cursor.Should().Be(2);
+        session.Right.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine(srcDir, "a.cs"));
+        session.Right.HighlightWhenInactive.Should().BeTrue();
+    }
+
+    [Fact]
+    public void RevealFile_RedirectedByDeferredRefreshDropsStaleFileSelection()
+    {
+        var nav = new DirectoryNavigation(Root);
+        nav.InitialRead.Complete(new DirectoryListing([new("src", true)]));
+        var srcDir = Path.Combine(Root, "src");
+        var renamedDir = Path.Combine(Root, "src-renamed");
+
+        nav.Execute(Expand, 10).ReadRequest!.Complete(new DirectoryListing([new("Program.cs", false)]));
+        nav.Execute(Down, 10); // src\Program.cs
+
+        var request = nav.Execute(OpenInRightPane, 10).ReadRequest!;
+        request.SelectionTarget.Should().NotBeNull();
+
+        var scope = new RefreshScope(new([Root], RenamedPath: new PathRename(srcDir, renamedDir)));
+        var redirected = nav.Right.PrepareSilentRefresh(scope, _ => { }).Single();
+        redirected.Path.Should().Be(renamedDir);
+        redirected.SelectionTarget.Should().BeNull();
+
+        // Completing the redirected read with a listing that doesn't even contain Program.cs succeeds cleanly.
+        redirected.Complete(new DirectoryListing([new("other.cs", false)]));
+        nav.Right.OpenError.Should().BeNull();
+        nav.Right.Path.Should().Be(renamedDir);
+        nav.Right.SelectedEntry!.Value.Entry.Name.Should().Be("other.cs");
+        nav.Right.HighlightWhenInactive.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task RevealFile_SameRootClearsHidingFilterAndKeepsMarks()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [Root] = new([new("alpha.cs", false), new("beta.cs", false)])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(Root, (p, _) => fs[p]);
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        // Right pane: mark alpha.cs and filter to hide beta.cs.
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(ToggleMark);
+        session.AppendFilterText("alp").Should().BeTrue();
+        session.Right.FilterMatchCount.Should().Be(1);
+        await session.ExecuteAsync(SwitchPane);
+
+        // Left pane: select beta.cs and reveal in Right.
+        await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(OpenInRightPane);
+        Drain(posted);
+
+        session.Right.IsFilterActive.Should().BeFalse();
+        session.Right.MarkCount.Should().Be(1);
+        session.Right.IsMarked(session.Right.EntryAt(0)).Should().BeTrue();
+        session.Right.SelectedEntry!.Value.Entry.Name.Should().Be("beta.cs");
+        session.Right.HighlightWhenInactive.Should().BeTrue();
+    }
+
+    private static Dictionary<string, DirectoryListing> BuildScrollableTree()
+    {
+        static DirectoryEntry[] MakeEntries(string prefix) =>
+            Enumerable.Range(0, 15).Select(i => new DirectoryEntry($"{prefix}-{i:D2}.txt", false))
+                .Append(new DirectoryEntry("Program.cs", false))
+                .ToArray();
+
+        return new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [Root] = new([new("src", true), new("tests", true)]),
+            [Path.Combine(Root, "src")] = new([.. MakeEntries("z")]),
+            [Path.Combine(Root, "tests")] = new([.. MakeEntries("a")])
+        };
+    }
+
+    private static async Task MoveToNameAsync(NavigationSession session, string name)
+    {
+        var pane = session.Active;
+        await session.ExecuteAsync(Home);
+        if (pane.HasParent)
+            await session.ExecuteAsync(Down);
+        var target = Enumerable.Range(0, pane.EntryCount).First(i => pane.EntryAt(i).Entry.Name == name);
+        for (var i = 0; i < target; i++)
+            await session.ExecuteAsync(Down);
+    }
+
+    private static async Task MoveToFullPathAsync(NavigationSession session, string fullPath)
+    {
+        var pane = session.Active;
+        await session.ExecuteAsync(Home);
+        if (pane.HasParent)
+            await session.ExecuteAsync(Down);
+        var target = Enumerable.Range(0, pane.EntryCount).First(i => pane.EntryAt(i).FullPath == fullPath);
+        for (var i = 0; i < target; i++)
+            await session.ExecuteAsync(Down);
+    }
+
+    private static PaneSnapshot Snapshot(DirectoryPane pane) => new(
+        pane.Path,
+        pane.Cursor,
+        pane.Top,
+        pane.IsParentSelected,
+        pane.ContentVersion,
+        pane.ViewVersion,
+        pane.MarkVersion,
+        pane.UserNavigationVersion,
+        pane.IsFilterActive,
+        pane.FilterQuery,
+        pane.Sort,
+        pane.GetMarksSnapshot().Select(m => m.NormalizedPath).ToArray(),
+        Enumerable.Range(0, pane.EntryCount).Select(i => (pane.EntryAt(i).FullPath, pane.EntryAt(i).IsExpanded)).ToArray());
+
+    private static void Drain(Queue<Action> posted)
+    {
+        while (posted.Count > 0)
+            posted.Dequeue()();
+    }
+
+    private sealed record PaneSnapshot(
+        string Path,
+        int? Cursor,
+        int Top,
+        bool IsParentSelected,
+        long ContentVersion,
+        long ViewVersion,
+        long MarkVersion,
+        long UserNavigationVersion,
+        bool IsFilterActive,
+        string FilterQuery,
+        PaneSort Sort,
+        string[] Marks,
+        (string Path, bool Expanded)[] Rows);
+
+    private sealed class FakeFileLauncher : IFileLauncher
+    {
+        public ConcurrentQueue<string> Calls { get; } = new();
+
+        public FileLaunchResult Open(string fullPath)
+        {
+            Calls.Enqueue(fullPath);
+            return FileLaunchResult.Success;
+        }
+    }
+}

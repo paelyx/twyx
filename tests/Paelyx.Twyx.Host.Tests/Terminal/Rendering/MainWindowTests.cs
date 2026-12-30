@@ -864,6 +864,92 @@ public class MainWindowTests : IDisposable
         session.Left.HiddenMarkCount.Should().Be(1);
     }
 
+    [Fact]
+    public async Task Draw_OpenInOppositePaneFileHighlightMatchesFullRedrawAndClearsOnTabOrReplacement()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"C:\work"] = new([new("src", true), new("tests", true)]),
+            [@"C:\work\src"] = new([new("alpha.cs", false), new("Program.cs", false)]),
+            [@"C:\work\tests"] = new([new("other.cs", false), new("Program.cs", false)])
+        };
+        var theme = TerminalTheme.Default;
+        using var session = new NavigationSession(@"C:\work", (path, _) => fs[path]);
+        using var window = new MainWindow(session, theme, TestSettings.Default) { App = _app };
+        using var reference = new MainWindow(session, theme, TestSettings.Default) { App = _app };
+        var posted = new Queue<Action>();
+
+        var driver = _app.Driver!;
+        driver.SetScreenSize(80, 12);
+        foreach (var w in new[] { window, reference })
+        {
+            w.Frame = driver.Screen;
+            w.Layout();
+        }
+
+        await session.StartAsync(posted.Enqueue, window.NavigationChanged);
+        posted.Dequeue()();
+        window.SetClipToScreen();
+        window.Draw();
+
+        // Expand src and tests in left pane, reveal src\Program.cs in inactive right pane.
+        await session.ExecuteAsync(Expand); // src
+        posted.Dequeue()();
+        await session.ExecuteAsync(Down); // alpha.cs
+        await session.ExecuteAsync(Down); // Program.cs
+        await session.ExecuteAsync(OpenInRightPane);
+        posted.Dequeue()();
+        ComparePair(window, reference);
+
+        var layout = PaneLayout.Create(new Rectangle(0, 0, 80, 12), showKeyHints: true);
+        var cells = Buffer.Contents!;
+        // Sole rounded cursor highlight belongs to left pane.
+        window.Highlight.Should().NotBeNull();
+        window.Highlight!.Value.Left.Should().Be(layout.Left.Left);
+        window.Highlight!.Value.Right.Should().Be(layout.Left.Right - 1);
+
+        // Inactive right pane highlights only the Program.cs name cell on row index 1 (below [..]).
+        var rightProgramRow = layout.Right.Y + 1 + 1 + 1;
+        var rightNameX = layout.Right.X + 1;
+        AssertSpanAttribute(cells, rightProgramRow, rightNameX, "Program.cs".Length, theme.InactiveFileHighlight);
+        cells[rightProgramRow, layout.Right.X].Attribute.Should().NotBe(theme.InactiveFileHighlight);
+
+        // Mark Program.cs after switching to right, switch back to left, reveal it again -> '*' stays Accent, name is InactiveFileHighlight.
+        await session.ExecuteAsync(SwitchPane);
+        ComparePair(window, reference);
+        window.Highlight!.Value.Left.Should().Be(layout.Right.Left);
+        session.Right.HighlightWhenInactive.Should().BeFalse();
+
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(SwitchPane); // back to left
+        ComparePair(window, reference);
+        // After visiting right and returning to left, no lingering dimmed highlight remains.
+        AssertSpanAttribute(cells, rightProgramRow, rightNameX, "Program.cs".Length, theme.GetEntryAttribute(new DirectoryEntry("Program.cs", false)));
+
+        await session.ExecuteAsync(OpenInRightPane); // reveal src\Program.cs again while marked
+        posted.Dequeue()();
+        ComparePair(window, reference);
+        cells[rightProgramRow, layout.Right.X].Grapheme.Should().Be("*");
+        cells[rightProgramRow, layout.Right.X].Attribute.Should().Be(theme.Accent);
+        AssertSpanAttribute(cells, rightProgramRow, rightNameX, "Program.cs".Length, theme.InactiveFileHighlight);
+
+        // Reveal src\alpha.cs -> old Program.cs row loses muted background with no leftovers.
+        await session.ExecuteAsync(Up); // src\alpha.cs
+        await session.ExecuteAsync(OpenInRightPane);
+        posted.Dequeue()();
+        ComparePair(window, reference);
+        var rightAlphaRow = layout.Right.Y + 1 + 1;
+        AssertSpanAttribute(cells, rightAlphaRow, rightNameX, "alpha.cs".Length, theme.InactiveFileHighlight);
+        AssertSpanAttribute(cells, rightProgramRow, rightNameX, "Program.cs".Length, theme.GetEntryAttribute(new DirectoryEntry("Program.cs", false)));
+
+        // Open folder src in right -> clears inactive highlight completely.
+        await session.ExecuteAsync(Up); // src folder
+        await session.ExecuteAsync(OpenInRightPane);
+        posted.Dequeue()();
+        ComparePair(window, reference);
+        AssertSpanAttribute(cells, rightAlphaRow, rightNameX, "alpha.cs".Length, theme.GetEntryAttribute(new DirectoryEntry("alpha.cs", false)));
+    }
+
     private void ComparePair(MainWindow actualWindow, MainWindow referenceWindow)
     {
         var buffer = Buffer;
@@ -1022,7 +1108,7 @@ public class MainWindowTests : IDisposable
         using var session = new NavigationSession(@"C:\files", (path, _) => fs[path]);
         using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = _app };
         var driver = _app.Driver!;
-        driver.SetScreenSize(280, 12);
+        driver.SetScreenSize(360, 12);
         window.Frame = driver.Screen;
         window.Layout();
 
@@ -1034,7 +1120,7 @@ public class MainWindowTests : IDisposable
         {
             window.SetClipToScreen();
             window.Draw();
-            return string.Concat(Enumerable.Range(0, 280).Select(x => Buffer.Contents![11, x].Grapheme));
+            return string.Concat(Enumerable.Range(0, 360).Select(x => Buffer.Contents![11, x].Grapheme));
         }
 
         HintsRow().Should().Contain("Space Mark").And.NotContain("Clear filter");

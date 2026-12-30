@@ -149,6 +149,8 @@ Reusing `Ctrl+N` to create a file in a pane and scroll down in a dialog list wor
 | `PageDown` | `pageDown` | Move down one page |
 | `Tab` | `switchPane` | Switch panes, preserving each filter |
 | `Enter` | `open` | Enter a folder, follow [..] or run the Windows default action for a file |
+| `Ctrl+Right` | `openInRightPane` | From the left pane, open the focused folder or reveal the focused file (without launching) in the right pane, keeping focus |
+| `Ctrl+Left` | `openInLeftPane` | From the right pane, open the focused folder or reveal the focused file (without launching) in the left pane, keeping focus |
 | `Right` | `expand` | Expand a folder inline. On a matching folder this clears the filter. |
 | `Left` | `collapse` | Collapse a branch. Bound but inactive while filtering. |
 | `Shift+Left` | `collapseAll` | Collapse all expanded branches and clear the filter if any collapse |

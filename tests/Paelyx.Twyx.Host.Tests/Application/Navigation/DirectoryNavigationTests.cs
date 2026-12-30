@@ -461,6 +461,39 @@ public class DirectoryNavigationTests
         navigation.Active.Position().Should().Be((0, 0));
     }
 
+    [Fact]
+    public void Parent_DisappearedChildSucceedsAndSelectsFirstEntry()
+    {
+        var data = new Builder()
+            .WithRoot(@"C:\Work\Removed")
+            .WithEntries(new DirectoryEntry("inside.txt", false));
+        var navigation = Prepare(data);
+
+        navigation.Execute(Parent, 5).ReadRequest!.Complete(new DirectoryListing([new("alpha", true), new("beta", true)]));
+
+        navigation.Active.OpenError.Should().BeNull();
+        navigation.Active.Path.Should().Be(@"C:\Work");
+        navigation.Active.Position().Should().Be((0, 0));
+        navigation.Active.SelectedEntry!.Value.Entry.Name.Should().Be("alpha");
+    }
+
+    [Fact]
+    public void Open_LateErrorFromPreviousRequestDoesNotOverwriteNewerSuccess()
+    {
+        var navigation = Prepare(new Builder().WithDirectories(2));
+        var first = navigation.Execute(Open, 5).ReadRequest!;
+        var second = navigation.Active.OpenPath(Path.Combine("root", "dir1"));
+        var listing = new DirectoryListing([new("fresh.txt", false)]);
+
+        second.Complete(listing);
+        first.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+
+        navigation.Active.OpenError.Should().BeNull();
+        navigation.Active.Path.Should().Be(second.Path);
+        navigation.Active.Listing.Should().BeSameAs(listing);
+        navigation.Active.Position().Should().Be((0, 0));
+    }
+
     private static DirectoryNavigation Prepare(Builder data)
     {
         var navigation = new DirectoryNavigation(data.Root);

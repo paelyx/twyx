@@ -35,7 +35,7 @@ public sealed class DirectoryPane
     private Action<ListingSortRequest>? _enqueueListingSort;
     private DirectoryReadRequest? _pendingRead;
     private ListingSortRequest? _pendingReadSort;
-    private string? _pendingChild;
+    private Func<bool>? _pendingReadIsInactive;
     private DirectoryReadRequest? _pendingFallbackRead;
     private TreeSortRequest? _pendingSort;
     private DirectoryTree? _tree;
@@ -93,6 +93,7 @@ public sealed class DirectoryPane
     public string FilterQuery => _filter.Query;
     public bool IsFilterActive => _filter.IsActive;
     public int FilterMatchCount => _pendingRead is null ? _projection.MatchCount : 0;
+    public bool HighlightWhenInactive { get; private set; }
     internal long LastMarkId => _marks.LastId;
     public long MarkVersion => _marks.Version;
     public int MarkCount => _marks.Count;
@@ -292,8 +293,14 @@ public sealed class DirectoryPane
             {
                 var request = _pendingRead;
                 var listing = readSort.Listing;
+                var selectionTarget = readSort.SelectionTarget;
+                var isInactive = _pendingReadIsInactive;
                 CancelPendingReadSort();
-                var nextSort = new ListingSortRequest(listing, Sort, (sorted, usedSort) => Complete(request, sorted, usedSort));
+                var nextSort = new ListingSortRequest(
+                    listing,
+                    Sort,
+                    (sorted, usedSort, resolvedIndex) => CompleteCore(request, sorted, usedSort, resolvedIndex, isInactive),
+                    selectionTarget);
                 _pendingReadSort = nextSort;
                 _enqueueListingSort(nextSort);
             }
@@ -323,7 +330,15 @@ public sealed class DirectoryPane
         return sortRequest;
     }
 
-    internal bool Complete(DirectoryReadRequest request, DirectoryListing listing, PaneSort sortedWith)
+    internal bool Complete(DirectoryReadRequest request, DirectoryListing listing, PaneSort sortedWith) =>
+        CompleteCore(request, listing, sortedWith, selectedIndex: null, isInactive: _pendingReadIsInactive);
+
+    private bool CompleteCore(
+        DirectoryReadRequest request,
+        DirectoryListing listing,
+        PaneSort sortedWith,
+        int? selectedIndex,
+        Func<bool>? isInactive)
     {
         if (_closed || _pendingRead != request)
             return false;
@@ -334,20 +349,28 @@ public sealed class DirectoryPane
             {
                 listing = DirectoryEntrySorter.Sort(listing, Sort);
                 sortedWith = Sort;
+                if (request.SelectionTarget is { } resortTarget && !resortTarget.TryResolve(listing, out selectedIndex))
+                    listing = DirectoryListing.Failure(DirectoryReadError.ReadFailed);
             }
             else
             {
                 CancelPendingReadSort();
-                var sortRequest = new ListingSortRequest(listing, Sort, (sorted, usedSort) => Complete(request, sorted, usedSort));
+                var sortRequest = new ListingSortRequest(
+                    listing,
+                    Sort,
+                    (sorted, usedSort, resolvedIndex) => CompleteCore(request, sorted, usedSort, resolvedIndex, isInactive),
+                    request.SelectionTarget);
                 _pendingReadSort = sortRequest;
                 _enqueueListingSort(sortRequest);
                 return false;
             }
         }
 
+        if (listing.Error is null && request.SelectionTarget is { Kind: RootSelectionKind.RequiredFile } && selectedIndex is null)
+            listing = DirectoryListing.Failure(DirectoryReadError.ReadFailed);
+
         CancelPendingReadSort();
-        var child = _pendingChild;
-        _pendingChild = null;
+        _pendingReadIsInactive = null;
         _pendingRead = null;
 
         if (listing.Error is not null && _tree is not null)
@@ -376,28 +399,43 @@ public sealed class DirectoryPane
             return true;
         }
 
-        ReplaceTree(request.Path, listing, listing.Error is null ? sortedWith : Sort);
+        ReplaceTree(request.Path, listing, listing.Error is null ? sortedWith : Sort, clearOpenError: true);
 
-        if (child is not null)
-            SelectChild(child, _viewport.ContentRows);
+        if (selectedIndex is int index)
+        {
+            var effectiveRows = EffectiveEntryRows(_viewport.ContentRows, HasParent);
+            _viewport.MoveToAndEnsureVisible(index, EntryCount, effectiveRows);
+            if (request.SelectionTarget is { Kind: RootSelectionKind.RequiredFile })
+                HighlightWhenInactive = isInactive?.Invoke() == true;
+        }
 
         ContentVersion++;
         FlushDeferredRefreshes(restoredTree: false);
         return true;
     }
 
-    internal DirectoryReadRequest OpenPath(string path)
+    internal DirectoryReadRequest OpenPath(
+        string path,
+        RootSelectionTarget? selectionTarget = null,
+        Func<bool>? isInactive = null)
     {
         CancelTransition();
         CancelPendingSort();
         OpenError = null;
 
-        var request = new DirectoryReadRequest(path, Sort, Complete);
+        var request = new DirectoryReadRequest(
+            path,
+            Sort,
+            (req, listing, sortedWith, selectedIndex) => CompleteCore(req, listing, sortedWith, selectedIndex, isInactive),
+            selectionTarget);
         _pendingRead = request;
+        _pendingReadIsInactive = isInactive;
         ContentVersion++;
         UserNavigationVersion++;
         return request;
     }
+
+    internal void ClearInactiveHighlight() => HighlightWhenInactive = false;
 
     internal void ApplyPath(string path, DirectoryListing listing, int? fileIndex)
     {
@@ -417,7 +455,7 @@ public sealed class DirectoryPane
     private void CancelTransition()
     {
         CancelPendingReadSort();
-        _pendingChild = null;
+        _pendingReadIsInactive = null;
         if (_pendingRead is not null && _pendingRead != _initialRead)
             _pendingRead.Cancel();
         _pendingRead = null;
@@ -627,10 +665,18 @@ public sealed class DirectoryPane
             _deferredRefreshes.Add(scope);
             if (scope.Rewrites is { } rewrites && rewrites.TryRewrite(_pendingRead.Path, out var redirected))
             {
+                var redirectedTarget = _pendingRead.SelectionTarget is { Kind: RootSelectionKind.OptionalDirectory } optionalDir
+                    ? optionalDir
+                    : (RootSelectionTarget?)null;
                 CancelPendingReadSort();
+                _pendingReadIsInactive = null;
                 if (_pendingRead != _initialRead)
                     _pendingRead.Cancel();
-                _pendingRead = new DirectoryReadRequest(redirected, Sort, Complete);
+                _pendingRead = new DirectoryReadRequest(
+                    redirected,
+                    Sort,
+                    (req, listing, sortedWith, selectedIndex) => CompleteCore(req, listing, sortedWith, selectedIndex, isInactive: null),
+                    redirectedTarget);
                 ContentVersion++;
                 return [_pendingRead];
             }
@@ -863,6 +909,7 @@ public sealed class DirectoryPane
         CancelPendingFallbackRead();
         _tree?.CancelAllPendingReads();
         _deferredCompletions.Clear();
+        HighlightWhenInactive = false;
         RefreshError = null;
         if (clearOpenError)
             OpenError = null;
@@ -1427,6 +1474,7 @@ public sealed class DirectoryPane
     private DirectoryReadRequest OpenDirectory(string fullPath)
     {
         CancelPendingSort();
+        _pendingReadIsInactive = null;
         _pendingRead = new DirectoryReadRequest(fullPath, Sort, Complete);
         return _pendingRead;
     }
@@ -1437,8 +1485,13 @@ public sealed class DirectoryPane
             return null;
 
         CancelPendingSort();
-        _pendingChild = PathComparison.GetEntryName(PathComparison.Normalize(Path));
-        _pendingRead = new DirectoryReadRequest(_parentPath, Sort, Complete);
+        _pendingReadIsInactive = null;
+        var target = RootSelectionTarget.OptionalDirectory(PathComparison.GetEntryName(PathComparison.Normalize(Path)));
+        _pendingRead = new DirectoryReadRequest(
+            _parentPath,
+            Sort,
+            (req, listing, sortedWith, selectedIndex) => CompleteCore(req, listing, sortedWith, selectedIndex, isInactive: null),
+            target);
         return _pendingRead;
     }
 
@@ -1733,13 +1786,6 @@ public sealed class DirectoryPane
 
         ResetMarkCaches();
         _lastSingleToggledRow = null;
-    }
-
-    private void SelectChild(string child, int rows)
-    {
-        var effectiveRows = EffectiveEntryRows(rows > 0 ? rows : _viewport.ContentRows, HasParent);
-        if (Listing?.FindEntryIndex(child) is int index && Listing.Entries[index].IsDirectory)
-            _viewport.MoveToAndEnsureVisible(index, EntryCount, effectiveRows);
     }
 
     private void RestartRead(BranchNode node)

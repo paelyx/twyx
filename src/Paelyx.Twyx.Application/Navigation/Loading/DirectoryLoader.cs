@@ -71,13 +71,18 @@ internal sealed class DirectoryLoader(
     private void Load(DirectoryReadRequest request, CancellationTokenSource linked, CancellationToken loaderToken)
     {
         DirectoryListing listing;
+        int? selectedIndex = null;
         var token = linked.Token;
         try
         {
             token.ThrowIfCancellationRequested();
             listing = read(request.Path, token);
             if (listing.Error is null)
+            {
                 listing = DirectoryEntrySorter.Sort(listing, request.Sort, token);
+                if (request.SelectionTarget is { } target && !target.TryResolve(listing, out selectedIndex))
+                    listing = DirectoryListing.Failure(DirectoryReadError.ReadFailed);
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -105,7 +110,7 @@ internal sealed class DirectoryLoader(
                 if (loaderToken.IsCancellationRequested || request.IsCancelled)
                     return;
 
-                if (request.Complete(listing, request.Sort))
+                if (request.Complete(listing, request.Sort, selectedIndex))
                     onChanged();
             });
         }
@@ -149,11 +154,14 @@ internal sealed class DirectoryLoader(
     private void SortListing(ListingSortRequest request, CancellationTokenSource linked, CancellationToken loaderToken)
     {
         DirectoryListing sorted;
+        int? selectedIndex = null;
         var token = linked.Token;
         try
         {
             token.ThrowIfCancellationRequested();
             sorted = DirectoryEntrySorter.Sort(request.Listing, request.Sort, token);
+            if (request.SelectionTarget is { } target && !target.TryResolve(sorted, out selectedIndex))
+                sorted = DirectoryListing.Failure(DirectoryReadError.ReadFailed);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -175,7 +183,7 @@ internal sealed class DirectoryLoader(
                 if (loaderToken.IsCancellationRequested || request.IsCancelled)
                     return;
 
-                if (request.Complete(sorted))
+                if (request.Complete(sorted, selectedIndex))
                     onChanged();
             });
         }
