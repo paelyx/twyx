@@ -8,6 +8,7 @@ using Paelyx.Twyx.Terminal;
 using Paelyx.Twyx.Terminal.Dialogs;
 using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Rendering;
+using Paelyx.Twyx.Terminal.Runtime;
 using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.App;
 using Terminal.Gui.Drawing;
@@ -53,15 +54,13 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
     {
         Resize(120, height);
         await StartAndWaitForDrivesAsync();
-        var frame = new HighlightFrame();
         using var dialog = new DestinationDialog("Copy", "Copy", @"C:\Work\src", @"D:\",
             _ => PathProbeKind.Missing, _posted.Add, TestSettings.Default);
 
         _app.Invoke(() =>
         {
             _app.LayoutAndDraw(true);
-            frame.Collect(_app);
-            var initial = frame.Highlights.ToArray();
+            var initial = AppliedHighlights(Buffer.Contents!);
             initial.Should().HaveCount(3);
             var pane = initial.Single(p => !p.Drive);
             var drives = initial.Where(p => p.Drive).ToArray();
@@ -80,23 +79,17 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
 
             _app.Run(dialog);
             _app.LayoutAndDraw(true);
-            frame.Restore();
-            frame.Collect(_app);
-            frame.Highlights.Should().Equal(initial);
+            AppliedHighlights(Buffer.Contents!).Should().Equal(initial);
             _app.RequestStop(_window);
 
             void CheckHighlights(int button)
             {
                 _app.LayoutAndDraw(true);
-                frame.Restore();
-                frame.Collect(_app);
-                frame.Highlights.Should().BeEquivalentTo(new[]
+                AppliedHighlights(Buffer.Contents!).Should().BeEquivalentTo(new[]
                 {
                     pane with { RightCovered = coversRightEdge }, drives[0], drives[1],
                     CursorHighlight.Around(dialog.Buttons[button])!.Value
                 });
-                frame.Apply(Buffer.Contents!, HighlightStyle.WezTerm).Length.Should().Be(4);
-                frame.Restore();
             }
         });
 
@@ -122,6 +115,56 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
                 new Rectangle(layout.Right.X, 3, layout.Right.Width, 1));
             AssertTextAndAttr(cells, 0, layout.Left.X + 1, "[C:]", rightActive ? theme.InactiveDrive : theme.ActiveDrive);
             AssertTextAndAttr(cells, 0, layout.Right.X + 1, "[C:]", rightActive ? theme.ActiveDrive : theme.InactiveDrive);
+        }
+    }
+
+    [Theory]
+    [InlineData(30, 10, true, true)]   // Selected drive at the transparent corner
+    [InlineData(30, 14, false, true)]  // Parent row at the same corner
+    [InlineData(30, 12, false, false)] // Parent row under the right shadow
+    [InlineData(28, 14, false, false)] // Parent row under the border
+    public async Task HelpDialog_MasksOnlyVisibleRightEdges(int width, int height, bool drive, bool visible)
+    {
+        Resize(width, height);
+        await StartAndWaitForDrivesAsync();
+        if (drive)
+        {
+            await _session.BeginDriveSelectionAsync(PaneSide.Right);
+            Drain();
+            _session.SelectDriveByPosition(3);
+        }
+        else
+        {
+            await _session.ExecuteAsync(SwitchPane);
+            await _session.ExecuteAsync(Home);
+        }
+
+        using var output = HeadlessTerminal.Create(() => new PaneOutput(HighlightStyle.WezTerm));
+        output.CollectHighlights = frame => frame.Collect(_app);
+        var mask = $"\e[{(drive ? 1 : 3)};{width - 1}H\e]1337;";
+        _app.Invoke(() =>
+        {
+            Draw().Should().Contain(mask);
+            _app.Invoke(() =>
+            {
+                var text = Draw();
+                if (visible)
+                    text.Should().Contain(mask).And.NotContain("›");
+                else
+                    text.Should().NotContain(mask);
+                _app.RequestStop();
+            });
+            KeybindingsHelpDialog.Show(_app, TestSettings.Default, new HashSet<FileCommand>());
+            Draw().Should().Contain(mask);
+            _app.RequestStop(_window);
+        });
+        _app.Run(_window);
+
+        string Draw()
+        {
+            _app.LayoutAndDraw(true);
+            output.Write(Buffer);
+            return output.GetLastOutput();
         }
     }
 
@@ -425,12 +468,11 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         DrawAndCompare();
 
         AssertTextAndAttr(Buffer.Contents!, 0, 1, expected, TerminalTheme.Default.ActiveDrive);
-        var frame = new HighlightFrame();
-        _window.CollectHighlights(frame);
+        var highlights = AppliedHighlights(Buffer.Contents!, _window);
         if (width == 4)
-            frame.Highlights.Should().Equal(new CursorHighlight(1, 4, 0, Drive: true), new CursorHighlight(6, 9, 0, Drive: true));
+            highlights.Should().Equal(new CursorHighlight(1, 4, 0, Drive: true), new CursorHighlight(6, 9, 0, Drive: true));
         else
-            frame.Highlights.Should().BeEmpty();
+            highlights.Should().BeEmpty();
     }
 
     [Fact]
@@ -705,6 +747,23 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         Drain();
     }
 
+    private CursorHighlight[] AppliedHighlights(Cell[,] cells, MainWindow? window = null)
+    {
+        var frame = new HighlightFrame();
+        try
+        {
+            if (window is null)
+                frame.Collect(_app);
+            else
+                window.CollectHighlights(frame);
+            return frame.Apply(cells, HighlightStyle.WezTerm).ToArray();
+        }
+        finally
+        {
+            frame.Restore();
+        }
+    }
+
     private void DrawAndCompare(params Rectangle[] dirty)
     {
         var buffer = Buffer;
@@ -726,17 +785,14 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
             }
         }
 
+        var partial = AppliedHighlights(actual, _window);
         buffer.ClearContents();
         _reference.SetNeedsDraw();
         _reference.SetClipToScreen();
         _reference.Draw();
-        var partialFrame = new HighlightFrame();
-        var fullFrame = new HighlightFrame();
-        _window.CollectHighlights(partialFrame);
-        _reference.CollectHighlights(fullFrame);
-        partialFrame.Highlights.Should().Equal(fullFrame.Highlights);
         var expected = buffer.Contents!;
         buffer.Contents = actual;
+        partial.Should().Equal(AppliedHighlights(expected, _reference));
         for (var y = 0; y < buffer.Rows; y++)
             for (var x = 0; x < buffer.Cols; x++)
             {

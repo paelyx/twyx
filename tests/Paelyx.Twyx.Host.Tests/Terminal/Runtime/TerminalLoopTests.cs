@@ -105,9 +105,12 @@ public class TerminalLoopTests
     private static MainWindowKeyResolution Resolve(Key key, CommandKeyBindings bindings, bool isSelectingDrive = false) =>
         MainWindowInputResolver.Resolve(key, bindings, EmptyCommands, hasCoordinator: true, isSelectingDrive, canSelectDrive: true);
 
+    private static ConsoleComponentFactory CreateConsoleFactory(Action wake) =>
+        HeadlessTerminal.Create(() => new ConsoleComponentFactory(wake, new PaneOutput(HighlightStyle.Plain)));
+
     private static Key ProcessKey(InputRecord record)
     {
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }));
+        var factory = CreateConsoleFactory(() => { });
         using var output = factory.CreateOutput();
         var queue = new ConcurrentQueue<InputRecord>();
         var processor = factory.CreateInputProcessor(queue, new SystemTimeProvider());
@@ -126,7 +129,7 @@ public class TerminalLoopTests
         var wakes = 0;
         var queue = new ConcurrentQueue<InputRecord>();
         using var cancel = new CancellationTokenSource();
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => wakes++));
+        var factory = CreateConsoleFactory(() => wakes++);
         using var output = factory.CreateOutput();
         using var input = HeadlessTerminal.Create(factory.CreateInput);
         input.Initialize(queue);
@@ -198,7 +201,7 @@ public class TerminalLoopTests
         release.KeyEvent.bKeyDown = false;
         var batches = new Queue<InputRecord[]>([[KeyDown(VK.DOWN, repeats: 2), release], [KeyDown(VK.UP), KeyDown(VK.DOWN)]]);
         var queue = new ConcurrentQueue<InputRecord>();
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }));
+        var factory = CreateConsoleFactory(() => { });
         using var output = factory.CreateOutput();
         var processor = factory.CreateInputProcessor(queue, new SystemTimeProvider());
         var bindings = TestSettings.DefaultBindings;
@@ -282,7 +285,7 @@ public class TerminalLoopTests
     public void ConsoleKeyConverter_PreservesOemUnicodeTextForFilterRegardlessOfLayout(
         VK vk, char unicodeChar, WindowsConsole.ControlKeyState modifiers, string expected)
     {
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }));
+        var factory = CreateConsoleFactory(() => { });
         using var output = factory.CreateOutput();
         var queue = new ConcurrentQueue<InputRecord>();
         queue.Enqueue(KeyDown(vk, unicodeChar, modifiers));
@@ -300,7 +303,7 @@ public class TerminalLoopTests
     [Fact]
     public void ConsoleOutput_LeavesTheShellKeyboardModeUntouched()
     {
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }));
+        var factory = CreateConsoleFactory(() => { });
         using var output = factory.CreateOutput();
 
         output.Write(EscSeqUtils.CSI_EnableKittyKeyboardFlags(EscSeqUtils.KittyKeyboardRequestedFlags));
@@ -317,7 +320,7 @@ public class TerminalLoopTests
     {
         using var cancel = new CancellationTokenSource();
         using var ready = new AutoResetEvent(true);
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }));
+        var factory = CreateConsoleFactory(() => { });
         using var output = factory.CreateOutput();
         var queue = new ConcurrentQueue<InputRecord>();
         var processor = factory.CreateInputProcessor(queue, new SystemTimeProvider());

@@ -15,6 +15,8 @@ def edge_mask(side):
 
 
 LEFT_MASK, RIGHT_MASK = edge_mask("Left"), edge_mask("Right")
+ROUNDED_DRIVE = re.compile(r"\033\[1;(\d+)H(?:\033\[[0-9;]*m)+ [A-Z]: ")
+TAB_FRAMES = range(40, 60)
 
 
 def check_edges(body, row, left, expected):
@@ -208,11 +210,12 @@ def mixed_cells(body):
                 col += 1
 
 
-def check_drive_masks(body):
+def check_drive_masks(body, expected):
     # Tab recolors both drive slots. The older build keeps square brackets.
     # Accept only two exact masks at the matching four-cell slots.
-    slots = re.findall(r"\033\[1;(\d+)H(?:\033\[[0-9;]*m)+ [A-Z]: ", body)
-    if not slots:
+    slots = ROUNDED_DRIVE.findall(body)
+    if not expected:
+        require(not slots, "Unexpected rounded drives")
         return body, []
     require(len(slots) == 2, "Expected two rounded drives")
     suffix = ""
@@ -225,17 +228,20 @@ def check_drive_masks(body):
     return body[:-len(suffix)], columns
 
 
-def examine_mixed(path, expected_rows, names, reference):
+def examine_mixed(path, expected_rows, names, reference, expected_drive_masks=None):
     data = json.loads(path.with_suffix(".json").read_text())
     recorded, rows, first_entry_row, last_entry_row = recorded_frames(path, data["markers"], expected_rows)
     require(data["exit"] == 0 and len(recorded) == len(data["keys"]) == 165, "Incomplete mixed run")
     metrics = defaultdict(list)
     selected = {}
     masked = any(LEFT_MASK in body for _, body, _ in recorded)
+    if expected_drive_masks is None:
+        # Legacy casts have no declared drive style. Infer it once for all Tab frames.
+        expected_drive_masks = any(ROUNDED_DRIVE.search(recorded[i][1]) for i in TAB_FRAMES)
     left_index = 0
     right = False
     for i, ((when, body, size), key) in enumerate(zip(recorded, data["keys"])):
-        tab = 40 <= i < 60
+        tab = i in TAB_FRAMES
         if tab:
             right = not right
         else:
@@ -243,7 +249,7 @@ def examine_mixed(path, expected_rows, names, reference):
         index = 0 if right else left_index
         row = min(first_entry_row + index, last_entry_row)
         x = 149 if right else 3
-        body, drives = check_drive_masks(body) if tab else (body, [])
+        body, drives = check_drive_masks(body, expected_drive_masks) if tab else (body, [])
         body = check_edges(body, row, x-1, masked and index < rows)
         cells = list(mixed_cells(body))
         if drives:
@@ -331,7 +337,8 @@ if __name__ == "__main__":
             app = path.stem.split("-")[0]
             rows = expected_rows_map.get(app)
             if "mixed_names" in versions:
-                metrics = examine_mixed(path, rows, versions["mixed_names"], reference)
+                drive_masks = versions.get("expected_drive_masks", {}).get(app)
+                metrics = examine_mixed(path, rows, versions["mixed_names"], reference, drive_masks)
             else:
                 metrics = examine(path, rows)
             for k, values in metrics.items():

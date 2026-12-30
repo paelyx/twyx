@@ -47,9 +47,12 @@ This Twyx-only run creates 30 folders and 290 files of varying sizes and types, 
 
 The report checks the selected name and pane on every frame and compares the positions, characters and RGB colors written by each run with the first recording. It reports latency, bytes and the number of times the default background is set per frame, grouped by movement, Tab and scrolling. A color or layout change will fail the comparison by design.
 
-For rounded highlights, leave `TWYX_CURSOR_STYLE` unset. Check that the candidate casts contain OSC 1337 images.
-The parser checks the pane masks at the selected row endpoints. On Tab it also checks both drive mask pairs
-at the corresponding four-cell slots before comparing their underlying bracketed text and RGB values.
+For rounded highlights, run from WezTerm with `TWYX_CURSOR_STYLE` and `WT_SESSION` unset.
+Check that the candidate casts contain OSC 1337 images.
+The parser checks the pane masks at the selected row endpoints. Mixed runs record the expected drive style
+for each build in `versions.json`. With default settings, every candidate Tab frame must include both drive mask
+pairs at the corresponding four-cell slots before the parser compares the underlying bracketed text and RGB values.
+Older recordings must use one consistent drive style across all 20 Tab frames.
 The recorded byte count includes every mask. Scrolling keeps the masks in place when both edge cells stay unchanged.
 
 ## Reading the results

@@ -13,7 +13,6 @@ internal sealed class HighlightFrame
     private readonly List<Rectangle> _covered = [];
     private readonly List<CursorHighlight> _highlights = [];
     private readonly List<CursorEdges> _applied = [];
-    public IReadOnlyList<CursorHighlight> Highlights => _highlights;
     public ReadOnlySpan<CursorEdges> Applied => CollectionsMarshal.AsSpan(_applied);
 
     public void Collect(IApplication app)
@@ -24,7 +23,6 @@ internal sealed class HighlightFrame
             return;
         }
 
-        // Higher sessions cover only the cells within their own frame.
         if (app.SessionStack is not { } sessions)
             return;
         foreach (var session in sessions)
@@ -38,8 +36,24 @@ internal sealed class HighlightFrame
             }
             if (view is TwyxDialog dialog)
                 Add(dialog.Highlight);
-            _covered.Add(view.FrameToScreen());
+            Cover(view);
         }
+    }
+
+    private void Cover(View view)
+    {
+        var frame = view.FrameToScreen();
+        if (view.ShadowStyle is not (ShadowStyles.Transparent or ShadowStyles.Opaque))
+        {
+            _covered.Add(frame);
+            return;
+        }
+
+        // Terminal.Gui offsets the shadow of a bordered dialog one cell
+        // down and right, leaving the top-right and bottom-left corners clear.
+        var body = view.Border.FrameToScreen();
+        _covered.Add(body);
+        _covered.Add(Rectangle.FromLTRB(body.Left + 1, body.Top + 1, frame.Right, frame.Bottom));
     }
 
     public void Add(CursorHighlight? highlight)

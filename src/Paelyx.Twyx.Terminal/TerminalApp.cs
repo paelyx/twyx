@@ -57,7 +57,7 @@ public static class TerminalApp
             Environment.GetEnvironmentVariable("TERM_PROGRAM"),
             Environment.GetEnvironmentVariable("TWYX_CURSOR_STYLE"),
             Environment.GetEnvironmentVariable("WT_SESSION"))) : null;
-        using var app = useConsole
+        using var app = output is not null
             ? TerminalGuiFactory.Create(new ConsoleComponentFactory(wakeup.Signal, output))
             : GuiApplication.Create();
 
