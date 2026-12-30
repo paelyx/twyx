@@ -61,13 +61,13 @@ public class PaneLayoutTests
         var wideBounds = new Rectangle(1, 0, 38, 1);
 
         // No tabs: entire width goes to drives.
-        var unpinned = TopBarLayout.Split(wideBounds, threeDrives, PaneSide.Left, noTabs);
+        var unpinned = SplitUncached(wideBounds, threeDrives, PaneSide.Left, noTabs);
         unpinned.DriveBounds.Should().Be(wideBounds);
         unpinned.HasSeparator.Should().BeFalse();
         unpinned.TabBounds.Should().Be(Rectangle.Empty);
 
         // Drives + tabs fit together on row 0 without gaps or overlaps.
-        var pinned = TopBarLayout.Split(wideBounds, threeDrives, PaneSide.Left, twoTabs);
+        var pinned = SplitUncached(wideBounds, threeDrives, PaneSide.Left, twoTabs);
         pinned.DriveBounds.Should().Be(new Rectangle(1, 0, 15, 1));
         pinned.HasSeparator.Should().BeTrue();
         pinned.SeparatorBounds.Should().Be(new Rectangle(16, 0, 3, 1));
@@ -81,19 +81,19 @@ public class PaneLayoutTests
             HasLoaded: true,
             ActiveSide: null,
             SelectedLetter: null);
-        var balanced = TopBarLayout.Split(wideBounds, tenDrives, PaneSide.Left, twoTabs);
+        var balanced = SplitUncached(wideBounds, tenDrives, PaneSide.Left, twoTabs);
         balanced.DriveBounds.Width.Should().BeGreaterThanOrEqualTo(5);
         balanced.TabBounds.Width.Should().BeGreaterThanOrEqualTo(12);
         (balanced.DriveBounds.Width + balanced.SeparatorBounds.Width + balanced.TabBounds.Width).Should().Be(wideBounds.Width);
 
         // Active drive selector on tight width prioritizes drives so selection remains usable.
         var selecting = tenDrives with { ActiveSide = PaneSide.Left, SelectedLetter = 'C' };
-        var duringSelect = TopBarLayout.Split(new Rectangle(1, 0, 24, 1), selecting, PaneSide.Left, twoTabs);
+        var duringSelect = SplitUncached(new Rectangle(1, 0, 24, 1), selecting, PaneSide.Left, twoTabs);
         duringSelect.DriveBounds.Should().Be(new Rectangle(1, 0, 24, 1));
         duringSelect.TabBounds.Should().Be(Rectangle.Empty);
 
         // Ultra-narrow width (< 8) dedicates row 0 to tabs rather than unreadable split stubs.
-        var ultraNarrow = TopBarLayout.Split(new Rectangle(1, 0, 7, 1), threeDrives, PaneSide.Left, twoTabs);
+        var ultraNarrow = SplitUncached(new Rectangle(1, 0, 7, 1), threeDrives, PaneSide.Left, twoTabs);
         ultraNarrow.DriveBounds.Should().Be(Rectangle.Empty);
         ultraNarrow.TabBounds.Should().Be(new Rectangle(1, 0, 7, 1));
 
@@ -114,5 +114,11 @@ public class PaneLayoutTests
         var afterChange = TopBarLayout.Split(wideBounds, tenDrives, PaneSide.Left, updatedTabs, ref cache);
         cache.Version.Should().Be(2);
         afterChange.TabBounds.Width.Should().Be(3);
+    }
+
+    private static SideTopBarLayout SplitUncached(Rectangle bounds, DriveBarState driveState, PaneSide side, PaneTabStrip tabs)
+    {
+        var cache = (Version: -1L, Limit: -1, Width: 0);
+        return TopBarLayout.Split(bounds, driveState, side, tabs, ref cache);
     }
 }

@@ -9,16 +9,6 @@ internal static class TopBarLayout
         Rectangle sideBounds,
         DriveBarState driveState,
         PaneSide side,
-        PaneTabStrip tabs)
-    {
-        var cache = (-1L, -1, 0);
-        return Split(sideBounds, driveState, side, tabs, ref cache);
-    }
-
-    public static SideTopBarLayout Split(
-        Rectangle sideBounds,
-        DriveBarState driveState,
-        PaneSide side,
         PaneTabStrip tabs,
         ref (long Version, int Limit, int Width) tabWidthCache)
     {

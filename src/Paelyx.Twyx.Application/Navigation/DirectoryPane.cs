@@ -360,8 +360,12 @@ public sealed class DirectoryPane
             _deferredCompletions.Clear();
             if (_filter.IsActive)
             {
-                if (_viewport.Cursor is int matchIndex)
-                    _viewport.EnsureVisibleWithContext(matchIndex, _projection.Count, CurrentEntryRows(), _projection);
+                var entryRows = CurrentEntryRows();
+                if (_viewport.Cursor is int matchIndex &&
+                    !(_projection.MatchCount > 0 && _projection.IsEligible(matchIndex) && IsValidVisibleWindow(matchIndex, _projection.Count, entryRows)))
+                {
+                    _viewport.EnsureVisibleWithContext(matchIndex, _projection.Count, entryRows, _projection);
+                }
             }
             else if (_viewport.ParentSelected && HasParent)
                 _viewport.EnsureParentSelected();
@@ -773,13 +777,9 @@ public sealed class DirectoryPane
         {
             var entryRows = EffectiveEntryRows(rows, hasParent: false, hasFilterBar: true);
             if (_projection.MatchCount > 0 &&
-                entryRows > 0 &&
                 _viewport.Cursor is int cursor &&
                 _projection.IsEligible(cursor) &&
-                cursor >= _viewport.Top &&
-                cursor < _viewport.Top + entryRows &&
-                _viewport.Top >= 0 &&
-                _viewport.Top <= Math.Max(0, _projection.Count - entryRows))
+                IsValidVisibleWindow(cursor, _projection.Count, entryRows))
             {
                 return;
             }
@@ -789,18 +789,19 @@ public sealed class DirectoryPane
             _viewport.Cursor is int cursor)
         {
             var entryRows = EffectiveEntryRows(rows, HasParent);
-            if (entryRows > 0 &&
-                cursor >= _viewport.Top &&
-                cursor < _viewport.Top + entryRows &&
-                _viewport.Top >= 0 &&
-                _viewport.Top <= Math.Max(0, EntryCount - entryRows))
-            {
+            if (IsValidVisibleWindow(cursor, EntryCount, entryRows))
                 return;
-            }
         }
 
         EnsureVisible(rows);
     }
+
+    private bool IsValidVisibleWindow(int cursor, int entryCount, int entryRows) =>
+        entryRows > 0 &&
+        cursor >= _viewport.Top &&
+        cursor < _viewport.Top + entryRows &&
+        _viewport.Top >= 0 &&
+        _viewport.Top <= Math.Max(0, entryCount - entryRows);
 
     internal void EnsureVisible(int rows)
     {

@@ -1037,6 +1037,81 @@ public sealed class PaneTabsTests
         tab2.EntryAt(0).Entry.Name.Should().Be("b.txt");
     }
 
+    [Fact]
+    public async Task GoToTabHome_FailurePreservesFilterCursorAndTopWhenMatchRemainsVisible()
+    {
+        var failHome = false;
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"C:\sample", (path, _) =>
+        {
+            if (path == @"C:\sample" && failHome)
+                return DirectoryListing.Failure(DirectoryReadError.AccessDenied);
+
+            return path switch
+            {
+                @"C:\sample" => new DirectoryListing([new("sub", true)]),
+                @"C:\sample\sub" => new DirectoryListing([new("a1", true), new("a2", true), new("a3", true), new("b", true)]),
+                @"C:\sample\sub\b" => new DirectoryListing([new("a4", false), new("a5", false), new("a6", false), new("a7", false), new("a8", false)]),
+                _ => new DirectoryListing([])
+            };
+        });
+        session.Resize(5); // 5 content rows -> 4 entry rows under active filter bar
+        await session.StartAsync(posted.Add, () => { });
+        Drain(posted);
+
+        await session.ExecuteAsync(PinTab);
+        var tab = session.Left;
+        await session.ExecuteAsync(Down); // sub
+        await session.ExecuteAsync(Open);
+        Drain(posted);
+        await session.ExecuteAsync(End); // b
+        await session.ExecuteAsync(Expand);
+        Drain(posted);
+
+        session.AppendFilterText("a");
+        await session.ExecuteAsync(Home); // cursor = 0 (a1)
+        await session.ExecuteAsync(PageDown);
+        tab.Cursor.Should().Be(4); // a4 inside context b
+        tab.Top.Should().Be(4);
+
+        failHome = true;
+        await session.ExecuteAsync(GoToTabHome);
+        Drain(posted);
+
+        tab.Path.Should().Be(@"C:\sample\sub");
+        tab.OpenError.Should().Be(DirectoryReadError.AccessDenied);
+        tab.IsFilterActive.Should().BeTrue();
+        tab.Cursor.Should().Be(4);
+        tab.Top.Should().Be(4);
+    }
+
+    [Fact]
+    public void CloseTab_CancelsPendingTreeSortRequestAndIgnoresLateCompletion()
+    {
+        var nav = new DirectoryNavigation(@"C:\work");
+        nav.InitialRead.Complete(new DirectoryListing([new("a.txt", false, SizeBytes: 10), new("b.txt", false, SizeBytes: 100)]));
+
+        nav.Execute(PinTab, 10);
+        var tab1 = nav.Left;
+        var tab1Sort = tab1.Sort;
+
+        var tab2Read = nav.Execute(PinTab, 10).ReadRequest!;
+        var tab2 = nav.Left;
+        tab2.SetBackgroundEnqueuers(_ => { }, _ => { }, _ => { });
+        tab2Read.Complete(new DirectoryListing([new("a.txt", false, SizeBytes: 10), new("b.txt", false, SizeBytes: 100)]));
+
+        var sortRequest = tab2.ChangeSort(PaneSortColumn.Size)!;
+        sortRequest.IsCancelled.Should().BeFalse();
+
+        nav.Execute(CloseTab, 10);
+
+        sortRequest.IsCancelled.Should().BeTrue();
+        sortRequest.Complete([]).Should().BeFalse();
+        nav.Left.Should().BeSameAs(tab1);
+        tab1.Sort.Should().Be(tab1Sort);
+        tab1.EntryAt(0).Entry.Name.Should().Be("a.txt");
+    }
+
     private static void Drain(Queue<Action> pending)
     {
         while (pending.Count > 0)
