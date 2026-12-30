@@ -1000,7 +1000,7 @@ public class MainWindowTests : IDisposable
         using var session = new NavigationSession(@"C:\files", (path, _) => fs[path]);
         using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = _app };
         var driver = _app.Driver!;
-        driver.SetScreenSize(240, 12);
+        driver.SetScreenSize(280, 12);
         window.Frame = driver.Screen;
         window.Layout();
 
@@ -1012,7 +1012,7 @@ public class MainWindowTests : IDisposable
         {
             window.SetClipToScreen();
             window.Draw();
-            return string.Concat(Enumerable.Range(0, 240).Select(x => Buffer.Contents![11, x].Grapheme));
+            return string.Concat(Enumerable.Range(0, 280).Select(x => Buffer.Contents![11, x].Grapheme));
         }
 
         HintsRow().Should().Contain("Space Mark").And.NotContain("Clear filter");
@@ -1257,6 +1257,147 @@ public class MainWindowTests : IDisposable
             _posted.Dequeue()();
     }
 
+    [Fact]
+    public async Task Draw_PinnedTabsShareDriveBarRowPreserveVerticalHeightAndUsePartialUpdates()
+    {
+        await Prepare(Listing(25), width: 80, height: 12);
+
+        string Row(int y) =>
+            string.Concat(Enumerable.Range(0, 80).Select(x => Buffer.Contents![y, x].Grapheme));
+
+        // Top border stays at y=1 across both sides (8 content rows each).
+        Row(1)[0].Should().Be('┌');
+        Row(1)[39].Should().Be('┬');
+        Row(1)[79].Should().Be('┐');
+
+        // First pin on Left: shares row 0 with drive bar (│ separator), keeps pane height untouched,
+        // and updates ONLY Left's top bar row (y=0) via partial redraw!
+        await _session.ExecuteAsync(End); // cursor = 24, Top = 25 - 7 = 18
+        CompareFrame();
+        await _session.ExecuteAsync(PinTab);
+        _session.Left.Top.Should().Be(18);
+        CompareFrame(new Rectangle(1, 0, 38, 1));
+
+        Row(0)[..39].Should().Contain("│ [files]");
+        Row(1)[0].Should().Be('┌');
+        Row(1)[39].Should().Be('┬');
+        Row(1)[79].Should().Be('┐');
+
+        // Second pin on Left with same path & identical versions.
+        _reads.Enqueue(Listing(25));
+        await _session.ExecuteAsync(PinTab);
+        CompleteRead();
+        Row(0)[..39].Should().Contain("│ files [files]");
+
+        // Cursor movement with tabs open still touches ONLY the old and new highlight rows (row 0 untouched!).
+        await Step(Down, new Rectangle(1, 3, 38, 2)); // entry 0 (y=3) -> entry 1 (y=4)
+
+        // Switching back to tab 0 touches ONLY Left's tab area on row 0 and Left pane (rows 1..9), leaving Right clean!
+        await _session.ExecuteAsync(PreviousTab);
+        CompareFrame(new Rectangle(14, 0, 25, 1), new Rectangle(1, 1, 38, 9));
+
+        // Pin on Right too -> Right's row 0 shows its own tab while Left keeps its tabs.
+        await _session.ExecuteAsync(SwitchPane);
+        await _session.ExecuteAsync(PinTab);
+        CompareFrame();
+        Row(0)[40..].Should().Contain("│ [files]");
+        Row(1)[39].Should().Be('┬');
+
+        // Height 5 (1 list row + drive bar + hints) STILL displays tabs inline on row 0!
+        Resize(80, 5);
+        CompareFrame();
+        Row(0)[40..].Should().Contain("[files]");
+
+        // Height 3 hides top bar (drives + tabs) while keeping tab state, then restores on resize!
+        Resize(80, 3);
+        CompareFrame();
+        _session.RightTabs.HasTabs.Should().BeTrue();
+        Resize(80, 12);
+        CompareFrame();
+        Row(0)[40..].Should().Contain("[files]");
+
+        // Closing last Right tab updates ONLY Right's row 0 via partial redraw!
+        await _session.ExecuteAsync(CloseTab);
+        CompareFrame(new Rectangle(40, 0, 39, 1));
+        Row(0)[40..].Should().NotContain("[files]");
+    }
+
+    [Fact]
+    public async Task Draw_TabBarHandlesLongUnicodeLabelsNarrowWidthsAndClearsRemnants()
+    {
+        var longFolder = "ОченьДлиннаяПапка-文字-👩‍💻-1234567890";
+        var shortFolder = "ok";
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"C:\root"] = new([new(longFolder, true), new(shortFolder, true)]),
+            [$@"C:\root\{longFolder}"] = new([new("a.txt", false)]),
+            [$@"C:\root\{shortFolder}"] = new([new("b.txt", false)])
+        };
+        using var session = new NavigationSession(@"C:\root", (path, _) => fs[path]);
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = _app };
+        using var reference = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = _app };
+
+        var driver = _app.Driver!;
+        driver.SetScreenSize(40, 10);
+        foreach (var w in new[] { window, reference })
+        {
+            w.Frame = driver.Screen;
+            w.Layout();
+        }
+
+        await session.StartAsync(_posted.Enqueue, window.NavigationChanged);
+        while (_posted.Count > 0) _posted.Dequeue()();
+
+        void VerifyParity()
+        {
+            var buffer = Buffer;
+            window.SetClipToScreen();
+            window.Draw();
+            var actual = buffer.Contents!;
+
+            buffer.ClearContents();
+            reference.SetNeedsDraw();
+            reference.SetClipToScreen();
+            reference.Draw();
+            var expected = buffer.Contents!;
+            buffer.Contents = actual;
+
+            for (var y = 0; y < buffer.Rows; y++)
+                for (var x = 0; x < buffer.Cols; x++)
+                    (actual[y, x].Grapheme, actual[y, x].Attribute).Should().Be((expected[y, x].Grapheme, expected[y, x].Attribute), $"Cell ({x}, {y})");
+        }
+
+        // Open longFolder and pin it, then pin shortFolder as tab 2, then close longFolder -> remnants cleared!
+        await session.ExecuteAsync(Open); // longFolder (first alphabetically? let's select by name)
+        while (_posted.Count > 0) _posted.Dequeue()();
+        await session.ExecuteAsync(PinTab);
+        VerifyParity();
+
+        await session.ExecuteAsync(Parent);
+        while (_posted.Count > 0) _posted.Dequeue()();
+        await session.ExecuteAsync(End); // select other folder
+        await session.ExecuteAsync(Open);
+        while (_posted.Count > 0) _posted.Dequeue()();
+        await session.ExecuteAsync(PinTab);
+        while (_posted.Count > 0) _posted.Dequeue()();
+        VerifyParity();
+
+        // Narrow window further and cycle tabs.
+        driver.SetScreenSize(18, 10);
+        foreach (var w in new[] { window, reference })
+        {
+            w.Frame = driver.Screen;
+            w.Layout();
+        }
+        VerifyParity();
+
+        await session.ExecuteAsync(PreviousTab);
+        VerifyParity();
+
+        await session.ExecuteAsync(CloseTab);
+        VerifyParity();
+    }
+
     private void CompareFrame(params Rectangle[] dirty)
     {
         var buffer = Buffer;
@@ -1274,7 +1415,7 @@ public class MainWindowTests : IDisposable
             {
                 buffer.DirtyLines[y].Should().Be(dirty.Any(r => y >= r.Top && y < r.Bottom));
                 for (var x = 0; x < buffer.Cols; x++)
-                    actual[y, x].IsDirty.Should().Be(dirty.Any(r => r.Contains(x, y)));
+                    actual[y, x].IsDirty.Should().Be(dirty.Any(r => r.Contains(x, y)), $"Cell ({x}, {y})");
             }
         }
 

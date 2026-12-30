@@ -8,7 +8,16 @@ public sealed record PaneSelectionAnchor(
 {
     // IDs increase monotonically within each pane, even across clears and root switches.
     internal long LastMarkId { get; init; } = Pane.LastMarkId;
-    internal long OtherPaneLastMarkId { get; init; } = long.MaxValue;
+    internal IReadOnlyDictionary<DirectoryPane, long>? PaneMarkLimits { get; init; }
 
-    internal long MarkLimitFor(DirectoryPane pane) => pane == Pane ? LastMarkId : OtherPaneLastMarkId;
+    internal long MarkLimitFor(DirectoryPane pane)
+    {
+        if (ReferenceEquals(pane, Pane))
+            return LastMarkId;
+
+        if (PaneMarkLimits is not null)
+            return PaneMarkLimits.TryGetValue(pane, out var limit) ? limit : 0;
+
+        return long.MaxValue;
+    }
 }

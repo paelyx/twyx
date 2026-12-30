@@ -25,5 +25,10 @@ public enum NavigationCommand
     ToggleMarkAndAdvance,
     ToggleMarkAndRetreat,
     MarkAll,
-    ClearMarks
+    ClearMarks,
+    PinTab,
+    PreviousTab,
+    NextTab,
+    GoToTabHome,
+    CloseTab
 }

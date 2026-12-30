@@ -37,9 +37,15 @@ public static class BatchMarkReconciler
         IReadOnlySet<long> clearedIds, IReadOnlySet<string> invalidated)
     {
         var source = snapshot.SourcePane;
-        var other = source == session.Left ? session.Right : session.Left;
-        var changed = source.ClearMarksByIds(clearedIds);
-        changed |= other.ReconcileInvalidatedPaths(invalidated, snapshot.Anchor.MarkLimitFor(other));
+        var changed = false;
+        foreach (var pane in session.EnumerateOpenPanes())
+        {
+            if (ReferenceEquals(pane, source))
+                changed |= pane.ClearMarksByIds(clearedIds);
+            else
+                changed |= pane.ReconcileInvalidatedPaths(invalidated, snapshot.Anchor.MarkLimitFor(pane));
+        }
+
         return changed;
     }
 }

@@ -258,6 +258,11 @@ public class SettingsPathAndResetTests : IDisposable
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByType)!.Value.Format().Should().Be("Alt+T");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByDate)!.Value.Format().Should().Be("Alt+D");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortBySize)!.Value.Format().Should().Be("Alt+S");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.PinTab)!.Value.Format().Should().Be("Alt+P");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.PreviousTab)!.Value.Format().Should().Be("Ctrl+Alt+Left");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.NextTab)!.Value.Format().Should().Be("Ctrl+Alt+Right");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.GoToTabHome)!.Value.Format().Should().Be("Alt+Home");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CloseTab)!.Value.Format().Should().Be("Alt+W");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndAdvance)!.Value.Format().Should().Be("Shift+Down");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndRetreat)!.Value.Format().Should().Be("Shift+Up");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CollapseAll)!.Value.Format().Should().Be("Shift+Left");

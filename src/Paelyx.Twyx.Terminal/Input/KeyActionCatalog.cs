@@ -111,7 +111,7 @@ public static class KeyActionCatalog
     {
         const InputContext PaneOrFilter = InputContext.Pane | InputContext.Filter;
 
-        var list = new List<KeyActionDescriptor>(92)
+        var list = new List<KeyActionDescriptor>(97)
         {
             // General
             new(KeyAction.ShowKeybindings, "showKeybindings", "Show keyboard shortcuts", InputContext.All, KeyHelpGroup.General, HintLabel: "Help", HintCompactLabel: "Help", HintShortLabel: "Help"),
@@ -142,6 +142,11 @@ public static class KeyActionCatalog
             new(KeyAction.ToggleMarkAndRetreat, "toggleMarkAndRetreat", "Toggle mark and move to previous item", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ToggleMarkAndRetreat, HintLabel: "Mark up", HintCompactLabel: "Mark↑", HintShortLabel: "Mk↑"),
             new(KeyAction.MarkAll, "markAll", "Mark all visible items", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.MarkAll),
             new(KeyAction.ClearMarks, "clearMarks", "Clear all marks", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.ClearMarks),
+            new(KeyAction.PinTab, "pinTab", "Pin current folder tab", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.PinTab, HintLabel: "Pin tab", HintCompactLabel: "Pin", HintShortLabel: "Pin"),
+            new(KeyAction.PreviousTab, "previousTab", "Switch to previous tab", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.PreviousTab, HintLabel: "Prev tab", HintCompactLabel: "Tab←", HintShortLabel: "T←"),
+            new(KeyAction.NextTab, "nextTab", "Switch to next tab", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.NextTab, HintLabel: "Next tab", HintCompactLabel: "Tab→", HintShortLabel: "T→"),
+            new(KeyAction.GoToTabHome, "goToTabHome", "Go to tab home folder", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.GoToTabHome, HintLabel: "Tab home", HintCompactLabel: "Home", HintShortLabel: "Hm"),
+            new(KeyAction.CloseTab, "closeTab", "Close active tab", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.CloseTab, HintLabel: "Close tab", HintCompactLabel: "Close", HintShortLabel: "Cls"),
             new(KeyAction.FilterBackspace, "filterBackspace", "Delete last filter character", InputContext.Filter, KeyHelpGroup.Navigation, HintLabel: "Delete char", HintCompactLabel: "Del", HintShortLabel: "Del"),
             new(KeyAction.FilterClear, "filterClear", "Clear active filter", InputContext.Filter, KeyHelpGroup.Navigation, HintLabel: "Clear filter", HintCompactLabel: "Clear", HintShortLabel: "Clr"),
 

@@ -58,6 +58,11 @@ public class KeybindingsHelpDialogTests
         entries.Where(e => e.Action == KeyAction.ShowKeybindings).Should().ContainSingle().Which.Text.Should().Contain("F4, Ctrl+H");
         entries.Where(e => e.Action == KeyAction.Quit).Should().ContainSingle().Which.Text.Should().Contain("F10");
         entries.Where(e => e.Action == KeyAction.SortByName).Should().ContainSingle().Which.Text.Should().Contain("Alt+N");
+        entries.Where(e => e.Action == KeyAction.PinTab).Should().ContainSingle().Which.Text.Should().Contain("Alt+P");
+        entries.Where(e => e.Action == KeyAction.PreviousTab).Should().ContainSingle().Which.Text.Should().Contain("Ctrl+Alt+Left");
+        entries.Where(e => e.Action == KeyAction.NextTab).Should().ContainSingle().Which.Text.Should().Contain("Ctrl+Alt+Right");
+        entries.Where(e => e.Action == KeyAction.GoToTabHome).Should().ContainSingle().Which.Text.Should().Contain("Alt+Home");
+        entries.Where(e => e.Action == KeyAction.CloseTab).Should().ContainSingle().Which.Text.Should().Contain("Alt+W");
         entries.Where(e => e.Action == KeyAction.NewFile).Should().ContainSingle().Which.Text.Should().Contain("Ctrl+N");
         entries.Where(e => e.Action == KeyAction.DialogActivate).Should().ContainSingle().Which.Text.Should().Contain("Enter, Space");
         entries.Where(e => e.Action == KeyAction.ListUp).Select(e => e.Text.Trim())

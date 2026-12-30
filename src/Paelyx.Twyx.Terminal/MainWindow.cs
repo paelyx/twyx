@@ -17,10 +17,13 @@ internal sealed class MainWindow : Runnable
     private readonly TerminalSettings _settings;
     private readonly IReadOnlySet<FileCommand> _availableCommands;
     private readonly DriveBarRenderer _driveBar;
+    private readonly TabBarRenderer _tabBar;
     private readonly DirectoryPaneRenderer _left;
     private readonly DirectoryPaneRenderer _right;
     private Cell[,]? _contents;
     private Rectangle _viewport;
+    private (long Version, int Limit, int Width) _leftTabWidth = (-1, -1, 0);
+    private (long Version, int Limit, int Width) _rightTabWidth = (-1, -1, 0);
     private bool _partialDraw;
     private bool _panesDirty;
     private bool _footerDirty;
@@ -50,8 +53,9 @@ internal sealed class MainWindow : Runnable
             ? _settings.KeyBindings.GetPrimaryGesture(InputContext.Filter, KeyAction.Refresh)?.Format()
             : null;
         _driveBar = new DriveBarRenderer(this, theme);
-        _left = new DirectoryPaneRenderer(this, navigation.Left, theme, paneRetryKeyText, filterRetryKeyText);
-        _right = new DirectoryPaneRenderer(this, navigation.Right, theme, paneRetryKeyText, filterRetryKeyText);
+        _tabBar = new TabBarRenderer(this, theme);
+        _left = new DirectoryPaneRenderer(this, theme, paneRetryKeyText, filterRetryKeyText);
+        _right = new DirectoryPaneRenderer(this, theme, paneRetryKeyText, filterRetryKeyText);
         ViewportChanged += (_, _) =>
         {
             var layout = PaneLayout.Create(Viewport, _settings.ShowKeyHints);
@@ -150,11 +154,17 @@ internal sealed class MainWindow : Runnable
 
         if (drawPanes)
         {
-            if (layout.ShowDriveBar)
-                _driveBar.Draw(layout, _navigation, full);
+            var leftTop = layout.ShowDriveBar
+                ? TopBarLayout.Split(layout.LeftDriveBounds, _navigation.DriveBar, PaneSide.Left, _navigation.LeftTabs, ref _leftTabWidth)
+                : default;
+            var rightTop = layout.ShowDriveBar
+                ? TopBarLayout.Split(layout.RightDriveBounds, _navigation.DriveBar, PaneSide.Right, _navigation.RightTabs, ref _rightTabWidth)
+                : default;
 
-            _left.Draw(layout.Left, !selectingDrive && _navigation.Active == _navigation.Left, full);
-            _right.Draw(layout.Right, !selectingDrive && _navigation.Active == _navigation.Right, full);
+            _driveBar.Draw(leftTop.DriveBounds, rightTop.DriveBounds, layout.ShowDriveBar, _navigation, full);
+            _tabBar.Draw(leftTop, rightTop, layout.ShowDriveBar, _navigation, selectingDrive, full);
+            _left.Draw(_navigation.Left, layout.Left, !selectingDrive && _navigation.ActiveSide == PaneSide.Left, full);
+            _right.Draw(_navigation.Right, layout.Right, !selectingDrive && _navigation.ActiveSide == PaneSide.Right, full);
         }
 
         if (drawFooter)

@@ -31,6 +31,11 @@ public enum KeyAction
     ToggleMarkAndRetreat,
     MarkAll,
     ClearMarks,
+    PinTab,
+    PreviousTab,
+    NextTab,
+    GoToTabHome,
+    CloseTab,
 
     // Quick filter
     FilterBackspace,

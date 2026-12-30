@@ -26,6 +26,7 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
 
     public ClipScope BeginDraw(Rectangle bounds, bool resetRows, bool clearRows = false)
     {
+        var clip = new ClipScope(view, bounds);
         if (resetRows)
         {
             var rowCount = Math.Max(0, bounds.Height - 1);
@@ -38,7 +39,7 @@ internal sealed class PaneCanvas(View view, TerminalTheme theme)
             }
         }
 
-        return new ClipScope(view, bounds);
+        return clip;
     }
 
     public void DrawHeader(Rectangle bounds, PaneHeaderLayout header, bool redrawBorder)

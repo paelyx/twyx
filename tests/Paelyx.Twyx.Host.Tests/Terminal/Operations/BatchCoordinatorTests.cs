@@ -582,7 +582,7 @@ public class BatchCoordinatorTests
         using var posted = new BlockingCollection<Action>();
         var nav = new DirectoryNavigation(@"X:\root");
         nav.InitialRead.Complete(new([new("folder", true)]));
-        nav.Execute(NavigationCommand.Expand, 10)!.Complete(
+        nav.Execute(NavigationCommand.Expand, 10).ReadRequest!.Complete(
             new([.. Enumerable.Range(1, 64).Select(n => new DirectoryEntry($"file{n}", false))]));
         nav.Execute(NavigationCommand.MarkAll, 10);
         nav.Execute(NavigationCommand.Collapse, 10);
@@ -643,7 +643,7 @@ public class BatchCoordinatorTests
     {
         var nav = new DirectoryNavigation(@"X:\root");
         nav.InitialRead.Complete(new([new("folder", true)]));
-        nav.Execute(NavigationCommand.Expand, 10)!.Complete(
+        nav.Execute(NavigationCommand.Expand, 10).ReadRequest!.Complete(
             new([.. Enumerable.Range(1, 100_000).Select(n => new DirectoryEntry($"file{n}", false))]));
         nav.Execute(NavigationCommand.MarkAll, 10);
         nav.Execute(NavigationCommand.Collapse, 10);
@@ -665,7 +665,7 @@ public class BatchCoordinatorTests
         app.Driver!.SetScreenSize(44, 22);
         var nav = new DirectoryNavigation(@"X:\root");
         nav.InitialRead.Complete(new([new("folder", true)]));
-        nav.Execute(NavigationCommand.Expand, 10)!.Complete(
+        nav.Execute(NavigationCommand.Expand, 10).ReadRequest!.Complete(
             new([.. Enumerable.Range(1, 10_000).Select(n => new DirectoryEntry($"file{n}", false))]));
         nav.Execute(NavigationCommand.MarkAll, 10);
         nav.Execute(NavigationCommand.ToggleMark, 10);
@@ -688,9 +688,9 @@ public class BatchCoordinatorTests
             dialog.SubViews.OfType<Label>().Should().Contain(label =>
                 label.Visible && label.Text.Contains("10000 hidden") && label.Frame.Bottom <= Review(dialog).Frame.Top);
             Confirm(dialog).Text.Should().StartWith("Recycle");
-            Confirm(dialog).Frame.Left.Should().BeGreaterThanOrEqualTo(0);
-            Confirm(dialog).Frame.Right.Should().BeLessThanOrEqualTo(Cancel(dialog).Frame.Left);
-            Cancel(dialog).Frame.Right.Should().BeLessThanOrEqualTo(Cancel(dialog).SuperView!.Viewport.Width);
+            Cancel(dialog).Frame.Left.Should().BeGreaterThanOrEqualTo(0);
+            Cancel(dialog).Frame.Right.Should().BeLessThanOrEqualTo(Confirm(dialog).Frame.Left);
+            Confirm(dialog).Frame.Right.Should().BeLessThanOrEqualTo(Confirm(dialog).SuperView!.Viewport.Width);
             Confirm(dialog).SetFocus();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
             if (!dialog.Confirmed)
@@ -698,6 +698,127 @@ public class BatchCoordinatorTests
         });
 
         BatchDeleteDialog.Show(app, plan, TestSettings.Default).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(FileCommand.Recycle, 80, 24, false)]
+    [InlineData(FileCommand.Recycle, 44, 16, true)]
+    [InlineData(FileCommand.DeletePermanently, 80, 24, false)]
+    [InlineData(FileCommand.DeletePermanently, 44, 16, true)]
+    public async Task BatchDeleteDialog_CancelIsLeftDefaultAndFocusedWhileRightThenEnterConfirms(
+        FileCommand command, int width, int height, bool withHiddenMarks)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(width, height);
+
+        var isRecycle = command == FileCommand.Recycle;
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"X:\root"] = new([new("folder", true), new("visible.txt", false)]),
+            [@"X:\root\folder"] = new([new("hidden.txt", false)])
+        };
+        var ops = new BatchStubOps();
+        var bin = new BatchStubRecycleBin(FileOperationResult.Success(FileOperationKind.Recycle));
+        using var session = new NavigationSession(@"X:\root", (path, _) => fs[path]);
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        session.Resize(10);
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+
+        if (withHiddenMarks)
+        {
+            await session.ExecuteAsync(NavigationCommand.Expand);
+            while (posted.TryTake(out var action)) action();
+            await session.ExecuteAsync(NavigationCommand.Down);
+            await session.ExecuteAsync(NavigationCommand.ToggleMark);
+            await session.ExecuteAsync(NavigationCommand.Collapse);
+        }
+        await session.ExecuteAsync(NavigationCommand.End);
+        await session.ExecuteAsync(NavigationCommand.ToggleMark);
+
+        var expectedPaths = withHiddenMarks
+            ? new[] { @"X:\root\folder\hidden.txt", @"X:\root\visible.txt" }
+            : [@"X:\root\visible.txt"];
+        var expectedMarks = expectedPaths.Length;
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, bin, posted.Add, footer);
+
+        // 1. Immediate Enter cancels without deleting or losing marks.
+        coordinator.HandleCommand(command);
+        posted.TryTake(out var prepEnter, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        app.Invoke(() =>
+        {
+            var dialog = (BatchDeleteDialog)app.TopRunnableView!;
+            dialog.Buttons[0].Should().BeSameAs(Cancel(dialog));
+            dialog.Buttons[1].Should().BeSameAs(Confirm(dialog));
+            dialog.DefaultAcceptView.Should().BeSameAs(Cancel(dialog));
+            Cancel(dialog).Visible.Should().BeTrue();
+            Cancel(dialog).HasFocus.Should().BeTrue();
+            Cancel(dialog).Frame.Left.Should().BeGreaterThanOrEqualTo(0);
+            Cancel(dialog).Frame.Right.Should().BeLessThanOrEqualTo(Confirm(dialog).Frame.Left);
+            Confirm(dialog).Frame.Right.Should().BeLessThanOrEqualTo(Confirm(dialog).SuperView!.Viewport.Width);
+            if (withHiddenMarks)
+                Confirm(dialog).Text.Should().MatchRegex(isRecycle ? "^Recycle.*1 hidden" : "^(Erase|Delete permanently).*1 hidden");
+            else
+                Confirm(dialog).Text.Should().Be(isRecycle ? "Move to Recycle Bin" : "Delete permanently");
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+        prepEnter!();
+        ops.DeleteCalls.Should().BeEmpty();
+        bin.Calls.Should().BeEmpty();
+        session.Active.MarkCount.Should().Be(expectedMarks);
+
+        // 2. Esc cancels without deleting or losing marks.
+        coordinator.HandleCommand(command);
+        posted.TryTake(out var prepEsc, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        app.Invoke(() => app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc)));
+        prepEsc!();
+        ops.DeleteCalls.Should().BeEmpty();
+        bin.Calls.Should().BeEmpty();
+        session.Active.MarkCount.Should().Be(expectedMarks);
+
+        // 3. Enter while review list has focus does not confirm or delete; Right from Cancel then Enter executes the chosen deletion.
+        var listEnterIgnored = false;
+        coordinator.HandleCommand(command);
+        posted.TryTake(out var prepConfirm, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        app.Invoke(() =>
+        {
+            var dialog = (BatchDeleteDialog)app.TopRunnableView!;
+            Review(dialog).SetFocus();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            listEnterIgnored = !dialog.Confirmed && dialog.IsRunning;
+
+            Cancel(dialog).SetFocus();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
+            Confirm(dialog).HasFocus.Should().BeTrue();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+        prepConfirm!();
+
+        var expectedFooter = isRecycle
+            ? expectedMarks == 1 ? "Moved 1 item to Recycle Bin" : $"Moved {expectedMarks} items to Recycle Bin"
+            : expectedMarks == 1 ? "Deleted 1 item permanently" : $"Deleted {expectedMarks} items permanently";
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (window.FooterText != expectedFooter && DateTime.UtcNow < deadline)
+        {
+            if (posted.TryTake(out var action, TimeSpan.FromMilliseconds(50)))
+                action();
+        }
+
+        listEnterIgnored.Should().BeTrue();
+        window.FooterText.Should().Be(expectedFooter);
+        if (isRecycle)
+        {
+            bin.Calls.Select(target => target.Path).Should().Equal(expectedPaths);
+            ops.DeleteCalls.Should().BeEmpty();
+        }
+        else
+        {
+            ops.DeleteCalls.Select(target => target.Path).Should().Equal(expectedPaths);
+            bin.Calls.Should().BeEmpty();
+        }
     }
 
     [Theory]
@@ -711,7 +832,7 @@ public class BatchCoordinatorTests
         using var posted = new BlockingCollection<Action>();
         var nav = new DirectoryNavigation(@"X:\root");
         nav.InitialRead.Complete(new([new("folder", true)]));
-        nav.Execute(NavigationCommand.Expand, 10)!.Complete(
+        nav.Execute(NavigationCommand.Expand, 10).ReadRequest!.Complete(
             new([.. Enumerable.Range(1, 65).Select(n => new DirectoryEntry($"file{n}", height == 14))]));
         nav.Execute(NavigationCommand.MarkAll, 10);
         nav.Execute(NavigationCommand.ToggleMark, 10);
@@ -768,7 +889,7 @@ public class BatchCoordinatorTests
         var entries = new DirectoryListing([.. Enumerable.Range(1, count).Select(i => new DirectoryEntry($"item-{i:D4}", false))]);
         nav.InitialRead.Complete(conflicts ? entries : new DirectoryListing([new("parent", true)]));
         if (!conflicts)
-            nav.Execute(NavigationCommand.Expand, 10)!.Complete(entries);
+            nav.Execute(NavigationCommand.Expand, 10).ReadRequest!.Complete(entries);
         nav.Execute(NavigationCommand.MarkAll, 10);
         var kind = conflicts ? FileOperationKind.Copy : FileOperationKind.DeletePermanently;
         var selection = new BatchSelection(kind, nav.Left.CaptureAnchor(), @"D:\out");
@@ -807,6 +928,11 @@ public class BatchCoordinatorTests
             Cancel(dialog).SetFocus();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
+            if (!conflicts)
+            {
+                dialog.MostFocused.Should().Be(dialog.SubViews.OfType<Button>().Single(button => button.Text == "Prev"));
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.CursorRight));
+            }
             dialog.MostFocused.Should().Be(dialog.SubViews.OfType<Button>().Single(button => button.Text == "Next"));
             for (var page = 0; page < selection.TotalMarkCount / 64; page++)
                 app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
@@ -988,7 +1114,7 @@ public class BatchCoordinatorTests
 
     private static TextField Field(TwyxDialog dialog) => dialog.SubViews.OfType<TextField>().Single();
     private static ListView Review(TwyxDialog dialog) => dialog.SubViews.OfType<ListView>().Single();
-    private static Button Confirm(TwyxDialog dialog) => dialog.Buttons[0];
+    private static Button Confirm(TwyxDialog dialog) => dialog.Buttons.Single(button => button.Text != "Cancel");
     private static Button Cancel(TwyxDialog dialog) => dialog.Buttons.Single(button => button.Text == "Cancel");
 
     private sealed class BatchStubOps : IFileOperations

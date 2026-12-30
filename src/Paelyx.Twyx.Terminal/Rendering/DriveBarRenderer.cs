@@ -32,17 +32,39 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
             (ReferenceEquals(Drives, other.Drives) || (Drives?.SequenceEqual(other.Drives) ?? other.Drives is null));
     }
 
-    public void Draw(PaneLayout layout, NavigationSession navigation, bool full)
+    public static int MeasureNaturalWidth(DriveBarState state)
     {
-        if (!layout.ShowDriveBar)
+        if (!state.HasLoaded)
+            return 1 + "Loading…".Length;
+        if (state.Drives.Failed)
+            return 1 + "Could not list drives".Length;
+        if (state.Drives.Drives.IsEmpty)
+            return 1 + "No drives".Length;
+
+        var count = state.Drives.Drives.Length;
+        return 1 + count * SlotWidth + (count - 1) * SlotGap;
+    }
+
+    public void Draw(
+        Rectangle leftBounds,
+        Rectangle rightBounds,
+        bool showDriveBar,
+        NavigationSession navigation,
+        bool full)
+    {
+        if (!showDriveBar)
+        {
+            _previousLeft = default;
+            _previousRight = default;
             return;
+        }
 
         var state = navigation.DriveBar;
-        var focusedSide = state.ActiveSide ?? (navigation.Active == navigation.Left ? PaneSide.Left : PaneSide.Right);
+        var focusedSide = state.ActiveSide ?? navigation.ActiveSide;
 
-        DrawSide(layout.LeftDriveBounds, state, DriveBarState.GetDriveLetter(navigation.Left.Path),
+        DrawSide(leftBounds, state, DriveBarState.GetDriveLetter(navigation.Left.Path),
             PaneSide.Left, focusedSide, full, ref _previousLeft);
-        DrawSide(layout.RightDriveBounds, state, DriveBarState.GetDriveLetter(navigation.Right.Path),
+        DrawSide(rightBounds, state, DriveBarState.GetDriveLetter(navigation.Right.Path),
             PaneSide.Right, focusedSide, full, ref _previousRight);
     }
 
@@ -56,7 +78,10 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
         ref SideSnapshot previous)
     {
         if (bounds.Width <= 0)
+        {
+            previous = default;
             return;
+        }
 
         var isActiveSide = state.ActiveSide == side;
         var selectedDrive = isActiveSide ? state.SelectedLetter : null;

@@ -28,7 +28,7 @@ internal readonly record struct PaneLayout(
         var leftWidth = available / 2;
         var rightWidth = available - leftWidth;
 
-        // Hide hints first when height is tight, then the drive bar.
+        // Hide hints first when height is tight, then the top drive/tabs bar.
         var reserveHints = showKeyHints && height >= 5;
         var reserveDriveBar = height >= 4;
         var topBorderY = reserveDriveBar ? 1 : 0;

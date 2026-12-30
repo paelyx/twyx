@@ -14,7 +14,8 @@ public sealed class DirectoryPane
     private readonly PaneProjection _projection = new();
     private readonly PaneFilterState _filter = new();
     private readonly PaneMarks _marks = new();
-    private readonly DirectoryReadRequest _initialRead;
+    private readonly DirectoryReadRequest? _initialRead;
+    private bool _closed;
     private int? _lastSingleToggledRow;
     private long _lastSingleToggledMarkVersion = -1;
     private long _cachedTreeMarkVersion = -1;
@@ -46,6 +47,40 @@ public sealed class DirectoryPane
         _initialRead = initialRead;
         _pendingRead = initialRead;
         SetPath(initialRead.Path);
+    }
+
+    private DirectoryPane(string path, PaneSort initialSort, int rows)
+    {
+        Sort = initialSort;
+        _appliedSort = initialSort;
+        if (rows > 0)
+            _viewport.ContentRows = rows;
+        SetPath(path);
+    }
+
+    internal static DirectoryPane CreateForTab(string path, PaneSort initialSort, int rows, out DirectoryReadRequest readRequest)
+    {
+        var pane = new DirectoryPane(path, initialSort, rows);
+        readRequest = new DirectoryReadRequest(path, initialSort, pane.Complete);
+        pane._pendingRead = readRequest;
+        return pane;
+    }
+
+    internal void Close()
+    {
+        if (_closed)
+            return;
+
+        _closed = true;
+        CancelTransition();
+        CancelPendingSort();
+        CancelPendingFallbackRead();
+        _tree?.CancelAllPendingReads();
+        _deferredCompletions.Clear();
+        _deferredRefreshes.Clear();
+        _enqueueFollowUp = null;
+        _enqueueTreeSort = null;
+        _enqueueListingSort = null;
     }
 
     public string Path { get; private set; } = "";
@@ -209,7 +244,7 @@ public sealed class DirectoryPane
 
     internal bool ClearMarksByIds(IReadOnlySet<long> markIds)
     {
-        if (!_marks.RemoveByIds(markIds))
+        if (_closed || !_marks.RemoveByIds(markIds))
             return false;
 
         if (_marks.IsEmpty)
@@ -220,7 +255,7 @@ public sealed class DirectoryPane
 
     internal bool ReconcileInvalidatedPaths(IReadOnlySet<string> paths, long lastId)
     {
-        if (!_marks.RemoveInvalidatedSubtrees(paths, lastId))
+        if (_closed || !_marks.RemoveInvalidatedSubtrees(paths, lastId))
             return false;
 
         if (_marks.IsEmpty)
@@ -290,7 +325,7 @@ public sealed class DirectoryPane
 
     internal bool Complete(DirectoryReadRequest request, DirectoryListing listing, PaneSort sortedWith)
     {
-        if (_pendingRead != request)
+        if (_closed || _pendingRead != request)
             return false;
 
         if (listing.Error is null && sortedWith != Sort)
@@ -325,8 +360,12 @@ public sealed class DirectoryPane
             _deferredCompletions.Clear();
             if (_filter.IsActive)
             {
-                if (_viewport.Cursor is int matchIndex)
-                    _viewport.EnsureVisibleWithContext(matchIndex, _projection.Count, CurrentEntryRows(), _projection);
+                var entryRows = CurrentEntryRows();
+                if (_viewport.Cursor is int matchIndex &&
+                    !(_projection.MatchCount > 0 && _projection.IsEligible(matchIndex) && IsValidVisibleWindow(matchIndex, _projection.Count, entryRows)))
+                {
+                    _viewport.EnsureVisibleWithContext(matchIndex, _projection.Count, entryRows, _projection);
+                }
             }
             else if (_viewport.ParentSelected && HasParent)
                 _viewport.EnsureParentSelected();
@@ -362,6 +401,9 @@ public sealed class DirectoryPane
 
     internal void ApplyPath(string path, DirectoryListing listing, int? fileIndex)
     {
+        if (_closed)
+            return;
+
         CancelTransition();
         ReplaceTree(path, listing, Sort, clearOpenError: true);
         if (fileIndex is int index)
@@ -539,7 +581,7 @@ public sealed class DirectoryPane
 
     internal bool ApplyPathRewrites(PathRewriteIndex index, long lastId = long.MaxValue)
     {
-        if (_pendingRead is not null || _tree is null || index.Renames.Count == 0)
+        if (_closed || _pendingRead is not null || _tree is null || index.Renames.Count == 0)
             return false;
 
         var selection = SelectedEntry;
@@ -573,6 +615,9 @@ public sealed class DirectoryPane
         RefreshScope scope,
         Action<DirectoryReadRequest> enqueueFollowUp)
     {
+        if (_closed)
+            return [];
+
         _enqueueFollowUp = enqueueFollowUp;
 
         // Defer refreshes while a directory transition read is in flight so neither the new listing
@@ -617,7 +662,7 @@ public sealed class DirectoryPane
 
     internal List<DirectoryReadRequest> PrepareFullRefresh()
     {
-        if (_pendingRead is not null || _tree is null)
+        if (_closed || _pendingRead is not null || _tree is null)
             return [];
 
         OpenError = null;
@@ -713,6 +758,50 @@ public sealed class DirectoryPane
 
         return request;
     }
+
+    internal void EnsureVisibleAfterTabShow(int rows)
+    {
+        if (rows <= 0)
+            return;
+
+        if (_viewport.ContentRows != rows)
+        {
+            EnsureVisible(rows);
+            return;
+        }
+
+        if (VisibleTree is null)
+            return;
+
+        if (_filter.IsActive)
+        {
+            var entryRows = EffectiveEntryRows(rows, hasParent: false, hasFilterBar: true);
+            if (_projection.MatchCount > 0 &&
+                _viewport.Cursor is int cursor &&
+                _projection.IsEligible(cursor) &&
+                IsValidVisibleWindow(cursor, _projection.Count, entryRows))
+            {
+                return;
+            }
+        }
+        else if (!_viewport.ParentSelected &&
+            EntryCount > 0 &&
+            _viewport.Cursor is int cursor)
+        {
+            var entryRows = EffectiveEntryRows(rows, HasParent);
+            if (IsValidVisibleWindow(cursor, EntryCount, entryRows))
+                return;
+        }
+
+        EnsureVisible(rows);
+    }
+
+    private bool IsValidVisibleWindow(int cursor, int entryCount, int entryRows) =>
+        entryRows > 0 &&
+        cursor >= _viewport.Top &&
+        cursor < _viewport.Top + entryRows &&
+        _viewport.Top >= 0 &&
+        _viewport.Top <= Math.Max(0, entryCount - entryRows);
 
     internal void EnsureVisible(int rows)
     {
@@ -912,7 +1001,7 @@ public sealed class DirectoryPane
         PaneSort sortedWith,
         Action<DirectoryReadRequest> enqueueFollowUp)
     {
-        if (expectedTree != _tree || _pendingFallbackRead != request || request.IsCancelled)
+        if (_closed || expectedTree != _tree || _pendingFallbackRead != request || request.IsCancelled)
             return false;
 
         if (_pendingRead is not null)
@@ -961,7 +1050,7 @@ public sealed class DirectoryPane
         PaneSort sortedWith,
         RefreshBatch batch)
     {
-        if (tree != _tree || request.IsCancelled || !node.IsCurrentRefresh(request))
+        if (_closed || tree != _tree || request.IsCancelled || !node.IsCurrentRefresh(request))
             return false;
 
         if (_pendingRead is not null)
@@ -1210,7 +1299,7 @@ public sealed class DirectoryPane
 
     private bool ApplyTreeSort(TreeSortRequest request, IReadOnlyList<NodeSortResult> results)
     {
-        if (_pendingSort != request || request.IsCancelled)
+        if (_closed || _pendingSort != request || request.IsCancelled)
             return false;
 
         _pendingSort = null;
@@ -1525,7 +1614,7 @@ public sealed class DirectoryPane
         DirectoryListing listing,
         PaneSort sortedWith)
     {
-        if (tree != _tree || request.IsCancelled || !node.IsCurrentRequest(request))
+        if (_closed || tree != _tree || request.IsCancelled || !node.IsCurrentRequest(request))
             return false;
 
         if (_pendingRead is not null)

@@ -158,6 +158,11 @@ Reusing `Ctrl+N` to create a file in a pane and scroll down in a dialog list wor
 | `Shift+Up` | `toggleMarkAndRetreat` | Toggle the mark and move to the previous eligible row |
 | `Ctrl+A` | `markAll` | Mark eligible entries in the current view, including off-screen matches |
 | `Ctrl+Shift+A` | `clearMarks` | Clear all marks in this pane, including hidden marks |
+| `Alt+P` | `pinTab` | Pin the active pane's current directory as a tab |
+| `Ctrl+Alt+Left` | `previousTab` | Switch to the previous pinned tab in the active pane (wraps around) |
+| `Ctrl+Alt+Right` | `nextTab` | Switch to the next pinned tab in the active pane (wraps around) |
+| `Alt+Home` | `goToTabHome` | Return the selected tab to its pinned home directory |
+| `Alt+W` | `closeTab` | Close the selected tab in the active pane |
 | `Ctrl+L` | `goToPath` | Enter a folder path or locate a file without launching it |
 | `Ctrl+D` | `showFavorites` | Open the shared favorite folders list |
 | `Ctrl+Shift+D` | `addFavorite` | Add the folder under cursor (or focused file's parent, or current dir on `[..]` / empty) to favorites |
@@ -174,6 +179,7 @@ Reusing `Ctrl+N` to create a file in a pane and scroll down in a dialog list wor
 Repeat a sort command to reverse its direction. Copy, move and both deletion commands target **all marks in the active
 pane**, including hidden marks. With no marks they target the focused item. Keep the two deletion actions distinct.
 Opening an executable or script may run it.
+Each side maintains its own session-only pinned folder tabs (not saved to disk and separate from `favorites.json`). `Tab` (`switchPane`) switches between the left and right panes, while `previousTab` and `nextTab` switch tabs within the active side only. Each tab remembers its fixed home directory and label alongside its freely changing working directory, cursor, scroll position, expanded branches, filter, sort order, and marks. `goToTabHome` returns the active tab to its pinned home directory. Marks in hidden tabs do not participate in operations started from the active tab, and Copy/Move target the visible tab of the opposite side.
 `copyFullPath` and `copyName` copy one plain-text line for the focused item without quotes, escaping, trailing separators, or newlines. They ignore marks and do nothing on `[..]`, status rows, context ancestors, or empty lists.
 Some terminals (including WezTerm by default) intercept `Ctrl+Shift+C` to copy selected terminal text. Twyx keeps its default binding and normal terminal copying intact. When a terminal absorbs the shortcut, open Keyboard Shortcuts (`showKeybindings`, normally `F1`) from a pane or filter and activate `Copy path` or `Copy name`, or remap `copyName` under `keybindings`. Setting `copyFullPath` or `copyName` to `null` disables both the shortcut and its help button.
 

@@ -6,7 +6,6 @@ namespace Paelyx.Twyx.Terminal.Rendering;
 
 internal sealed class DirectoryPaneRenderer(
     View view,
-    DirectoryPane pane,
     TerminalTheme theme,
     string? paneRetryKeyText = null,
     string? filterRetryKeyText = null)
@@ -19,6 +18,8 @@ internal sealed class DirectoryPaneRenderer(
     private Snapshot _previous;
 
     private readonly record struct Snapshot(
+        DirectoryPane? Pane,
+        Rectangle Bounds,
         DirectoryListing? Listing,
         long ContentVersion,
         long ViewVersion,
@@ -42,6 +43,7 @@ internal sealed class DirectoryPaneRenderer(
         int? Highlight)
     {
         public bool TitleChanged(Snapshot other) =>
+            !ReferenceEquals(Pane, other.Pane) ||
             TitlePath != other.TitlePath ||
             OpenError != other.OpenError ||
             RefreshError != other.RefreshError ||
@@ -53,6 +55,7 @@ internal sealed class DirectoryPaneRenderer(
             (FilterInHeader && (IsLoading != other.IsLoading || FilterQuery != other.FilterQuery || FilterMatchCount != other.FilterMatchCount));
 
         public bool SameVisibleWindow(Snapshot other) =>
+            ReferenceEquals(Pane, other.Pane) &&
             Top == other.Top &&
             ContentVersion == other.ContentVersion &&
             ViewVersion == other.ViewVersion &&
@@ -61,14 +64,18 @@ internal sealed class DirectoryPaneRenderer(
             ReferenceEquals(Listing, other.Listing);
     }
 
-    public void Draw(Rectangle bounds, bool active, bool full)
+    public void Draw(DirectoryPane pane, Rectangle bounds, bool active, bool full)
     {
         if (bounds.Width < MinPaneWidth)
             return;
 
         var expectedRows = Math.Max(0, bounds.Height - 1);
-        var current = CaptureSnapshot(active, expectedRows);
+        var current = CaptureSnapshot(pane, bounds, active, expectedRows);
+        var paneChanged = !ReferenceEquals(pane, _previous.Pane);
+        var boundsChanged = bounds != _previous.Bounds;
         var resetRows = full ||
+                        paneChanged ||
+                        boundsChanged ||
                         current.HasParent != _previous.HasParent ||
                         current.IsFilterActive != _previous.IsFilterActive ||
                         _canvas.RowCapacity != expectedRows;
@@ -77,7 +84,7 @@ internal sealed class DirectoryPaneRenderer(
 
         using var _ = _canvas.BeginDraw(bounds, resetRows, clearRows: resetRows && !full);
 
-        if (bounds.Width >= MinTitleWidth && (full || current.TitleChanged(_previous)))
+        if (bounds.Width >= MinTitleWidth && (full || boundsChanged || current.TitleChanged(_previous)))
         {
             var retryKeyText = current.IsFilterActive ? filterRetryKeyText : paneRetryKeyText;
             var header = DirectoryPaneFormatter.Header(pane, bounds.Width, retryKeyText, current.FilterInHeader);
@@ -85,13 +92,15 @@ internal sealed class DirectoryPaneRenderer(
         }
 
         if (_canvas.RowCapacity > 0)
-            DrawRows(bounds, current, resetRows);
+            DrawRows(pane, bounds, current, resetRows);
 
         _previous = current;
     }
 
-    private Snapshot CaptureSnapshot(bool active, int expectedRows) =>
+    private static Snapshot CaptureSnapshot(DirectoryPane pane, Rectangle bounds, bool active, int expectedRows) =>
         new(
+            pane,
+            bounds,
             pane.VisibleListing,
             pane.ContentVersion,
             pane.ViewVersion,
@@ -114,7 +123,7 @@ internal sealed class DirectoryPaneRenderer(
             pane.Top,
             active ? pane.Cursor : null);
 
-    private void DrawRows(Rectangle bounds, Snapshot current, bool resetRows)
+    private void DrawRows(DirectoryPane pane, Rectangle bounds, Snapshot current, bool resetRows)
     {
         var layout = PaneColumnLayout.Create(bounds.Width);
         var timeZone = layout.ShowDate ? TimeZoneInfo.Local : null;
@@ -124,7 +133,7 @@ internal sealed class DirectoryPaneRenderer(
         if (current.IsFilterActive && _canvas.RowCapacity == 1)
         {
             if (current.FilterMatchCount > 0 && current.Listing is { Error: null } && pane.Cursor is int cursorIndex)
-                DrawEntry(bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, cursorIndex, row: 0, selected: current.FilterFocused);
+                DrawEntry(pane, bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, cursorIndex, row: 0, selected: current.FilterFocused);
             else if (DirectoryPaneFormatter.Status(pane) is { } status)
                 _canvas.DrawRow(bounds, row: 0, TerminalText.Clip(status, bounds.Width - 1), highlighted: false);
             else
@@ -138,7 +147,7 @@ internal sealed class DirectoryPaneRenderer(
             if (current.ParentSelected || pane.EntryCount == 0)
                 DrawParentRow(bounds, layout, selected: current.ParentHighlight);
             else
-                DrawEntry(bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, pane.Top, row: 0, selected: pane.Top == current.Highlight);
+                DrawEntry(pane, bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, pane.Top, row: 0, selected: pane.Top == current.Highlight);
             return;
         }
 
@@ -153,7 +162,7 @@ internal sealed class DirectoryPaneRenderer(
 
             if (current.MarkVersion == _previous.MarkVersion)
             {
-                MoveHighlight(bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, entryStartRow, _previous.Highlight, current.Highlight);
+                MoveHighlight(pane, bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, entryStartRow, _previous.Highlight, current.Highlight);
                 return;
             }
 
@@ -161,12 +170,12 @@ internal sealed class DirectoryPaneRenderer(
             {
                 var visibleEnd = pane.Top + entryCapacity;
                 if (toggledIndex >= pane.Top && toggledIndex < visibleEnd)
-                    DrawEntry(bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, toggledIndex, entryStartRow + (toggledIndex - pane.Top), selected: toggledIndex == current.Highlight);
+                    DrawEntry(pane, bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, toggledIndex, entryStartRow + (toggledIndex - pane.Top), selected: toggledIndex == current.Highlight);
 
                 if (_previous.Highlight is int oldIndex && oldIndex != toggledIndex && oldIndex != current.Highlight)
-                    DrawEntry(bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, oldIndex, entryStartRow + (oldIndex - pane.Top), selected: false);
+                    DrawEntry(pane, bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, oldIndex, entryStartRow + (oldIndex - pane.Top), selected: false);
                 if (current.Highlight is int nextIndex && nextIndex != toggledIndex && nextIndex != _previous.Highlight)
-                    DrawEntry(bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, nextIndex, entryStartRow + (nextIndex - pane.Top), selected: true);
+                    DrawEntry(pane, bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, nextIndex, entryStartRow + (nextIndex - pane.Top), selected: true);
                 return;
             }
 
@@ -175,7 +184,7 @@ internal sealed class DirectoryPaneRenderer(
             for (var i = 0; i < visible; i++)
             {
                 var index = pane.Top + i;
-                DrawEntry(bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, index, entryStartRow + i, selected: index == current.Highlight);
+                DrawEntry(pane, bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, index, entryStartRow + i, selected: index == current.Highlight);
             }
 
             return;
@@ -190,7 +199,7 @@ internal sealed class DirectoryPaneRenderer(
         for (var i = 0; i < visibleCount; i++)
         {
             var index = pane.Top + i;
-            DrawEntry(bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, index, entryStartRow + i, selected: index == current.Highlight);
+            DrawEntry(pane, bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, index, entryStartRow + i, selected: index == current.Highlight);
         }
 
         _canvas.ClearRowsFrom(bounds, entryStartRow + visibleCount);
@@ -214,6 +223,7 @@ internal sealed class DirectoryPaneRenderer(
     }
 
     private void MoveHighlight(
+        DirectoryPane pane,
         Rectangle bounds,
         PaneColumnLayout layout,
         TimeZoneInfo? timeZone,
@@ -227,9 +237,9 @@ internal sealed class DirectoryPaneRenderer(
             return;
 
         if (previous is int oldIndex)
-            DrawEntry(bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, oldIndex, entryStartRow + (oldIndex - pane.Top), selected: false);
+            DrawEntry(pane, bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, oldIndex, entryStartRow + (oldIndex - pane.Top), selected: false);
         if (current is int nextIndex)
-            DrawEntry(bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, nextIndex, entryStartRow + (nextIndex - pane.Top), selected: true);
+            DrawEntry(pane, bounds, layout, timeZone, ref cachedUtcMinute, ref cachedDate, nextIndex, entryStartRow + (nextIndex - pane.Top), selected: true);
     }
 
     private void DrawParentRow(Rectangle bounds, PaneColumnLayout layout, bool selected)
@@ -241,6 +251,7 @@ internal sealed class DirectoryPaneRenderer(
     }
 
     private void DrawEntry(
+        DirectoryPane pane,
         Rectangle bounds,
         PaneColumnLayout layout,
         TimeZoneInfo? timeZone,

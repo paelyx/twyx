@@ -19,7 +19,7 @@ public class DirectoryNavigationTests
 
         navigation.Active.Should().BeSameAs(navigation.Left);
         request.Path.Should().Be(data.Root);
-        navigation.Execute(Open, 5).Should().BeNull();
+        navigation.Execute(Open, 5).ReadRequest.Should().BeNull();
         navigation.Execute(SwitchPane, 5);
         request.Complete(listing);
 
@@ -42,7 +42,7 @@ public class DirectoryNavigationTests
 
         navigation.Execute(End, 1);
         navigation.Execute(PageDown, 1);
-        navigation.Execute(Open, 1).Should().BeNull();
+        navigation.Execute(Open, 1).ReadRequest.Should().BeNull();
 
         navigation.Active.ReadError.Should().Be(error);
         navigation.Active.LoadingPath.Should().BeNull();
@@ -58,7 +58,7 @@ public class DirectoryNavigationTests
         var navigation = Prepare(data);
         navigation.Execute(Down, 1);
         var selected = navigation.Active.SelectedEntry!.Value;
-        var read = navigation.Execute(Open, 1)!;
+        var read = navigation.Execute(Open, 1).ReadRequest!;
 
         selected.FullPath.Should().Be(Path.Combine("root", "dir1"));
         read.Path.Should().Be(selected.FullPath);
@@ -68,7 +68,7 @@ public class DirectoryNavigationTests
         var file = navigation.Active.SelectedEntry!.Value;
         file.FullPath.Should().Be(Path.Combine("root", "dir1", "dir0"));
         file.Entry.IsDirectory.Should().BeFalse();
-        navigation.Execute(Open, 1).Should().BeNull();
+        navigation.Execute(Open, 1).ReadRequest.Should().BeNull();
 
         navigation.Execute(SwitchPane, 1);
         navigation.Active.SelectedEntry!.Value.FullPath.Should().Be(Path.Combine("root", "dir0"));
@@ -80,9 +80,9 @@ public class DirectoryNavigationTests
     {
         var data = new Builder().WithDirectories(1);
         var navigation = Prepare(data);
-        var first = navigation.Execute(Open, 1)!;
+        var first = navigation.Execute(Open, 1).ReadRequest!;
         first.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
-        var retry = navigation.Execute(Open, 1)!;
+        var retry = navigation.Execute(Open, 1).ReadRequest!;
 
         first.Complete(new DirectoryListing([new("stale", false)]));
 
@@ -132,7 +132,7 @@ public class DirectoryNavigationTests
     {
         var data = new Builder().WithDirectories(1);
         var navigation = Prepare(data);
-        var request = navigation.Execute(Open, 1)!;
+        var request = navigation.Execute(Open, 1).ReadRequest!;
         var pending = new Queue<Action>();
         var redraws = 0;
         using var loader = new DirectoryLoader((_, _) =>
@@ -149,7 +149,7 @@ public class DirectoryNavigationTests
         redraws.Should().Be(1);
         navigation.Active.LoadingPath.Should().BeNull();
         navigation.Active.OpenError.Should().Be(DirectoryReadError.ReadFailed);
-        navigation.Execute(Open, 1)!.Path.Should().Be(request.Path);
+        navigation.Execute(Open, 1).ReadRequest!.Path.Should().Be(request.Path);
     }
 
     [Fact]
@@ -207,7 +207,7 @@ public class DirectoryNavigationTests
     {
         var data = new Builder().WithDirectories(1);
         var navigation = Prepare(data);
-        var request = navigation.Execute(Open, 1)!;
+        var request = navigation.Execute(Open, 1).ReadRequest!;
         var listing = new DirectoryListing([new("file", false)]);
         var pending = new Queue<Action>();
         var redraws = 0;
@@ -300,12 +300,12 @@ public class DirectoryNavigationTests
         navigation.Execute(SwitchPane, 5);
         navigation.Active.Position().Should().Be((11, 7));
 
-        navigation.Resize(0);
+        navigation.Resize(0, 0);
         navigation.Left.Position().Should().Be((11, 7));
-        navigation.Resize(1);
+        navigation.Resize(1, 1);
         navigation.Left.Position().Should().Be((11, 11));
         navigation.Right.Position().Should().Be((1, 1));
-        navigation.Resize(8);
+        navigation.Resize(8, 8);
         navigation.Left.Position().Should().Be((11, 4));
         navigation.Right.Position().Should().Be((1, 1));
     }
@@ -314,13 +314,13 @@ public class DirectoryNavigationTests
     public void Open_ConcurrentReadsCompleteInReverseOrderOnTheirOriginalPanes()
     {
         var navigation = Prepare(new Builder().WithDirectories(3));
-        var left = navigation.Execute(Open, 1)!;
+        var left = navigation.Execute(Open, 1).ReadRequest!;
         navigation.Execute(Down, 1);
-        navigation.Execute(Open, 1).Should().BeNull();
+        navigation.Execute(Open, 1).ReadRequest.Should().BeNull();
         navigation.Left.Cursor.Should().BeNull();
         navigation.Execute(SwitchPane, 1);
         navigation.Execute(End, 1);
-        var right = navigation.Execute(Open, 1)!;
+        var right = navigation.Execute(Open, 1).ReadRequest!;
         navigation.Execute(SwitchPane, 1);
         left.Path.Should().Be(Path.Combine("root", "dir0"));
         right.Path.Should().Be(Path.Combine("root", "dir2"));
@@ -341,7 +341,7 @@ public class DirectoryNavigationTests
         navigation.Left.Cursor.Should().BeNull();
         navigation.Left.Listing!.Entries.Should().BeEmpty();
         navigation.Right.Listing.Should().BeSameAs(rightListing);
-        navigation.Execute(Open, 1).Should().BeNull();
+        navigation.Execute(Open, 1).ReadRequest.Should().BeNull();
         navigation.Right.LoadingPath.Should().BeNull();
     }
 
@@ -354,7 +354,7 @@ public class DirectoryNavigationTests
         navigation.Execute(End, 1);
         var pane = navigation.Active;
         var selected = pane.SelectedEntry;
-        var request = navigation.Execute(Open, 1)!;
+        var request = navigation.Execute(Open, 1).ReadRequest!;
 
         pane.EntryCount.Should().Be(0);
         FluentActions.Invoking(() => pane.EntryAt(0)).Should().Throw<ArgumentOutOfRangeException>();
@@ -381,7 +381,7 @@ public class DirectoryNavigationTests
         var pane = navigation.Left;
         var listing = pane.Listing;
         navigation.Execute(End, 1);
-        var request = navigation.Execute(Open, 1)!;
+        var request = navigation.Execute(Open, 1).ReadRequest!;
 
         request.Complete(DirectoryListing.Failure(error));
         navigation.Execute(SwitchPane, 1);
@@ -392,7 +392,7 @@ public class DirectoryNavigationTests
         pane.Position().Should().Be((2, 2));
 
         navigation.Execute(SwitchPane, 1);
-        var retry = navigation.Execute(Open, 1)!;
+        var retry = navigation.Execute(Open, 1).ReadRequest!;
         pane.OpenError.Should().BeNull();
         retry.Path.Should().Be(request.Path);
         retry.Complete(new DirectoryListing([new("file", false)]));
@@ -411,7 +411,7 @@ public class DirectoryNavigationTests
             .WithExpectedPosition(0, 0);
         var navigation = Prepare(data);
 
-        navigation.Execute(Parent, 1).Should().BeNull();
+        navigation.Execute(Parent, 1).ReadRequest.Should().BeNull();
         navigation.Active.LoadingPath.Should().BeNull();
         navigation.Active.Path.Should().Be(root);
         navigation.Active.Position().Should().Be(data.Expected);
@@ -424,12 +424,12 @@ public class DirectoryNavigationTests
             .WithRoot(@"C:\Work\Child\")
             .WithPendingInitialRead();
         var navigation = Prepare(data);
-        navigation.Execute(Parent, 1).Should().BeNull();
+        navigation.Execute(Parent, 1).ReadRequest.Should().BeNull();
         navigation.InitialRead.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
 
-        var request = navigation.Execute(Parent, 1)!;
+        var request = navigation.Execute(Parent, 1).ReadRequest!;
         request.Path.Should().Be(@"C:\Work");
-        navigation.Execute(Parent, 1).Should().BeNull();
+        navigation.Execute(Parent, 1).ReadRequest.Should().BeNull();
         navigation.Execute(SwitchPane, 1);
         request.Complete(new DirectoryListing([new("alpha", true), new("child", true)]));
 
@@ -449,13 +449,13 @@ public class DirectoryNavigationTests
         var listing = navigation.Active.Listing;
         navigation.Execute(End, 1);
 
-        navigation.Execute(Parent, 1)!.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+        navigation.Execute(Parent, 1).ReadRequest!.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
         navigation.Active.OpenError.Should().Be(DirectoryReadError.AccessDenied);
         navigation.Active.Path.Should().Be(@"C:\Child");
         navigation.Active.Listing.Should().BeSameAs(listing);
         navigation.Active.Position().Should().Be((1, 1));
 
-        navigation.Execute(Parent, 1)!.Complete(new DirectoryListing([new("other", true), new("Child", false)]));
+        navigation.Execute(Parent, 1).ReadRequest!.Complete(new DirectoryListing([new("other", true), new("Child", false)]));
         navigation.Active.OpenError.Should().BeNull();
         navigation.Active.Path.Should().Be(@"C:\");
         navigation.Active.Position().Should().Be((0, 0));
