@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Paelyx.Twyx.Terminal.Rendering;
 using Paelyx.Twyx.Terminal.Runtime;
+using Terminal.Gui.Drawing;
 using Terminal.Gui.Drivers;
 using Xunit;
 
@@ -8,6 +9,87 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Rendering;
 
 public class ScreenChangesTests
 {
+    [Fact]
+    public void Filter_TracksMaskChangesEvenWhenTheTextAndAttributesStayTheSame()
+    {
+        var buffer = new OutputBufferImpl();
+        buffer.SetSize(6, 2);
+        buffer.CurrentAttribute = TerminalTheme.Default.Cursor;
+        buffer.FillRect(new(0, 0, 6, 2), ' ');
+        var changes = new ScreenChanges();
+        var first = new CursorHighlight(1, 4, 0);
+        var second = first with { Row = 1 };
+        changes.Filter(buffer, [first]);
+        ScreenChanges.NeedsOverlay(buffer, first).Should().BeTrue();
+        changes.Filter(buffer, [first]);
+        DirtyCells(buffer).Should().Be("....../......");
+
+        changes.Filter(buffer, [second]);
+        ScreenChanges.NeedsOverlay(buffer, second).Should().BeTrue();
+        DirtyCells(buffer).Should().Be(".#..#./.#..#.");
+        changes.Filter(buffer);
+        DirtyCells(buffer).Should().Be("....../.#..#.");
+
+        changes.Filter(buffer, [second]);
+        ScreenChanges.NeedsOverlay(buffer, second).Should().BeTrue();
+        buffer.ClearContents();
+        changes.Filter(buffer, [second]);
+        ScreenChanges.NeedsOverlay(buffer, second).Should().BeTrue();
+        buffer.SetSize(1, 1);
+        changes.Filter(buffer);
+        DirtyCells(buffer).Should().Be("#");
+    }
+
+    [Theory]
+    [InlineData(false, "[C:]")]
+    [InlineData(true, "\uE0B6C:\uE0B4")]
+    public void Apply_PreservesTheInactiveDriveColorAndOriginalBrackets(bool powerline, string expected)
+    {
+        var buffer = new OutputBufferImpl();
+        buffer.SetSize(4, 1);
+        var theme = TerminalTheme.Default;
+        buffer.CurrentAttribute = theme.InactiveDrive;
+        buffer.AddStr("[C:]");
+        var cells = buffer.Contents!;
+        var frame = new HighlightFrame();
+        frame.Add(new CursorHighlight(0, 3, 0, Drive: true));
+
+        frame.Apply(cells, powerline ? HighlightStyle.Powerline : HighlightStyle.Plain);
+
+        string.Concat(cells.Cast<Cell>().Select(c => c.Grapheme)).Should().Be(expected);
+        if (powerline)
+        {
+            cells[0, 0].Attribute!.Value.Foreground.Should().Be(theme.InactiveDrive.Background);
+            cells[0, 3].Attribute!.Value.Foreground.Should().Be(theme.InactiveDrive.Background);
+        }
+        frame.Restore();
+        cells[0, 0].Grapheme.Should().Be("[");
+        cells[0, 3].Grapheme.Should().Be("]");
+    }
+
+    [Theory]
+    [InlineData("*abc ", true, false)]
+    [InlineData(" abcd", false, false)]
+    [InlineData(" 文a ", true, true)]
+    public void Apply_PreservesNamesAndMarksInBothStyles(string text, bool canMask, bool canUseCaps)
+    {
+        var buffer = new OutputBufferImpl();
+        buffer.SetSize(5, 1);
+        buffer.CurrentAttribute = TerminalTheme.Default.Cursor;
+        buffer.AddStr(text);
+        var cells = buffer.Contents!;
+        var position = new CursorHighlight(0, 4, 0);
+        CursorEdges.Apply(cells, position, HighlightStyle.WezTerm).HasValue.Should().Be(canMask);
+        cells[0, 0].Grapheme.Should().Be(text[..1]);
+        cells[0, 4].Grapheme.Should().Be(text[^1..]);
+
+        var edges = CursorEdges.Apply(cells, position, HighlightStyle.Powerline);
+        edges.HasValue.Should().Be(canUseCaps);
+        edges?.Restore(cells);
+        cells[0, 0].Grapheme.Should().Be(text[..1]);
+        cells[0, 4].Grapheme.Should().Be(text[^1..]);
+    }
+
     [Theory]
     [InlineData(1, 1, ".........../.........../...........")]
     [InlineData(1, 2, ".........../.####....../.####......")]

@@ -98,6 +98,11 @@ This schema has no settings for custom file categories, fonts, backgrounds, curs
 initial sort order, startup folders, confirmation rules, macros or new commands. Explain unsupported requests
 without adding speculative properties.
 
+Twyx rounds navigation highlights when `TERM_PROGRAM` is `WezTerm` and `WT_SESSION` is empty. Other terminals use plain
+highlights by default. To override this for the next launch, set the PowerShell environment variable
+`$env:TWYX_CURSOR_STYLE = 'plain'` or use `'powerline'` if the font supports single-cell Powerline caps.
+Keep this variable out of `settings.json`. Run `Remove-Item Env:TWYX_CURSOR_STYLE` to restore automatic selection.
+
 ## Shortcut syntax and conflicts
 
 Each property under `keybindings` replaces that action's complete binding across its supported contexts.
@@ -198,6 +203,10 @@ The first `Esc` clears the filter and a second can request operation cancellatio
 
 ### Drive selector
 
+Both current drives use rounded ends when space and the terminal allow. During selection, the highlighted drive
+has rounded ends and the previous drive on that side keeps square brackets if the selection moves away.
+Plain mode shows `[C:]` for the current drive and `‹C:›` for the selected drive.
+
 | Default | Action ID | Effect |
 | --- | --- | --- |
 | `Left` | `drivePrevious` | Highlight the previous drive |
@@ -210,6 +219,9 @@ Unmodified `1`–`9` highlight a drive by its position from the left. This built
 A configured selector command on that digit takes priority.
 
 ### Dialogs
+
+Rounded highlights stay visible behind dialogs wherever the window leaves the edges uncovered.
+The highlighted action for a text field has rounded ends while typing. The underline marks a focused button.
 
 | Default | Action ID | Effect and scope |
 | --- | --- | --- |

@@ -29,6 +29,10 @@ internal sealed class GoToPathDialog : TwyxDialog
     internal TextField InputField { get; }
     internal string Message => _message.Text;
     internal string HelpText => _help.Text;
+    internal override CursorHighlight? Highlight =>
+        InputField.HasFocus && _selected < _matches.Length && (uint)(_selected - _top) < (uint)_rows.Length
+            ? CursorHighlight.Around(_rows[_selected - _top])
+            : null;
 
     internal GoToPathDialog(
         PathNavigation navigation,

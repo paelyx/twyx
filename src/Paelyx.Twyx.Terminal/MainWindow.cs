@@ -35,6 +35,13 @@ internal sealed class MainWindow : Runnable
     internal event Action? FilterStateChanged;
     internal string? FooterText { get; private set; }
     internal bool IsDriveBarVisible => PaneLayout.Create(Viewport, _settings.ShowKeyHints).ShowDriveBar;
+    internal CursorHighlight? Highlight { get; private set; }
+
+    internal void CollectHighlights(HighlightFrame frame)
+    {
+        frame.Add(Highlight);
+        _driveBar.CollectHighlights(frame);
+    }
 
     public MainWindow(
         NavigationSession navigation,
@@ -140,7 +147,11 @@ internal sealed class MainWindow : Runnable
 
         var layout = PaneLayout.Create(Viewport, _settings.ShowKeyHints);
         if (!layout.IsDrawable)
+        {
+            Highlight = null;
+            _driveBar.Clear();
             return true;
+        }
 
         var selectingDrive = layout.ShowDriveBar && _navigation.DriveBar.IsSelecting;
         var hintsContext = selectingDrive
@@ -165,6 +176,8 @@ internal sealed class MainWindow : Runnable
             _tabBar.Draw(leftTop, rightTop, layout.ShowDriveBar, _navigation, selectingDrive, full);
             _left.Draw(_navigation.Left, layout.Left, !selectingDrive && _navigation.ActiveSide == PaneSide.Left, full);
             _right.Draw(_navigation.Right, layout.Right, !selectingDrive && _navigation.ActiveSide == PaneSide.Right, full);
+            Highlight = selectingDrive ? null
+                : _navigation.ActiveSide == PaneSide.Left ? _left.Highlight : _right.Highlight;
         }
 
         if (drawFooter)

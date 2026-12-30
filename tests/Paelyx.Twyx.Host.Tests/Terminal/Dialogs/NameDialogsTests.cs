@@ -67,11 +67,20 @@ public class NameDialogsTests
             var create = dialog.Buttons[0];
             var cancel = dialog.Buttons[1];
             create.GetScheme().Normal.Should().Be(DialogTheme.Primary);
+            dialog.Highlight.Should().Be(CursorHighlight.Around(create));
+            var primaryEdges = CursorEdges.Apply(cells, dialog.Highlight!.Value, HighlightStyle.WezTerm);
+            primaryEdges.Should().NotBeNull();
+            primaryEdges!.Value.Restore(cells);
             cancel.GetScheme().Normal.Should().Be(DialogTheme.Text);
 
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
             create.HasFocus.Should().BeTrue();
             create.GetScheme().Focus.Should().Be(DialogTheme.ButtonFocus);
+            dialog.Draw();
+            var p = dialog.Highlight!.Value;
+            var edges = CursorEdges.Apply(cells, p, HighlightStyle.WezTerm);
+            edges.Should().NotBeNull();
+            edges!.Value.Restore(cells);
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
             cancel.HasFocus.Should().BeTrue();
             cancel.GetScheme().Focus.Should().Be(DialogTheme.ButtonFocus);

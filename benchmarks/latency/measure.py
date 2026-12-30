@@ -87,6 +87,12 @@ def series(baseline, quit_key="auto", baseline_quit_key="auto", mixed=False):
                     for exe in ("wezterm", "yazi", "dotnet", "pwsh") if exe != "yazi" or not mixed}
         if mixed:
             versions["mixed_names"] = names
+            rounded = not os.environ.get("TWYX_CURSOR_STYLE") and not os.environ.get("WT_SESSION")
+            versions["expected_drive_masks"] = {"twyx": rounded}
+            if baseline:
+                # Before HighlightFrame, only the file row could have masks on Tab.
+                terminal = baseline.with_name("Paelyx.Twyx.Terminal.dll")
+                versions["expected_drive_masks"]["baseline"] = rounded and b"HighlightFrame" in terminal.read_bytes()
         versions["commit"] = sp.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         versions["terminal_sha256"] = {
             app: hashlib.sha256(Path(exe).with_name("Paelyx.Twyx.Terminal.dll").read_bytes()).hexdigest()

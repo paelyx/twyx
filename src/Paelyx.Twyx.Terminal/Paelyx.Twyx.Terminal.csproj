@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <EmbeddedResource Include="Rendering/*Edge*.png" />
     <ProjectReference Include="../Paelyx.Twyx.Application/Paelyx.Twyx.Application.csproj" />
     <InternalsVisibleTo Include="Paelyx.Twyx.Host.Tests" />
   </ItemGroup>

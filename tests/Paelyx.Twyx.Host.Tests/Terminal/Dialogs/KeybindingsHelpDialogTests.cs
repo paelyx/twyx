@@ -199,6 +199,11 @@ public class KeybindingsHelpDialogTests
 
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.G));
             selectedAfterEnd = ListOf(dialog).SelectedItem!.Value;
+            dialog.Draw();
+            var list = ListOf(dialog);
+            var bounds = list.ViewportToScreen();
+            dialog.Highlight.Should().Be(new CursorHighlight(bounds.Left - 1, bounds.Right,
+                bounds.Top + selectedAfterEnd - list.Viewport.Top, Dialog: true));
 
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.K));
             ListOf(dialog).SelectedItem.Should().Be(selectedAfterEnd - 1);
@@ -268,9 +273,10 @@ public class KeybindingsHelpDialogTests
 
         app.Iteration += (_, _) =>
         {
-            if (app.TopRunnableView is not KeybindingsHelpDialog)
+            if (app.TopRunnableView is not KeybindingsHelpDialog help)
                 return;
             sawHelp = true;
+            help.Highlight.Should().NotBeNull();
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
         };
 
@@ -283,6 +289,7 @@ public class KeybindingsHelpDialogTests
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.F1));
 
             // Focus, text, and selection are restored cleanly after closing Help
+            rename.Highlight.Should().Be(CursorHighlight.Around(rename.Buttons[0]));
             rename.InputField.HasFocus.Should().BeTrue();
             rename.InputField.Text.Should().Be("report.txt");
             rename.InputField.SelectedText.Should().Be("report");

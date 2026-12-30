@@ -20,6 +20,7 @@ internal abstract class TwyxDialog : Dialog
 
     private readonly FillPair _frameFill;
     private List<(int Row, string Text)> _messageCaptions = [];
+    private Button? _primaryButton;
     private int _nestedModalDepth;
     private bool _closeRequested;
 
@@ -29,6 +30,15 @@ internal abstract class TwyxDialog : Dialog
     protected virtual bool AllowHelpDialog => true;
     protected virtual bool AllowListCloseConfirm => true;
     protected bool IsNestedModalOpen => _nestedModalDepth > 0;
+
+    internal virtual CursorHighlight? Highlight => MostFocused switch
+    {
+        DialogListView { HasFocus: true, SelectedItem: int index } list when index >= 0 && index < list.Source?.Count
+            => CursorHighlight.Around(list, index - list.Viewport.Top),
+        Button { HasFocus: true, Enabled: true } button => CursorHighlight.Around(button),
+        TextField { HasFocus: true } when _primaryButton is { Enabled: true } primary => CursorHighlight.Around(primary),
+        _ => null
+    };
 
     protected TwyxDialog(
         string title,
@@ -184,6 +194,7 @@ internal abstract class TwyxDialog : Dialog
 
         void UpdateStyle()
         {
+            _primaryButton = submitField.HasFocus ? button : null;
             button.SetScheme(submitField.HasFocus ? DialogTheme.PrimaryButton : DialogTheme.Button);
             button.SetNeedsDraw();
         }

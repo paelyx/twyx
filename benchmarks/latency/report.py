@@ -1,10 +1,34 @@
 """Parse the controlled 293 x 69 fixture. Fail closed on unknown output formats."""
 from collections import defaultdict
+import base64
 import json
 from pathlib import Path
 import re
 import statistics
 import sys
+
+
+def edge_mask(side):
+    assets = Path(__file__).resolve().parents[2] / "src/Paelyx.Twyx.Terminal/Rendering"
+    png = base64.b64encode((assets / f"Edge{side}.png").read_bytes()).decode("ascii")
+    return f"\033]1337;File=inline=1;width=1;height=1;preserveAspectRatio=0:{png}\007"
+
+
+LEFT_MASK, RIGHT_MASK = edge_mask("Left"), edge_mask("Right")
+ROUNDED_DRIVE = re.compile(r"\033\[1;(\d+)H(?:\033\[[0-9;]*m)+ [A-Z]: ")
+TAB_FRAMES = range(40, 60)
+
+
+def check_edges(body, row, left, expected):
+    # Only the exact pair on the selected row may follow the text frame.
+    # The recorded size and end timestamp still include both images.
+    suffix = f"\0337\033[{row};{left}H{LEFT_MASK}\033[{row};{left+144}H{RIGHT_MASK}\0338"
+    if expected:
+        require(body.endswith(suffix), f"Missing or misplaced masks at {row},{left}")
+        body = body[:-len(suffix)]
+    require("\033]1337;" not in body and "\0337" not in body and "\0338" not in body,
+            "Unexpected cursor image or saved cursor")
+    return body
 
 
 def require(test, message):
@@ -101,6 +125,7 @@ def recorded_frames(path, markers, expected_list_rows):
 def frames(path, keys, markers, expected_list_rows=None):
     recorded, list_rows, first_entry_row, last_entry_row = recorded_frames(path, markers, expected_list_rows)
     yazi = path.name.startswith("yazi")
+    masked = any(LEFT_MASK in body for _, body, _ in recorded)
     pos = 1
     updates = []
     for when, body, size in recorded:
@@ -128,7 +153,7 @@ def frames(path, keys, markers, expected_list_rows=None):
             row = col = None
             bg = None
             match = []
-            for part in re.split(r"(\033\[[0-9;]*[Hm])", body):
+            for part in re.split(r"(\033\[[0-9;]*[Hm])", body.partition("\0337")[0]):
                 if not part:
                     continue
                 if part.startswith("\033[") and part.endswith("H"):
@@ -153,6 +178,7 @@ def frames(path, keys, markers, expected_list_rows=None):
                         col += len(part)
             require(len(match) == 1, f"Unknown Twyx update {body[:100]!r}")
             matched_row, matched_col, prefix, digits = match[0]
+            check_edges(body, matched_row, 2, masked and bool(prefix))
             if not prefix:
                 # The last row stays selected while the list scrolls.
                 require(matched_row == last_entry_row and matched_col == 12 - len(digits),
@@ -184,16 +210,38 @@ def mixed_cells(body):
                 col += 1
 
 
-def examine_mixed(path, expected_rows, names, reference):
+def check_drive_masks(body, expected):
+    # Tab recolors both drive slots. The older build keeps square brackets.
+    # Accept only two exact masks at the matching four-cell slots.
+    slots = ROUNDED_DRIVE.findall(body)
+    if not expected:
+        require(not slots, "Unexpected rounded drives")
+        return body, []
+    require(len(slots) == 2, "Expected two rounded drives")
+    suffix = ""
+    columns = list(map(int, slots))
+    for col, offset in zip(columns, (0, 146)):
+        require(3 <= col - offset <= 144 and (col - offset - 3) % 5 == 0,
+                f"Unexpected drive column {col}")
+        suffix += f"\0337\033[1;{col}H{LEFT_MASK}\033[1;{col+3}H{RIGHT_MASK}\0338"
+    require(body.endswith(suffix), "Missing or misplaced drive masks")
+    return body[:-len(suffix)], columns
+
+
+def examine_mixed(path, expected_rows, names, reference, expected_drive_masks=None):
     data = json.loads(path.with_suffix(".json").read_text())
     recorded, rows, first_entry_row, last_entry_row = recorded_frames(path, data["markers"], expected_rows)
     require(data["exit"] == 0 and len(recorded) == len(data["keys"]) == 165, "Incomplete mixed run")
     metrics = defaultdict(list)
     selected = {}
+    masked = any(LEFT_MASK in body for _, body, _ in recorded)
+    if expected_drive_masks is None:
+        # Legacy casts have no declared drive style. Infer it once for all Tab frames.
+        expected_drive_masks = any(ROUNDED_DRIVE.search(recorded[i][1]) for i in TAB_FRAMES)
     left_index = 0
     right = False
     for i, ((when, body, size), key) in enumerate(zip(recorded, data["keys"])):
-        tab = 40 <= i < 60
+        tab = i in TAB_FRAMES
         if tab:
             right = not right
         else:
@@ -201,7 +249,15 @@ def examine_mixed(path, expected_rows, names, reference):
         index = 0 if right else left_index
         row = min(first_entry_row + index, last_entry_row)
         x = 149 if right else 3
+        body, drives = check_drive_masks(body, expected_drive_masks) if tab else (body, [])
+        body = check_edges(body, row, x-1, masked and index < rows)
         cells = list(mixed_cells(body))
+        if drives:
+            # Compare the same underlying text, positions and colors after
+            # verifying the replacement of the brackets by the masked spaces.
+            brackets = {pos: char for start in drives for pos, char in ((start, "["), (start+3, "]"))}
+            cells = [(y, col, fg, bg, brackets.get(col, char) if y == 1 else char)
+                     for y, col, fg, bg, char in cells]
         if i < len(reference):
             require(cells == reference[i], f"{path.stem} frame {i+1} differs from first run")
         else:
@@ -281,7 +337,8 @@ if __name__ == "__main__":
             app = path.stem.split("-")[0]
             rows = expected_rows_map.get(app)
             if "mixed_names" in versions:
-                metrics = examine_mixed(path, rows, versions["mixed_names"], reference)
+                drive_masks = versions.get("expected_drive_masks", {}).get(app)
+                metrics = examine_mixed(path, rows, versions["mixed_names"], reference, drive_masks)
             else:
                 metrics = examine(path, rows)
             for k, values in metrics.items():

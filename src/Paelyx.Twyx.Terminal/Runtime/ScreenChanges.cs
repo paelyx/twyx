@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using Paelyx.Twyx.Terminal.Rendering;
 using Terminal.Gui.Drawing;
 using Terminal.Gui.Drivers;
 using Terminal.Gui.Text;
@@ -8,10 +10,12 @@ internal sealed class ScreenChanges
 {
     private Cell[,]? _buffer;
     private Cell[,] _previous = new Cell[0, 0];
+    private readonly List<CursorHighlight> _edges = [];
+    private readonly List<CursorHighlight> _changed = [];
 
     public void Invalidate() => _buffer = null;
 
-    public void Filter(IOutputBuffer buffer)
+    public void Filter(IOutputBuffer buffer, ReadOnlySpan<CursorHighlight> edges = default)
     {
         if (buffer.Contents is not { } cells)
         {
@@ -25,7 +29,17 @@ internal sealed class ScreenChanges
         {
             _buffer = cells;
             _previous = new Cell[buffer.Rows, buffer.Cols];
+            _edges.Clear();
         }
+
+        // A mask can appear or disappear without changing a space or its colors.
+        // Only revisit the affected rows, including margins outside dialog controls.
+        _changed.Clear();
+        var previousEdges = CollectionsMarshal.AsSpan(_edges);
+        FindChanges(previousEdges, edges);
+        FindChanges(edges, previousEdges);
+        foreach (var span in _changed)
+            buffer.DirtyLines[span.Row] = true;
 
         for (var y = 0; y < buffer.Rows; y++)
         {
@@ -51,5 +65,42 @@ internal sealed class ScreenChanges
 
             buffer.DirtyLines[y] = dirty;
         }
+
+        foreach (var span in _changed)
+            Redraw(span);
+
+        _edges.Clear();
+        foreach (var next in edges)
+        {
+            if (NeedsOverlay(buffer, next))
+                Redraw(next);
+            _edges.Add(next);
+        }
+
+        void Redraw(CursorHighlight span)
+        {
+            buffer.DirtyLines[span.Row] = true;
+            if (!span.LeftCovered)
+                cells[span.Row, span.Left].IsDirty = true;
+            if (!span.RightCovered)
+                cells[span.Row, span.Right].IsDirty = true;
+        }
     }
+
+    private void FindChanges(ReadOnlySpan<CursorHighlight> from, ReadOnlySpan<CursorHighlight> to)
+    {
+        foreach (var span in from)
+        {
+            var index = 0;
+            while (index < to.Length && !to[index].Equals(span))
+                index++;
+            if (index == to.Length)
+                _changed.Add(span);
+        }
+    }
+
+    public static bool NeedsOverlay(IOutputBuffer buffer, CursorHighlight span) =>
+        buffer.DirtyLines[span.Row] &&
+        (!span.LeftCovered && buffer.Contents![span.Row, span.Left].IsDirty ||
+         !span.RightCovered && buffer.Contents![span.Row, span.Right].IsDirty);
 }

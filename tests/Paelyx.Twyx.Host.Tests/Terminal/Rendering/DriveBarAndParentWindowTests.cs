@@ -2,14 +2,18 @@ using System.Collections.Concurrent;
 using System.Drawing;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.Host.Tests.Infrastructure;
 using Paelyx.Twyx.Terminal;
+using Paelyx.Twyx.Terminal.Dialogs;
 using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Rendering;
+using Paelyx.Twyx.Terminal.Runtime;
 using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.App;
 using Terminal.Gui.Drawing;
 using Terminal.Gui.Drivers;
+using Terminal.Gui.Input;
 using Xunit;
 using static Paelyx.Twyx.Application.Navigation.NavigationCommand;
 using Attribute = Terminal.Gui.Drawing.Attribute;
@@ -43,6 +47,55 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         _reference = new MainWindow(_session, TerminalTheme.Default, TestSettings.Default) { App = _app };
     }
 
+    [Theory]
+    [InlineData(38, false)]
+    [InlineData(16, true)]
+    public async Task CopyDialog_PreservesVisiblePaneAndDriveEdgesWhileFocusChanges(int height, bool coversRightEdge)
+    {
+        Resize(120, height);
+        await StartAndWaitForDrivesAsync();
+        using var dialog = new DestinationDialog("Copy", "Copy", @"C:\Work\src", @"D:\",
+            _ => PathProbeKind.Missing, _posted.Add, TestSettings.Default);
+
+        _app.Invoke(() =>
+        {
+            _app.LayoutAndDraw(true);
+            var initial = AppliedHighlights(Buffer.Contents!);
+            initial.Should().HaveCount(3);
+            var pane = initial.Single(p => !p.Drive);
+            var drives = initial.Where(p => p.Drive).ToArray();
+            _app.Invoke(() =>
+            {
+                dialog.InputField.HasFocus.Should().BeTrue();
+                CheckHighlights(0);
+                _app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+                dialog.Buttons[0].HasFocus.Should().BeTrue();
+                CheckHighlights(0);
+                _app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+                dialog.Buttons[1].HasFocus.Should().BeTrue();
+                CheckHighlights(1);
+                _app.RequestStop(dialog);
+            });
+
+            _app.Run(dialog);
+            _app.LayoutAndDraw(true);
+            AppliedHighlights(Buffer.Contents!).Should().Equal(initial);
+            _app.RequestStop(_window);
+
+            void CheckHighlights(int button)
+            {
+                _app.LayoutAndDraw(true);
+                AppliedHighlights(Buffer.Contents!).Should().BeEquivalentTo(new[]
+                {
+                    pane with { RightCovered = coversRightEdge }, drives[0], drives[1],
+                    CursorHighlight.Around(dialog.Buttons[button])!.Value
+                });
+            }
+        });
+
+        _app.Run(_window);
+    }
+
     [Fact]
     public async Task DriveBar_TabMovesTheBrightDriveBetweenPanesOnTheSameVolume()
     {
@@ -62,6 +115,56 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
                 new Rectangle(layout.Right.X, 3, layout.Right.Width, 1));
             AssertTextAndAttr(cells, 0, layout.Left.X + 1, "[C:]", rightActive ? theme.InactiveDrive : theme.ActiveDrive);
             AssertTextAndAttr(cells, 0, layout.Right.X + 1, "[C:]", rightActive ? theme.ActiveDrive : theme.InactiveDrive);
+        }
+    }
+
+    [Theory]
+    [InlineData(30, 10, true, true)]   // Selected drive at the transparent corner
+    [InlineData(30, 14, false, true)]  // Parent row at the same corner
+    [InlineData(30, 12, false, false)] // Parent row under the right shadow
+    [InlineData(28, 14, false, false)] // Parent row under the border
+    public async Task HelpDialog_MasksOnlyVisibleRightEdges(int width, int height, bool drive, bool visible)
+    {
+        Resize(width, height);
+        await StartAndWaitForDrivesAsync();
+        if (drive)
+        {
+            await _session.BeginDriveSelectionAsync(PaneSide.Right);
+            Drain();
+            _session.SelectDriveByPosition(3);
+        }
+        else
+        {
+            await _session.ExecuteAsync(SwitchPane);
+            await _session.ExecuteAsync(Home);
+        }
+
+        using var output = HeadlessTerminal.Create(() => new PaneOutput(HighlightStyle.WezTerm));
+        output.CollectHighlights = frame => frame.Collect(_app);
+        var mask = $"\e[{(drive ? 1 : 3)};{width - 1}H\e]1337;";
+        _app.Invoke(() =>
+        {
+            Draw().Should().Contain(mask);
+            _app.Invoke(() =>
+            {
+                var text = Draw();
+                if (visible)
+                    text.Should().Contain(mask).And.NotContain("›");
+                else
+                    text.Should().NotContain(mask);
+                _app.RequestStop();
+            });
+            KeybindingsHelpDialog.Show(_app, TestSettings.Default, new HashSet<FileCommand>());
+            Draw().Should().Contain(mask);
+            _app.RequestStop(_window);
+        });
+        _app.Run(_window);
+
+        string Draw()
+        {
+            _app.LayoutAndDraw(true);
+            output.Write(Buffer);
+            return output.GetLastOutput();
         }
     }
 
@@ -351,6 +454,27 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         ReadRowText(cells, 0, 0, 6).Should().Be(" C C: ");
     }
 
+    [Theory]
+    [InlineData(1, "C")]
+    [InlineData(2, "C:")]
+    [InlineData(3, "C:›")]
+    [InlineData(4, "‹C:›")]
+    public async Task DriveBar_PreservesTheVisiblePartOfTheSelectedToken(int width, string expected)
+    {
+        Resize(2 * width + 3, 8);
+        await StartAndWaitForDrivesAsync();
+        await _session.BeginDriveSelectionAsync(PaneSide.Left);
+        Drain();
+        DrawAndCompare();
+
+        AssertTextAndAttr(Buffer.Contents!, 0, 1, expected, TerminalTheme.Default.ActiveDrive);
+        var highlights = AppliedHighlights(Buffer.Contents!, _window);
+        if (width == 4)
+            highlights.Should().Equal(new CursorHighlight(1, 4, 0, Drive: true), new CursorHighlight(6, 9, 0, Drive: true));
+        else
+            highlights.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task DriveBar_CancelRestoresHighlightOnParentRow()
     {
@@ -623,6 +747,23 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         Drain();
     }
 
+    private CursorHighlight[] AppliedHighlights(Cell[,] cells, MainWindow? window = null)
+    {
+        var frame = new HighlightFrame();
+        try
+        {
+            if (window is null)
+                frame.Collect(_app);
+            else
+                window.CollectHighlights(frame);
+            return frame.Apply(cells, HighlightStyle.WezTerm).ToArray();
+        }
+        finally
+        {
+            frame.Restore();
+        }
+    }
+
     private void DrawAndCompare(params Rectangle[] dirty)
     {
         var buffer = Buffer;
@@ -644,12 +785,14 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
             }
         }
 
+        var partial = AppliedHighlights(actual, _window);
         buffer.ClearContents();
         _reference.SetNeedsDraw();
         _reference.SetClipToScreen();
         _reference.Draw();
         var expected = buffer.Contents!;
         buffer.Contents = actual;
+        partial.Should().Equal(AppliedHighlights(expected, _reference));
         for (var y = 0; y < buffer.Rows; y++)
             for (var x = 0; x < buffer.Cols; x++)
             {

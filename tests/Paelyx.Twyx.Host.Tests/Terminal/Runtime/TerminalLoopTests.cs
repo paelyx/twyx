@@ -105,9 +105,12 @@ public class TerminalLoopTests
     private static MainWindowKeyResolution Resolve(Key key, CommandKeyBindings bindings, bool isSelectingDrive = false) =>
         MainWindowInputResolver.Resolve(key, bindings, EmptyCommands, hasCoordinator: true, isSelectingDrive, canSelectDrive: true);
 
+    private static ConsoleComponentFactory CreateConsoleFactory(Action wake) =>
+        HeadlessTerminal.Create(() => new ConsoleComponentFactory(wake, new PaneOutput(HighlightStyle.Plain)));
+
     private static Key ProcessKey(InputRecord record)
     {
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }));
+        var factory = CreateConsoleFactory(() => { });
         using var output = factory.CreateOutput();
         var queue = new ConcurrentQueue<InputRecord>();
         var processor = factory.CreateInputProcessor(queue, new SystemTimeProvider());
@@ -126,7 +129,7 @@ public class TerminalLoopTests
         var wakes = 0;
         var queue = new ConcurrentQueue<InputRecord>();
         using var cancel = new CancellationTokenSource();
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => wakes++));
+        var factory = CreateConsoleFactory(() => wakes++);
         using var output = factory.CreateOutput();
         using var input = HeadlessTerminal.Create(factory.CreateInput);
         input.Initialize(queue);
@@ -198,7 +201,7 @@ public class TerminalLoopTests
         release.KeyEvent.bKeyDown = false;
         var batches = new Queue<InputRecord[]>([[KeyDown(VK.DOWN, repeats: 2), release], [KeyDown(VK.UP), KeyDown(VK.DOWN)]]);
         var queue = new ConcurrentQueue<InputRecord>();
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }));
+        var factory = CreateConsoleFactory(() => { });
         using var output = factory.CreateOutput();
         var processor = factory.CreateInputProcessor(queue, new SystemTimeProvider());
         var bindings = TestSettings.DefaultBindings;
@@ -282,7 +285,7 @@ public class TerminalLoopTests
     public void ConsoleKeyConverter_PreservesOemUnicodeTextForFilterRegardlessOfLayout(
         VK vk, char unicodeChar, WindowsConsole.ControlKeyState modifiers, string expected)
     {
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }));
+        var factory = CreateConsoleFactory(() => { });
         using var output = factory.CreateOutput();
         var queue = new ConcurrentQueue<InputRecord>();
         queue.Enqueue(KeyDown(vk, unicodeChar, modifiers));
@@ -300,7 +303,7 @@ public class TerminalLoopTests
     [Fact]
     public void ConsoleOutput_LeavesTheShellKeyboardModeUntouched()
     {
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }));
+        var factory = CreateConsoleFactory(() => { });
         using var output = factory.CreateOutput();
 
         output.Write(EscSeqUtils.CSI_EnableKittyKeyboardFlags(EscSeqUtils.KittyKeyboardRequestedFlags));
@@ -317,7 +320,7 @@ public class TerminalLoopTests
     {
         using var cancel = new CancellationTokenSource();
         using var ready = new AutoResetEvent(true);
-        var factory = HeadlessTerminal.Create(() => new ConsoleComponentFactory(() => { }));
+        var factory = CreateConsoleFactory(() => { });
         using var output = factory.CreateOutput();
         var queue = new ConcurrentQueue<InputRecord>();
         var processor = factory.CreateInputProcessor(queue, new SystemTimeProvider());
@@ -375,6 +378,124 @@ public class TerminalLoopTests
         var length = PaneOutput.CompactColors(input, destination);
 
         Encoding.UTF8.GetString(destination, 0, length).Should().Be(prefix + suffix);
+    }
+
+    [Fact]
+    public void Write_MasksOnlyChangedEdgesAndClearsIdenticalCellsWhenTheCursorDisappears()
+    {
+        using var output = HeadlessTerminal.Create(() => new PaneOutput(HighlightStyle.WezTerm));
+        var buffer = new OutputBufferImpl();
+        buffer.SetSize(5, 1);
+        buffer.CurrentAttribute = TerminalTheme.Default.Cursor;
+        buffer.AddStr(" abc ");
+        output.CollectHighlights = frame => frame.Add(new CursorHighlight(0, 4, 0));
+
+        output.Write(buffer);
+        var frame = output.GetLastOutput();
+        frame.Should().Contain(" abc ").And.Contain("\e7\e[1;1H\e]1337;File=")
+            .And.Contain("\a\e[1;5H\e]1337;File=").And.EndWith("\a\e8");
+        output.Write(buffer);
+        output.GetLastOutput().Should().Be(frame);
+
+        buffer.Move(0, 0);
+        buffer.AddStr("*");
+        output.Write(buffer);
+        output.GetLastOutput().Should().Contain("*").And.Contain("\e]1337;", Exactly.Twice());
+        output.CollectHighlights = null;
+        output.Write(buffer);
+        output.GetLastOutput().Should().Contain("*").And.EndWith(" ").And.NotContain("1337;");
+    }
+
+    [Theory]
+    [InlineData("WezTerm", null, " C: ", true)]
+    [InlineData("WezTerm", "plain", "‹C:›", false)]
+    [InlineData("WezTerm", "unknown", "‹C:›", false)]
+    [InlineData("Windows_Terminal", null, "‹C:›", false)]
+    [InlineData(null, null, "‹C:›", false)]
+    [InlineData(null, "powerline", "\uE0B6C:\uE0B4", false)]
+    public void Write_DecoratesTheDriveWithoutChangingItsBuffer(string? program, string? style, string text, bool masked)
+    {
+        using var output = HeadlessTerminal.Create(() => new PaneOutput(CursorEdges.Resolve(program, style)));
+        var buffer = new OutputBufferImpl();
+        buffer.SetSize(4, 1);
+        buffer.CurrentAttribute = TerminalTheme.Default.ActiveDrive;
+        buffer.AddStr("‹C:›");
+        output.CollectHighlights = frame => frame.Add(new CursorHighlight(0, 3, 0, Drive: true));
+
+        output.Write(buffer);
+
+        var frame = output.GetLastOutput();
+        frame.Contains("\e]1337;", StringComparison.Ordinal).Should().Be(masked);
+        var visible = System.Text.RegularExpressions.Regex.Replace(frame.Split("\e7")[0], @"\x1b\[[\d;]*m", "");
+        visible.Should().Be(text);
+        buffer.Contents![0, 0].Grapheme.Should().Be("‹");
+        buffer.Contents[0, 3].Grapheme.Should().Be("›");
+    }
+
+    [Fact]
+    public void Write_UpdatesOnlyChangedHighlightsAndLeavesCoveredCellsAlone()
+    {
+        using var output = HeadlessTerminal.Create(() => new PaneOutput(HighlightStyle.WezTerm));
+        var buffer = new OutputBufferImpl();
+        buffer.SetSize(9, 2);
+        buffer.CurrentAttribute = TerminalTheme.Default.ActiveDrive;
+        buffer.AddStr("[C:] ");
+        buffer.CurrentAttribute = TerminalTheme.Default.InactiveDrive;
+        buffer.AddStr("[D:]");
+        buffer.CurrentAttribute = TerminalTheme.Default.Cursor;
+        buffer.Move(0, 1);
+        buffer.AddStr(" abcdefg ");
+        var pane = new CursorHighlight(0, 8, 1);
+        output.CollectHighlights = frame =>
+        {
+            frame.Add(new CursorHighlight(0, 3, 0, Drive: true));
+            frame.Add(new CursorHighlight(5, 8, 0, Drive: true));
+            frame.Add(pane);
+        };
+
+        output.Write(buffer);
+        output.GetLastOutput().Should().Contain("\e]1337;", Exactly.Times(6))
+            .And.Contain(" C: ").And.Contain(" D: ");
+        buffer.Contents![0, 0].Grapheme.Should().Be("[");
+        buffer.Contents[0, 8].Grapheme.Should().Be("]");
+
+        pane = pane with { RightCovered = true };
+        buffer.Move(8, 1);
+        buffer.AddStr("X");
+        output.Write(buffer);
+        output.GetLastOutput().Should().Contain("X").And.Contain("\e]1337;", Exactly.Once())
+            .And.Contain("\e[2;1H\e]1337;").And.NotContain("\e[2;9H\e]1337;");
+
+        pane = pane with { RightCovered = false };
+        buffer.Move(8, 1);
+        buffer.AddStr(" ");
+        output.Write(buffer);
+        output.GetLastOutput().Should().Contain("\e]1337;", Exactly.Twice())
+            .And.Contain("\e[2;9H\e]1337;");
+    }
+
+    [Fact]
+    public void WindowsTerminal_IgnoresInheritedWezTermDetection()
+    {
+        CursorEdges.Resolve("WezTerm", null, "session").Should().Be(HighlightStyle.Plain);
+    }
+
+    [Fact]
+    public void Write_RestoresAndRetriesDriveEdgesAfterFailure()
+    {
+        using var output = HeadlessTerminal.Create(() => new PaneOutput(HighlightStyle.WezTerm));
+        var buffer = new FailingBuffer();
+        buffer.SetSize(4, 1);
+        buffer.CurrentAttribute = TerminalTheme.Default.ActiveDrive;
+        buffer.AddStr("‹D:›");
+        output.CollectHighlights = frame => frame.Add(new CursorHighlight(0, 3, 0, Drive: true));
+        buffer.FailNextWrite = true;
+
+        FluentActions.Invoking(() => output.Write(buffer)).Should().Throw<IOException>();
+        buffer.Contents![0, 0].Grapheme.Should().Be("‹");
+        buffer.Contents[0, 3].Grapheme.Should().Be("›");
+        output.Write(buffer);
+        output.GetLastOutput().Should().Contain(" D: ").And.Contain("\e]1337;", Exactly.Twice());
     }
 
     [Fact]
