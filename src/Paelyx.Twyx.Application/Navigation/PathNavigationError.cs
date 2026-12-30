@@ -4,6 +4,7 @@ public enum PathNavigationError
 {
     InvalidPath,
     NotFound,
+    NotADirectory,
     AccessDenied,
     ReadFailed,
     PaneChanged

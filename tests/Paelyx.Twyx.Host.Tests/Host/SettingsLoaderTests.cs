@@ -30,7 +30,7 @@ public class SettingsLoaderTests : IDisposable
     [InlineData(",")]
     public void Parse_OnlyUserSettingsAllowCommentsAndTrailingCommas(string extra)
     {
-        var json = SettingsLoader.ReadEmbeddedDefaults().TrimEnd()[..^1] + extra + "}";
+        var json = EmbeddedSettingsResource.ReadText().TrimEnd()[..^1] + extra + "}";
 
         SettingsParser.ParseEmbedded(json, "settings.json")
             .Warning.Should().NotBeNull();
@@ -40,7 +40,7 @@ public class SettingsLoaderTests : IDisposable
     [Fact]
     public void Load_CreatesDefaultSettingsOnFirstRunWithoutOverwritingExisting()
     {
-        var first = SettingsLoader.Load(Env());
+        var first = SettingsLoader.LoadWithConfigDirectory(Env()).Settings;
         first.Warning.Should().BeNull();
         first.ShowKeyHints.Should().BeTrue();
         first.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("F5");
@@ -65,7 +65,7 @@ public class SettingsLoaderTests : IDisposable
             }
             """);
 
-        var second = SettingsLoader.Load(Env());
+        var second = SettingsLoader.LoadWithConfigDirectory(Env()).Settings;
         second.Warning.Should().BeNull();
         second.ShowKeyHints.Should().BeFalse();
         second.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("F9");
@@ -77,7 +77,7 @@ public class SettingsLoaderTests : IDisposable
     public void Parse_MinimalConfigMatchesEmbeddedDefaultsForEveryActionAndUiOption()
     {
         var minimal = SettingsLoader.Parse("""{ "schemaVersion": 1 }""", @"C:\cfg\settings.json");
-        var embedded = SettingsLoader.DefaultSettings;
+        var embedded = TestSettings.Default;
 
         minimal.Warning.Should().BeNull();
         minimal.ShowKeyHints.Should().Be(embedded.ShowKeyHints);
@@ -178,13 +178,13 @@ public class SettingsLoaderTests : IDisposable
             Size: new(0xC6, 0xC1, 0xB8));
 
         ColorPalette.Default.Should().Be(expected);
-        SettingsLoader.DefaultSettings.Colors.Should().Be(expected);
+        TestSettings.Default.Colors.Should().Be(expected);
     }
 
     [Fact]
     public void Load_FirstRunWritesColorsAndPartialUserOverridePreservesOtherSettings()
     {
-        var first = SettingsLoader.Load(Env());
+        var first = SettingsLoader.LoadWithConfigDirectory(Env()).Settings;
         first.Warning.Should().BeNull();
         first.Colors.Should().Be(ColorPalette.Default);
 
@@ -204,7 +204,7 @@ public class SettingsLoaderTests : IDisposable
             }
             """);
 
-        var overridden = SettingsLoader.Load(Env());
+        var overridden = SettingsLoader.LoadWithConfigDirectory(Env()).Settings;
         overridden.Warning.Should().BeNull();
         overridden.ShowKeyHints.Should().BeFalse();
         overridden.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("F9");
@@ -245,7 +245,7 @@ public class SettingsLoaderTests : IDisposable
     [InlineData("size")]
     public void Parse_StrictEmbeddedRejectsMissingColorKeyOrMissingAction(string omittedColorKey)
     {
-        var embeddedJson = SettingsLoader.ReadEmbeddedDefaults();
+        var embeddedJson = EmbeddedSettingsResource.ReadText();
         var missingKeyLine = embeddedJson
             .Split('\n')
             .Where(line => !line.Contains($"\"{omittedColorKey}\":", StringComparison.Ordinal))
@@ -263,7 +263,7 @@ public class SettingsLoaderTests : IDisposable
     [Fact]
     public void Parse_StrictEmbeddedRejectsMissingKeybindingActionOrNullValue()
     {
-        var embeddedJson = SettingsLoader.ReadEmbeddedDefaults();
+        var embeddedJson = EmbeddedSettingsResource.ReadText();
         var missingAction = string.Join('\n', embeddedJson.Split('\n').Where(l => !l.Contains("\"showKeybindings\":", StringComparison.Ordinal)));
         var missingResult = SettingsParser.ParseEmbedded(missingAction, "settings.json");
         missingResult.Warning.Should().NotBeNull();
@@ -287,7 +287,7 @@ public class SettingsLoaderTests : IDisposable
         var settingsPath = Path.Combine(_overrideDir, "settings.json");
         File.WriteAllText(settingsPath, json);
 
-        var loaded = SettingsLoader.Load(Env());
+        var loaded = SettingsLoader.LoadWithConfigDirectory(Env()).Settings;
 
         loaded.Warning.Should().NotBeNull();
         loaded.Warning!.Path.Should().Be(settingsPath);
@@ -334,12 +334,22 @@ public class SettingsLoaderTests : IDisposable
         var settingsPath = Path.Combine(_overrideDir, "settings.json");
         File.WriteAllText(settingsPath, corrupt);
 
-        var loaded = SettingsLoader.Load(Env());
+        var loaded = SettingsLoader.LoadWithConfigDirectory(Env()).Settings;
 
         loaded.Warning.Should().NotBeNull();
         loaded.Warning!.Path.Should().Be(settingsPath);
         loaded.Warning.UsedDefaults.Should().BeTrue();
-        loaded.KeyBindings.Should().BeSameAs(SettingsLoader.DefaultSettings.KeyBindings);
+        foreach (var descriptor in KeyActionCatalog.All)
+        {
+            foreach (var leaf in KeyActionCatalog.LeafContexts)
+            {
+                if (!descriptor.Contexts.HasFlag(leaf))
+                    continue;
+
+                loaded.KeyBindings.GetGestures(leaf, descriptor.Action)
+                    .Should().Equal(TestSettings.Default.KeyBindings.GetGestures(leaf, descriptor.Action));
+            }
+        }
         loaded.ShowKeyHints.Should().BeTrue();
         loaded.Colors.Should().Be(ColorPalette.Default);
         File.ReadAllText(settingsPath).Should().Be(corrupt);
@@ -348,11 +358,11 @@ public class SettingsLoaderTests : IDisposable
     [Fact]
     public void Load_RejectsRelativeConfigDirOverride()
     {
-        var loaded = SettingsLoader.Load(Env("relative\\dir"));
+        var loaded = SettingsLoader.LoadWithConfigDirectory(Env("relative\\dir")).Settings;
 
         loaded.Warning.Should().NotBeNull();
         loaded.Warning!.UsedDefaults.Should().BeTrue();
-        loaded.Warning.Reason.Should().Contain(SettingsLoader.ConfigDirEnvironmentVariable);
+        loaded.Warning.Reason.Should().Contain(SettingsPathResolver.ConfigDirEnvironmentVariable);
     }
 
     [Fact]

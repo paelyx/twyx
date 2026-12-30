@@ -36,7 +36,7 @@ public class KeyBindingsTests
             }
         }
 
-        // Five revised defaults + F1 help + Ctrl+D / Ctrl+Shift+D free in Pane
+        // Five revised defaults + F1 help + favorites defaults in Pane/Filter/FavoritesList
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByName)!.Value.Format().Should().Be("Alt+N");
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByType)!.Value.Format().Should().Be("Alt+T");
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByDate)!.Value.Format().Should().Be("Alt+D");
@@ -44,8 +44,25 @@ public class KeyBindingsTests
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.NewFile)!.Value.Format().Should().Be("Ctrl+N");
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ShowKeybindings)!.Value.Format().Should().Be("F1");
 
-        bindings.TryGetAction(InputContext.Pane, new KeyGesture(KeyCode.D, Ctrl: true), out _).Should().BeFalse();
-        bindings.TryGetAction(InputContext.Pane, new KeyGesture(KeyCode.D, Ctrl: true, Shift: true), out _).Should().BeFalse();
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ShowFavorites)!.Value.Format().Should().Be("Ctrl+D");
+        bindings.GetPrimaryGesture(InputContext.Filter, KeyAction.ShowFavorites)!.Value.Format().Should().Be("Ctrl+D");
+        bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.AddFavorite)!.Value.Format().Should().Be("Ctrl+Shift+D");
+        bindings.GetPrimaryGesture(InputContext.Filter, KeyAction.AddFavorite)!.Value.Format().Should().Be("Ctrl+Shift+D");
+        bindings.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.OpenFavorite)!.Value.Format().Should().Be("Enter");
+        bindings.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.RenameFavorite)!.Value.Format().Should().Be("F2");
+        bindings.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.RemoveFavorite)!.Value.Format().Should().Be("Del");
+        bindings.GetGestures(InputContext.FavoritesList, KeyAction.ListClose).Should().BeEmpty();
+        bindings.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.ShowFullPath)!.Value.Format().Should().Be("F3");
+        bindings.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.DialogNextControl)!.Value.Format().Should().Be("Tab");
+        bindings.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.DialogPreviousControl)!.Value.Format().Should().Be("Shift+Tab");
+        bindings.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.DialogCancel)!.Value.Format().Should().Be("Esc");
+        bindings.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.ShowKeybindings)!.Value.Format().Should().Be("F1");
+        bindings.TryGetAction(InputContext.DriveSelector, new KeyGesture(KeyCode.D, Ctrl: true), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.DriveSelector, new KeyGesture(KeyCode.D, Ctrl: true, Shift: true), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.DialogTextField, new KeyGesture(KeyCode.D, Ctrl: true), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.DialogTextField, new KeyGesture(KeyCode.D, Ctrl: true, Shift: true), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.GoToPath, new KeyGesture(KeyCode.D, Ctrl: true), out _).Should().BeFalse();
+        bindings.TryGetAction(InputContext.FavoritesList, new KeyGesture(KeyCode.D, Ctrl: true), out _).Should().BeFalse();
 
         // Preserved file operation defaults (verify both primary gesture and dispatched FileCommand)
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Rename)!.Value.Format().Should().Be("F2");
@@ -292,10 +309,13 @@ public class KeyBindingsTests
                 .Should().Be(!isAccept, $"native TextField binding {gesture.Format()} ({string.Join(", ", binding.Commands)})");
         }
 
-        // Ctrl+D is free in Pane even though it is reserved in TextField contexts
+        // Explicit user binding copy: Ctrl+D wins over inherited showFavorites in Pane and Filter with a warning
         var bindings = TestSettings.WithKeybindings("""{ "copy": "Ctrl+D" }""", out var warning);
-        warning.Should().BeNull();
+        warning.Should().NotBeNull();
+        warning!.Reason.Should().ContainAll("Pane", "Filter", "Ctrl+D", "copy", "showFavorites", "--reset-keybindings");
         bindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("Ctrl+D");
+        bindings.GetGestures(InputContext.Pane, KeyAction.ShowFavorites).Should().BeEmpty();
+        bindings.GetGestures(InputContext.Filter, KeyAction.ShowFavorites).Should().BeEmpty();
     }
 
     [Fact]
@@ -502,5 +522,51 @@ public class KeyBindingsTests
             key3, boundInPane, AllFileCommands, hasCoordinator: true, isSelectingDrive: true, canSelectDrive: true);
         unaffectedSelector.Kind.Should().Be(MainWindowResolutionKind.SelectDriveByPosition);
         unaffectedSelector.DrivePosition.Should().Be(3);
+    }
+
+    [Fact]
+    public void Build_FavoritesActionsSupportInheritanceRemapArrayDisableConflictsAndPreserveTextFieldProtection()
+    {
+        // Legacy config omitting favorites keys inherits defaults cleanly while keeping Alt+D for SortByDate
+        var legacy = TestSettings.WithKeybindings("""{ "copy": "F5" }""", out var legacyWarning);
+        legacyWarning.Should().BeNull();
+        legacy.GetPrimaryGesture(InputContext.Pane, KeyAction.ShowFavorites)!.Value.Format().Should().Be("Ctrl+D");
+        legacy.GetPrimaryGesture(InputContext.Pane, KeyAction.AddFavorite)!.Value.Format().Should().Be("Ctrl+Shift+D");
+        legacy.GetPrimaryGesture(InputContext.Pane, KeyAction.SortByDate)!.Value.Format().Should().Be("Alt+D");
+        legacy.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.OpenFavorite)!.Value.Format().Should().Be("Enter");
+        legacy.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.RenameFavorite)!.Value.Format().Should().Be("F2");
+        legacy.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.RemoveFavorite)!.Value.Format().Should().Be("Del");
+
+        // Array remapping and null disable remove old triggers
+        var custom = TestSettings.WithKeybindings("""
+            {
+              "showFavorites": ["F4", "Alt+F"],
+              "addFavorite": null,
+              "renameFavorite": "R",
+              "removeFavorite": null
+            }
+            """, out var customWarning);
+        customWarning.Should().BeNull();
+        custom.GetGestures(InputContext.Pane, KeyAction.ShowFavorites).Select(g => g.Format()).Should().Equal("F4", "Alt+F");
+        custom.GetGestures(InputContext.Pane, KeyAction.AddFavorite).Should().BeEmpty();
+        custom.TryGetAction(InputContext.Pane, new KeyGesture(KeyCode.D, Ctrl: true), out _).Should().BeFalse();
+        custom.TryGetAction(InputContext.Pane, new KeyGesture(KeyCode.D, Ctrl: true, Shift: true), out _).Should().BeFalse();
+        custom.GetPrimaryGesture(InputContext.FavoritesList, KeyAction.RenameFavorite)!.Value.Format().Should().Be("R");
+        custom.GetGestures(InputContext.FavoritesList, KeyAction.RemoveFavorite).Should().BeEmpty();
+        // Pane F2 and Del remain unaffected
+        custom.GetPrimaryGesture(InputContext.Pane, KeyAction.Rename)!.Value.Format().Should().Be("F2");
+        custom.GetPrimaryGesture(InputContext.Pane, KeyAction.Recycle)!.Value.Format().Should().Be("Del");
+
+        // Explicit conflict inside FavoritesList disables the disputed gesture for both actions
+        var conflict = TestSettings.WithKeybindings("""
+            {
+              "renameFavorite": "F9",
+              "removeFavorite": "F9"
+            }
+            """, out var conflictWarning);
+        conflictWarning.Should().NotBeNull();
+        conflictWarning!.Reason.Should().ContainAll("Favorites list", "F9", "renameFavorite", "removeFavorite");
+        conflict.GetGestures(InputContext.FavoritesList, KeyAction.RenameFavorite).Should().BeEmpty();
+        conflict.GetGestures(InputContext.FavoritesList, KeyAction.RemoveFavorite).Should().BeEmpty();
     }
 }

@@ -11,6 +11,8 @@ public enum FileCommand
     NewFile,
     CancelOperation,
     GoToPath,
+    ShowFavorites,
+    AddFavorite,
     CopyFullPath,
     CopyName
 }

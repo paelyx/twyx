@@ -8,5 +8,6 @@ public enum KeyHelpGroup
     DriveSelector,
     Dialogs,
     GoToPath,
+    Favorites,
     ScrollableLists
 }

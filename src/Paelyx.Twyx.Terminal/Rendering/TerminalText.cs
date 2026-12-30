@@ -24,7 +24,16 @@ internal static class TerminalText
         if (maxColumns <= 0)
             return "";
 
-        if (MeasureColumns(text) <= maxColumns)
+        if (!text.AsSpan().ContainsAnyExceptInRange(' ', '~'))
+        {
+            if (text.Length <= maxColumns)
+                return text;
+
+            var count = maxColumns - 1;
+            return keepEnd ? "…" + text[^count..] : text[..count] + "…";
+        }
+
+        if (text.GetColumns() <= maxColumns)
             return text;
 
         var graphemes = GraphemeHelper.GetGraphemes(text);

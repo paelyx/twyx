@@ -38,6 +38,8 @@ public enum KeyAction
 
     // File operations
     GoToPath,
+    ShowFavorites,
+    AddFavorite,
     Rename,
     Copy,
     Move,
@@ -100,6 +102,11 @@ public enum KeyAction
     GoToPathPageDown,
     GoToPathComplete,
     GoToPathSubmit,
+
+    // Favorites list
+    OpenFavorite,
+    RenameFavorite,
+    RemoveFavorite,
 
     // Scrollable lists (messages & help)
     ListUp,

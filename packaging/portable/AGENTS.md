@@ -159,6 +159,8 @@ Reusing `Ctrl+N` to create a file in a pane and scroll down in a dialog list wor
 | `Ctrl+A` | `markAll` | Mark eligible entries in the current view, including off-screen matches |
 | `Ctrl+Shift+A` | `clearMarks` | Clear all marks in this pane, including hidden marks |
 | `Ctrl+L` | `goToPath` | Enter a folder path or locate a file without launching it |
+| `Ctrl+D` | `showFavorites` | Open the shared favorite folders list |
+| `Ctrl+Shift+D` | `addFavorite` | Add the folder under cursor (or focused file's parent, or current dir on `[..]` / empty) to favorites |
 | `F2` | `rename` | Rename the focused item |
 | `F5` | `copy` | Copy to the other pane's directory by default |
 | `F6` | `move` | Move to the other pane's directory by default |
@@ -205,8 +207,8 @@ A configured selector command on that digit takes priority.
 
 | Default | Action ID | Effect and scope |
 | --- | --- | --- |
-| `Tab` | `dialogNextControl` | Focus the next control from a button, field or list |
-| `Shift+Tab` | `dialogPreviousControl` | Focus the previous control from a button, field or list |
+| `Tab` | `dialogNextControl` | Focus the next control from a button, field, list or overflowing favorites path |
+| `Shift+Tab` | `dialogPreviousControl` | Focus the previous control from a button, field, list or overflowing favorites path |
 | `Left` | `dialogPreviousButton` | Focus the previous button from a button |
 | `Right` | `dialogNextButton` | Focus the next button from a button |
 | `Enter`, `Space` | `dialogActivate` | Activate the focused button |
@@ -226,6 +228,20 @@ This field uses its own commands alongside `dialogCancel` and `showKeybindings`.
 | `PageDown` | `goToPathPageDown` | Move down a page of matches |
 | `Tab` | `goToPathComplete` | Complete the highlighted folder and append a backslash |
 | `Enter` | `goToPathSubmit` | Use the path in the field |
+
+### Favorites list
+
+The Favorites dialog uses `favorites.json` beside `settings.json` (same path resolution, untouched by `--reset-keybindings`).
+It shares list scrolling (`listUp`–`listEnd`), `dialogNextControl`/`dialogPreviousControl` (to focus an overflowing wrapped path), `showFullPath`, `dialogCancel` and `showKeybindings`. Inline renaming uses `DialogTextField` (`dialogSubmit`, `dialogCancel`, `showKeybindings`).
+Opening the dialog requires an effective `dialogCancel` binding in `Favorites list`. Duplicate equivalent paths in `favorites.json` are rejected without modifying the file, and concurrent edits across sessions return a conflict instead of overwriting.
+After a conflict, leave the rename field with `dialogCancel`. If the long path has focus, use `dialogNextControl`
+to return to the favorites list. Reload from the list with `openFavorite` or close and reopen the dialog.
+
+| Default | Action ID | Effect |
+| --- | --- | --- |
+| `Enter` | `openFavorite` | Open the folder in the active pane, retry a failed load or reload after a conflict |
+| `F2` | `renameFavorite` | Rename the selected favorite inline without affecting disk |
+| `Del` | `removeFavorite` | Remove the selected bookmark without affecting disk |
 
 ### Scrollable dialog lists and help
 

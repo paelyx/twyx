@@ -340,6 +340,170 @@ public class PathNavigationTests
         session.Right.Path.Should().Be(rename ? @"D:\New" : Start);
     }
 
+    [Theory]
+    [InlineData(PaneSide.Left)]
+    [InlineData(PaneSide.Right)]
+    public async Task SubmitDirectory_FileTargetReturnsNotADirectoryWithoutReadingParentOrChangingPanes(PaneSide side)
+    {
+        var pending = new Queue<Action>();
+        var readPaths = new List<string>();
+        using var session = new NavigationSession(Start, (path, _) =>
+        {
+            readPaths.Add(path);
+            return new DirectoryListing([new("folder", true), new("file.txt", false)]);
+        }, probe: (path, _) => path == @"D:\file.txt" ? new(PathTarget.File) : new(PathTarget.Directory));
+        await session.StartAsync(pending.Enqueue, () => { });
+        pending.Dequeue()();
+        if (side == PaneSide.Right)
+            await session.ExecuteAsync(SwitchPane);
+
+        readPaths.Clear();
+        var leftBefore = Snapshot(session.Left);
+        var rightBefore = Snapshot(session.Right);
+        using var navigation = session.TryBeginGoToPath()!;
+
+        PathNavigationError? outcome = null;
+        await navigation.SubmitDirectoryAsync(@"D:\file.txt", error => outcome = error);
+        pending.Dequeue()();
+
+        outcome.Should().Be(PathNavigationError.NotADirectory);
+        readPaths.Should().BeEmpty();
+        Snapshot(session.Left).Should().Be(leftBefore);
+        Snapshot(session.Right).Should().Be(rightBefore);
+    }
+
+    [Theory]
+    [InlineData("relative")]
+    [InlineData(@"..\Docs")]
+    [InlineData("\"D:\\Docs\"")]
+    [InlineData("")]
+    public async Task SubmitDirectory_RejectsRelativeQuotedOrEmptyPaths(string input)
+    {
+        var pending = new Queue<Action>();
+        var reads = 0;
+        using var session = new NavigationSession(Start, (_, _) =>
+        {
+            reads++;
+            return new DirectoryListing([]);
+        }, probe: (_, _) => new(PathTarget.Directory));
+        await session.StartAsync(pending.Enqueue, () => { });
+        pending.Dequeue()();
+        reads = 0;
+        using var navigation = session.TryBeginGoToPath()!;
+
+        PathNavigationError? outcome = null;
+        await navigation.SubmitDirectoryAsync(input, error => outcome = error);
+        pending.Dequeue()();
+
+        outcome.Should().Be(PathNavigationError.InvalidPath);
+        reads.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task SubmitDirectory_PreservesDirectoryOnlyModeAcrossOperationRefreshAndLeavesOtherPaneUntouched()
+    {
+        using var posted = new BlockingCollection<Action>();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var target = PathTarget.Directory;
+        var parentReads = 0;
+        using var session = new NavigationSession(Start, (path, _) =>
+        {
+            if (path == @"D:\")
+                parentReads++;
+            return new DirectoryListing([new("folder", true), new("file.txt", false)]);
+        }, probe: (path, _) => path == @"D:\target" ? new(target) : new(PathTarget.Directory));
+        await session.StartAsync(posted.Add, () => { });
+        posted.Take(timeout.Token)();
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(MarkAll);
+        session.AppendFilterText("f");
+        var leftBefore = Snapshot(session.Left);
+
+        using var navigation = session.TryBeginGoToPath()!;
+        var results = new List<PathNavigationError?>();
+        await navigation.SubmitDirectoryAsync(@"D:\target", results.Add);
+        var apply = posted.Take(timeout.Token);
+
+        // Folder gets replaced by a file before apply runs; recheck must keep directory-only mode and fail cleanly.
+        target = PathTarget.File;
+        await session.RefreshAfterOperationAsync(new OperationRefreshPlan([@"D:\target"]));
+        apply();
+        while (results.Count == 0 || posted.Count > 0)
+            posted.Take(timeout.Token)();
+
+        results.Should().ContainSingle().Which.Should().Be(PathNavigationError.NotADirectory);
+        parentReads.Should().Be(0);
+        session.Right.Path.Should().Be(Start);
+        session.Right.IsFilterActive.Should().BeTrue();
+        session.Right.MarkCount.Should().Be(2);
+        Snapshot(session.Left).Should().Be(leftBefore);
+    }
+
+    [Fact]
+    public async Task SubmitDirectory_OpensFolderClearsFilterAndMarksOnActivePaneOnly()
+    {
+        var pending = new Queue<Action>();
+        using var session = new NavigationSession(Start, (path, _) => path switch
+        {
+            @"D:\Fav" => new DirectoryListing([new("inside.txt", false)]),
+            _ => new DirectoryListing([new("alpha", true), new("beta.txt", false)])
+        }, probe: (_, _) => new(PathTarget.Directory));
+        session.Resize(5);
+        await session.StartAsync(pending.Enqueue, () => { });
+        pending.Dequeue()();
+        await session.ExecuteAsync(MarkAll);
+        session.AppendFilterText("a");
+        var leftBefore = Snapshot(session.Left);
+
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(MarkAll);
+        session.AppendFilterText("b");
+
+        using var navigation = session.TryBeginGoToPath()!;
+        await navigation.SubmitDirectoryAsync(@"D:\Fav", error => error.Should().BeNull());
+        pending.Dequeue()();
+
+        session.Right.Path.Should().Be(@"D:\Fav");
+        session.Right.IsFilterActive.Should().BeFalse();
+        session.Right.MarkCount.Should().Be(0);
+        session.Right.SelectedEntry!.Value.Entry.Name.Should().Be("inside.txt");
+        Snapshot(session.Left).Should().Be(leftBefore);
+        session.Left.IsFilterActive.Should().BeTrue();
+        session.Left.MarkCount.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task SubmitDirectory_ClosingCancelsAndIgnoresLateResponseWithoutChangingEitherPane()
+    {
+        var pending = new Queue<Action>();
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var session = new NavigationSession(Start, (path, token) =>
+        {
+            if (path == @"D:\Fav")
+            {
+                started.SetResult(token);
+                token.WaitHandle.WaitOne(TimeSpan.FromSeconds(5));
+                token.ThrowIfCancellationRequested();
+            }
+            return new DirectoryListing([new("item.txt", false)]);
+        }, probe: (_, _) => new(PathTarget.Directory));
+        await session.StartAsync(pending.Enqueue, () => { });
+        pending.Dequeue()();
+        var leftBefore = Snapshot(session.Left);
+        var rightBefore = Snapshot(session.Right);
+
+        using var navigation = session.TryBeginGoToPath()!;
+        var task = navigation.SubmitDirectoryAsync(@"D:\Fav", _ => throw new InvalidOperationException());
+        var token = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        navigation.Dispose();
+        await task;
+
+        token.IsCancellationRequested.Should().BeTrue();
+        pending.Should().BeEmpty();
+        Snapshot(session.Left).Should().Be(leftBefore);
+        Snapshot(session.Right).Should().Be(rightBefore);
+    }
+
     private static async Task<NavigationSession> PrepareTree(Queue<Action> pending, DirectoryListing destination)
     {
         var session = new NavigationSession(Start, (path, _) => path switch

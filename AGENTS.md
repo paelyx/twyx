@@ -4,7 +4,7 @@ Twyx is a dual-pane terminal file manager inspired by Total Commander and Yazi. 
 
 ## Before every task
 
-When the local, Git-ignored `.ai/docs/` directory is available, list it recursively and read every Markdown file in full before planning, editing or reviewing. Start with `.ai/docs/README.md` and `.ai/docs/refactoring.md`. Read the relevant task brief and plan in `.ai/<issue-number>/` or `.ai/mvp/tasks/` when present. Check the current request, issue and code against these notes.
+When the local, Git-ignored `.ai/docs/` directory is available, list it recursively and read every Markdown file in full before planning, editing or reviewing. Start with `.ai/docs/AGENTS.md` `.ai/docs/README.md` and `.ai/docs/refactoring.md`. Read the relevant task brief and plan in `.ai/<issue-number>/` or `.ai/mvp/tasks/` when present. Check the current request, issue and code against these notes.
 
 Work in small increments. Apply only the parts of the refactoring plan relevant to the task. If a feature would add another responsibility to an already complex component, cover the existing behavior and extract that responsibility in a separate, behavior-preserving step. Keep unrelated cleanup out of scope. When a change completes or supersedes part of the local plan, update that section.
 

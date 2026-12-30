@@ -51,7 +51,7 @@ public class SettingsRecoveryTests : IDisposable
         else
         {
             Directory.GetFiles(_temp.RootPath).Should().Equal(_path);
-            SettingsLoader.Load(_environment).ShowKeyHints.Should().BeFalse();
+            SettingsLoader.LoadWithConfigDirectory(_environment).Settings.ShowKeyHints.Should().BeFalse();
         }
     }
 
@@ -129,7 +129,7 @@ public class SettingsRecoveryTests : IDisposable
         var encoding = Encoding.GetEncoding(encodingName);
         const string comment = "/* café 🗂 */";
         File.WriteAllText(_path, comment + Original, encoding);
-        SettingsLoader.Load(_environment).ShowKeyHints.Should().BeFalse();
+        SettingsLoader.LoadWithConfigDirectory(_environment).Settings.ShowKeyHints.Should().BeFalse();
 
         var result = KeybindingsResetter.Reset(_environment);
 
@@ -137,7 +137,7 @@ public class SettingsRecoveryTests : IDisposable
         var bytes = File.ReadAllBytes(_path);
         bytes.Should().StartWith(encoding.GetPreamble());
         encoding.GetString(bytes).Should().Contain(comment).And.Contain("showKeybindings");
-        SettingsLoader.Load(_environment).ShowKeyHints.Should().BeFalse();
+        SettingsLoader.LoadWithConfigDirectory(_environment).Settings.ShowKeyHints.Should().BeFalse();
         KeybindingsResetter.Reset(_environment).Succeeded.Should().BeTrue();
         File.ReadAllBytes(_path).Should().Equal(bytes);
     }
