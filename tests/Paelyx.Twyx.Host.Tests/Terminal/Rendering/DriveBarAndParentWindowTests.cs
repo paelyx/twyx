@@ -2,14 +2,17 @@ using System.Collections.Concurrent;
 using System.Drawing;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.Host.Tests.Infrastructure;
 using Paelyx.Twyx.Terminal;
+using Paelyx.Twyx.Terminal.Dialogs;
 using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Rendering;
 using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.App;
 using Terminal.Gui.Drawing;
 using Terminal.Gui.Drivers;
+using Terminal.Gui.Input;
 using Xunit;
 using static Paelyx.Twyx.Application.Navigation.NavigationCommand;
 using Attribute = Terminal.Gui.Drawing.Attribute;
@@ -41,6 +44,63 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
             _ => _drives);
         _window = new MainWindow(_session, TerminalTheme.Default, TestSettings.Default) { App = _app };
         _reference = new MainWindow(_session, TerminalTheme.Default, TestSettings.Default) { App = _app };
+    }
+
+    [Theory]
+    [InlineData(38, false)]
+    [InlineData(16, true)]
+    public async Task CopyDialog_PreservesVisiblePaneAndDriveEdgesWhileFocusChanges(int height, bool coversRightEdge)
+    {
+        Resize(120, height);
+        await StartAndWaitForDrivesAsync();
+        var frame = new HighlightFrame();
+        using var dialog = new DestinationDialog("Copy", "Copy", @"C:\Work\src", @"D:\",
+            _ => PathProbeKind.Missing, _posted.Add, TestSettings.Default);
+
+        _app.Invoke(() =>
+        {
+            _app.LayoutAndDraw(true);
+            frame.Collect(_app);
+            var initial = frame.Highlights.ToArray();
+            initial.Should().HaveCount(3);
+            var pane = initial.Single(p => !p.Drive);
+            var drives = initial.Where(p => p.Drive).ToArray();
+            _app.Invoke(() =>
+            {
+                dialog.InputField.HasFocus.Should().BeTrue();
+                CheckHighlights(0);
+                _app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+                dialog.Buttons[0].HasFocus.Should().BeTrue();
+                CheckHighlights(0);
+                _app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+                dialog.Buttons[1].HasFocus.Should().BeTrue();
+                CheckHighlights(1);
+                _app.RequestStop(dialog);
+            });
+
+            _app.Run(dialog);
+            _app.LayoutAndDraw(true);
+            frame.Restore();
+            frame.Collect(_app);
+            frame.Highlights.Should().Equal(initial);
+            _app.RequestStop(_window);
+
+            void CheckHighlights(int button)
+            {
+                _app.LayoutAndDraw(true);
+                frame.Restore();
+                frame.Collect(_app);
+                frame.Highlights.Should().BeEquivalentTo(new[]
+                {
+                    pane with { RightCovered = coversRightEdge }, drives[0], drives[1],
+                    CursorHighlight.Around(dialog.Buttons[button])!.Value
+                });
+                frame.Apply(Buffer.Contents!, HighlightStyle.WezTerm).Length.Should().Be(4);
+                frame.Restore();
+            }
+        });
+
+        _app.Run(_window);
     }
 
     [Fact]
@@ -365,7 +425,12 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         DrawAndCompare();
 
         AssertTextAndAttr(Buffer.Contents!, 0, 1, expected, TerminalTheme.Default.ActiveDrive);
-        _window.Highlight.Should().Be(width == 4 ? new CursorHighlight(1, 4, 0, Drive: true) : null);
+        var frame = new HighlightFrame();
+        _window.CollectHighlights(frame);
+        if (width == 4)
+            frame.Highlights.Should().Equal(new CursorHighlight(1, 4, 0, Drive: true), new CursorHighlight(6, 9, 0, Drive: true));
+        else
+            frame.Highlights.Should().BeEmpty();
     }
 
     [Fact]
@@ -665,7 +730,11 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
         _reference.SetNeedsDraw();
         _reference.SetClipToScreen();
         _reference.Draw();
-        _window.Highlight.Should().Be(_reference.Highlight);
+        var partialFrame = new HighlightFrame();
+        var fullFrame = new HighlightFrame();
+        _window.CollectHighlights(partialFrame);
+        _reference.CollectHighlights(fullFrame);
+        partialFrame.Highlights.Should().Equal(fullFrame.Highlights);
         var expected = buffer.Contents!;
         buffer.Contents = actual;
         for (var y = 0; y < buffer.Rows; y++)

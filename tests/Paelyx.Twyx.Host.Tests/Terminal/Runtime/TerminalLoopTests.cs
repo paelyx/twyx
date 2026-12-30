@@ -385,7 +385,7 @@ public class TerminalLoopTests
         buffer.SetSize(5, 1);
         buffer.CurrentAttribute = TerminalTheme.Default.Cursor;
         buffer.AddStr(" abc ");
-        output.GetHighlight = () => new CursorHighlight(0, 4, 0);
+        output.CollectHighlights = frame => frame.Add(new CursorHighlight(0, 4, 0));
 
         output.Write(buffer);
         var frame = output.GetLastOutput();
@@ -398,7 +398,7 @@ public class TerminalLoopTests
         buffer.AddStr("*");
         output.Write(buffer);
         output.GetLastOutput().Should().Contain("*").And.Contain("\e]1337;", Exactly.Twice());
-        output.GetHighlight = () => null;
+        output.CollectHighlights = null;
         output.Write(buffer);
         output.GetLastOutput().Should().Contain("*").And.EndWith(" ").And.NotContain("1337;");
     }
@@ -417,7 +417,7 @@ public class TerminalLoopTests
         buffer.SetSize(4, 1);
         buffer.CurrentAttribute = TerminalTheme.Default.ActiveDrive;
         buffer.AddStr("‹C:›");
-        output.GetHighlight = () => new CursorHighlight(0, 3, 0, Drive: true);
+        output.CollectHighlights = frame => frame.Add(new CursorHighlight(0, 3, 0, Drive: true));
 
         output.Write(buffer);
 
@@ -427,6 +427,48 @@ public class TerminalLoopTests
         visible.Should().Be(text);
         buffer.Contents![0, 0].Grapheme.Should().Be("‹");
         buffer.Contents[0, 3].Grapheme.Should().Be("›");
+    }
+
+    [Fact]
+    public void Write_UpdatesOnlyChangedHighlightsAndLeavesCoveredCellsAlone()
+    {
+        using var output = HeadlessTerminal.Create(() => new PaneOutput(HighlightStyle.WezTerm));
+        var buffer = new OutputBufferImpl();
+        buffer.SetSize(9, 2);
+        buffer.CurrentAttribute = TerminalTheme.Default.ActiveDrive;
+        buffer.AddStr("[C:] ");
+        buffer.CurrentAttribute = TerminalTheme.Default.InactiveDrive;
+        buffer.AddStr("[D:]");
+        buffer.CurrentAttribute = TerminalTheme.Default.Cursor;
+        buffer.Move(0, 1);
+        buffer.AddStr(" abcdefg ");
+        var pane = new CursorHighlight(0, 8, 1);
+        output.CollectHighlights = frame =>
+        {
+            frame.Add(new CursorHighlight(0, 3, 0, Drive: true));
+            frame.Add(new CursorHighlight(5, 8, 0, Drive: true));
+            frame.Add(pane);
+        };
+
+        output.Write(buffer);
+        output.GetLastOutput().Should().Contain("\e]1337;", Exactly.Times(6))
+            .And.Contain(" C: ").And.Contain(" D: ");
+        buffer.Contents![0, 0].Grapheme.Should().Be("[");
+        buffer.Contents[0, 8].Grapheme.Should().Be("]");
+
+        pane = pane with { RightCovered = true };
+        buffer.Move(8, 1);
+        buffer.AddStr("X");
+        output.Write(buffer);
+        output.GetLastOutput().Should().Contain("X").And.Contain("\e]1337;", Exactly.Once())
+            .And.Contain("\e[2;1H\e]1337;").And.NotContain("\e[2;9H\e]1337;");
+
+        pane = pane with { RightCovered = false };
+        buffer.Move(8, 1);
+        buffer.AddStr(" ");
+        output.Write(buffer);
+        output.GetLastOutput().Should().Contain("\e]1337;", Exactly.Twice())
+            .And.Contain("\e[2;9H\e]1337;");
     }
 
     [Fact]
@@ -443,7 +485,7 @@ public class TerminalLoopTests
         buffer.SetSize(4, 1);
         buffer.CurrentAttribute = TerminalTheme.Default.ActiveDrive;
         buffer.AddStr("‹D:›");
-        output.GetHighlight = () => new CursorHighlight(0, 3, 0, Drive: true);
+        output.CollectHighlights = frame => frame.Add(new CursorHighlight(0, 3, 0, Drive: true));
         buffer.FailNextWrite = true;
 
         FluentActions.Invoking(() => output.Write(buffer)).Should().Throw<IOException>();

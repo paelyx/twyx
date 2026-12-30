@@ -289,7 +289,7 @@ public class KeybindingsHelpDialogTests
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.F1));
 
             // Focus, text, and selection are restored cleanly after closing Help
-            rename.Highlight.Should().BeNull();
+            rename.Highlight.Should().Be(CursorHighlight.Around(rename.Buttons[0]));
             rename.InputField.HasFocus.Should().BeTrue();
             rename.InputField.Text.Should().Be("report.txt");
             rename.InputField.SelectedText.Should().Be("report");

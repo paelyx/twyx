@@ -13,7 +13,14 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
 
     private SideSnapshot _previousLeft;
     private SideSnapshot _previousRight;
-    public CursorHighlight? Highlight { get; private set; }
+    private CursorHighlight? _left;
+    private CursorHighlight? _right;
+
+    public void CollectHighlights(HighlightFrame frame)
+    {
+        frame.Add(_left);
+        frame.Add(_right);
+    }
 
     private readonly record struct SideSnapshot(
         DriveListing? Drives,
@@ -46,6 +53,13 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
         return 1 + count * SlotWidth + (count - 1) * SlotGap;
     }
 
+    public void Clear()
+    {
+        _left = _right = null;
+        _previousLeft = default;
+        _previousRight = default;
+    }
+
     public void Draw(
         Rectangle leftBounds,
         Rectangle rightBounds,
@@ -55,8 +69,7 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
     {
         if (!showDriveBar)
         {
-            _previousLeft = default;
-            _previousRight = default;
+            Clear();
             return;
         }
 
@@ -64,9 +77,9 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
         var focusedSide = state.ActiveSide ?? navigation.ActiveSide;
 
         DrawSide(leftBounds, state, DriveBarState.GetDriveLetter(navigation.Left.Path),
-            PaneSide.Left, focusedSide, full, ref _previousLeft);
+            PaneSide.Left, focusedSide, full, ref _previousLeft, ref _left);
         DrawSide(rightBounds, state, DriveBarState.GetDriveLetter(navigation.Right.Path),
-            PaneSide.Right, focusedSide, full, ref _previousRight);
+            PaneSide.Right, focusedSide, full, ref _previousRight, ref _right);
     }
 
     private void DrawSide(
@@ -76,12 +89,12 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
         PaneSide side,
         PaneSide focusedSide,
         bool full,
-        ref SideSnapshot previous)
+        ref SideSnapshot previous,
+        ref CursorHighlight? highlight)
     {
         if (bounds.Width <= 0)
         {
-            if (state.ActiveSide == side)
-                Highlight = null;
+            highlight = null;
             previous = default;
             return;
         }
@@ -96,8 +109,7 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
             return;
 
         using var _ = new ClipScope(view, bounds);
-        if (isActiveSide)
-            Highlight = null;
+        highlight = null;
         if (!focusOnly)
         {
             view.SetAttribute(theme.Text);
@@ -118,7 +130,7 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
         }
         else
         {
-            DrawDrives(bounds, state.Drives, snapshot, focusOnly);
+            highlight = DrawDrives(bounds, state.Drives, snapshot, focusOnly);
         }
 
         previous = snapshot;
@@ -133,7 +145,7 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
             view.AddStr(startX, bounds.Y, text);
     }
 
-    private void DrawDrives(
+    private CursorHighlight? DrawDrives(
         Rectangle bounds,
         DriveListing listing,
         SideSnapshot snapshot,
@@ -166,6 +178,7 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
             startCol = Math.Clamp(desiredStart, 0, maxScroll);
         }
 
+        CursorHighlight? highlight = null;
         var originX = bounds.X + leftPad;
         for (var i = 0; i < drives.Length; i++)
         {
@@ -203,14 +216,14 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
             view.SetAttribute(attribute);
             if (slotX >= 0 && slotX + SlotWidth <= available)
             {
-                if (isSelected)
-                    Highlight = new(originX + slotX, originX + slotX + SlotWidth - 1, bounds.Y, Drive: true);
+                if (isSelected || isCurrent && !isActiveSide)
+                    highlight = new(originX + slotX, originX + slotX + SlotWidth - 1, bounds.Y, Drive: true);
 
                 if (focusOnly)
                 {
                     using var clip = new ClipScope(view, new Rectangle(originX + slotX, bounds.Y, SlotWidth, 1));
                     view.AddStr(originX + slotX, bounds.Y, token);
-                    return;
+                    return highlight;
                 }
 
                 view.AddStr(originX + slotX, bounds.Y, token);
@@ -222,5 +235,7 @@ internal sealed class DriveBarRenderer(View view, TerminalTheme theme)
             if (clipLength > 0)
                 view.AddStr(originX + slotX + clipStart, bounds.Y, token.Substring(clipStart, clipLength));
         }
+
+        return highlight;
     }
 }

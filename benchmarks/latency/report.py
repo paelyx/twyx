@@ -208,6 +208,23 @@ def mixed_cells(body):
                 col += 1
 
 
+def check_drive_masks(body):
+    # Tab recolors both drive slots. The older build keeps square brackets.
+    # Accept only two exact masks at the matching four-cell slots.
+    slots = re.findall(r"\033\[1;(\d+)H(?:\033\[[0-9;]*m)+ [A-Z]: ", body)
+    if not slots:
+        return body, []
+    require(len(slots) == 2, "Expected two rounded drives")
+    suffix = ""
+    columns = list(map(int, slots))
+    for col, offset in zip(columns, (0, 146)):
+        require(3 <= col - offset <= 144 and (col - offset - 3) % 5 == 0,
+                f"Unexpected drive column {col}")
+        suffix += f"\0337\033[1;{col}H{LEFT_MASK}\033[1;{col+3}H{RIGHT_MASK}\0338"
+    require(body.endswith(suffix), "Missing or misplaced drive masks")
+    return body[:-len(suffix)], columns
+
+
 def examine_mixed(path, expected_rows, names, reference):
     data = json.loads(path.with_suffix(".json").read_text())
     recorded, rows, first_entry_row, last_entry_row = recorded_frames(path, data["markers"], expected_rows)
@@ -226,8 +243,15 @@ def examine_mixed(path, expected_rows, names, reference):
         index = 0 if right else left_index
         row = min(first_entry_row + index, last_entry_row)
         x = 149 if right else 3
+        body, drives = check_drive_masks(body) if tab else (body, [])
         body = check_edges(body, row, x-1, masked and index < rows)
         cells = list(mixed_cells(body))
+        if drives:
+            # Compare the same underlying text, positions and colors after
+            # verifying the replacement of the brackets by the masked spaces.
+            brackets = {pos: char for start in drives for pos, char in ((start, "["), (start+3, "]"))}
+            cells = [(y, col, fg, bg, brackets.get(col, char) if y == 1 else char)
+                     for y, col, fg, bg, char in cells]
         if i < len(reference):
             require(cells == reference[i], f"{path.stem} frame {i+1} differs from first run")
         else:

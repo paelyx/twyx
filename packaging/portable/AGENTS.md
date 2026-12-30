@@ -203,8 +203,9 @@ The first `Esc` clears the filter and a second can request operation cancellatio
 
 ### Drive selector
 
-The current drive shows square brackets. The selected drive uses rounded ends around the letter and colon
-when space permits, or angle brackets such as `‹C:›` in plain mode.
+Both current drives use rounded ends when space and the terminal allow. During selection, the highlighted drive
+has rounded ends and the previous drive on that side keeps square brackets if the selection moves away.
+Plain mode shows `[C:]` for the current drive and `‹C:›` for the selected drive.
 
 | Default | Action ID | Effect |
 | --- | --- | --- |
@@ -218,6 +219,9 @@ Unmodified `1`–`9` highlight a drive by its position from the left. This built
 A configured selector command on that digit takes priority.
 
 ### Dialogs
+
+Rounded highlights stay visible behind dialogs wherever the window leaves the edges uncovered.
+The highlighted action for a text field has rounded ends while typing. The underline marks a focused button.
 
 | Default | Action ID | Effect and scope |
 | --- | --- | --- |

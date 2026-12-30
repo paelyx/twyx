@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Paelyx.Twyx.Terminal.Rendering;
 using Paelyx.Twyx.Terminal.Runtime;
+using Terminal.Gui.Drawing;
 using Terminal.Gui.Drivers;
 using Xunit;
 
@@ -18,21 +19,52 @@ public class ScreenChangesTests
         var changes = new ScreenChanges();
         var first = new CursorHighlight(1, 4, 0);
         var second = first with { Row = 1 };
-        changes.Filter(buffer, first).Should().BeTrue();
-        changes.Filter(buffer, first).Should().BeFalse();
+        changes.Filter(buffer, [first]);
+        ScreenChanges.NeedsOverlay(buffer, first).Should().BeTrue();
+        changes.Filter(buffer, [first]);
         DirtyCells(buffer).Should().Be("....../......");
 
-        changes.Filter(buffer, second).Should().BeTrue();
+        changes.Filter(buffer, [second]);
+        ScreenChanges.NeedsOverlay(buffer, second).Should().BeTrue();
         DirtyCells(buffer).Should().Be(".#..#./.#..#.");
-        changes.Filter(buffer).Should().BeFalse();
+        changes.Filter(buffer);
         DirtyCells(buffer).Should().Be("....../.#..#.");
 
-        changes.Filter(buffer, second).Should().BeTrue();
+        changes.Filter(buffer, [second]);
+        ScreenChanges.NeedsOverlay(buffer, second).Should().BeTrue();
         buffer.ClearContents();
-        changes.Filter(buffer, second).Should().BeTrue();
+        changes.Filter(buffer, [second]);
+        ScreenChanges.NeedsOverlay(buffer, second).Should().BeTrue();
         buffer.SetSize(1, 1);
-        changes.Filter(buffer).Should().BeFalse();
+        changes.Filter(buffer);
         DirtyCells(buffer).Should().Be("#");
+    }
+
+    [Theory]
+    [InlineData(false, "[C:]")]
+    [InlineData(true, "\uE0B6C:\uE0B4")]
+    public void Apply_PreservesTheInactiveDriveColorAndOriginalBrackets(bool powerline, string expected)
+    {
+        var buffer = new OutputBufferImpl();
+        buffer.SetSize(4, 1);
+        var theme = TerminalTheme.Default;
+        buffer.CurrentAttribute = theme.InactiveDrive;
+        buffer.AddStr("[C:]");
+        var cells = buffer.Contents!;
+        var frame = new HighlightFrame();
+        frame.Add(new CursorHighlight(0, 3, 0, Drive: true));
+
+        frame.Apply(cells, powerline ? HighlightStyle.Powerline : HighlightStyle.Plain);
+
+        string.Concat(cells.Cast<Cell>().Select(c => c.Grapheme)).Should().Be(expected);
+        if (powerline)
+        {
+            cells[0, 0].Attribute!.Value.Foreground.Should().Be(theme.InactiveDrive.Background);
+            cells[0, 3].Attribute!.Value.Foreground.Should().Be(theme.InactiveDrive.Background);
+        }
+        frame.Restore();
+        cells[0, 0].Grapheme.Should().Be("[");
+        cells[0, 3].Grapheme.Should().Be("]");
     }
 
     [Theory]

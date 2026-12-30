@@ -62,12 +62,7 @@ public static class TerminalApp
             : GuiApplication.Create();
 
         if (output is not null)
-            output.GetHighlight = () => app.TopRunnableView switch
-            {
-                MainWindow main => main.Highlight,
-                TwyxDialog dialog => dialog.Highlight,
-                _ => null
-            };
+            output.CollectHighlights = frame => frame.Collect(app);
 
         app.AnsiStartupGate = new();
         app.Init();

@@ -37,46 +37,55 @@ internal readonly record struct CursorEdges(CursorHighlight Position, Cell Left,
             return null;
 
         var fill = TerminalTheme.Default.Cursor;
+        if (p.LeftCovered && p.RightCovered)
+            return null;
+
         if (p.Dialog)
         {
-            if (left.Grapheme != " " || right.Grapheme != " " ||
+            if (!p.LeftCovered && (!IsDialogMargin(left, cells[p.Row, p.Left + 1]) ||
                 p.Left > 0 && cells[p.Row, p.Left - 1].Grapheme is { Length: > 0 } previous &&
-                    TerminalText.MeasureColumns(previous) > 1 ||
-                left.Attribute?.Background != DialogTheme.Text.Background ||
-                right.Attribute?.Background != DialogTheme.Text.Background ||
-                cells[p.Row, p.Left + 1].Attribute?.Background != fill.Background ||
-                cells[p.Row, p.Right - 1].Attribute?.Background != fill.Background)
+                    TerminalText.MeasureColumns(previous) > 1))
+                return null;
+            if (!p.RightCovered && !IsDialogMargin(right, cells[p.Row, p.Right - 1]))
                 return null;
         }
         else if (p.Drive)
         {
-            if (left.Grapheme != "‹" || right.Grapheme != "›")
+            if ((p.LeftCovered ? right.Attribute : left.Attribute) is not { } drive ||
+                drive != TerminalTheme.Default.ActiveDrive && drive != TerminalTheme.Default.InactiveDrive ||
+                !p.LeftCovered && (left.Attribute != drive || left.Grapheme is not ("‹" or "[")) ||
+                !p.RightCovered && (right.Attribute != drive || right.Grapheme is not ("›" or "]")))
                 return null;
-            fill = TerminalTheme.Default.ActiveDrive;
+            fill = drive;
         }
-        else if (left.Attribute != fill || right.Attribute != fill || right.Grapheme != " " ||
-                 !(left.Grapheme == " " || masked && left.Grapheme == "*"))
+        else if (!p.LeftCovered && (left.Attribute != fill || !(left.Grapheme == " " || masked && left.Grapheme == "*")) ||
+                 !p.RightCovered && (right.Attribute != fill || right.Grapheme != " "))
             return null;
 
         var original = new CursorEdges(p, left, right, masked);
-        if (!masked)
+        if (!masked || p.Drive || p.Dialog)
         {
-            var cap = new Attribute(fill.Background, p.Dialog ? DialogTheme.Text.Background : TerminalTheme.Default.Text.Background);
-            left = new(cap, Grapheme: LeftCap);
-            right = new(cap, Grapheme: RightCap);
-        }
-        else if (p.Drive || p.Dialog)
-        {
-            left = right = new(fill, Grapheme: " ");
+            var color = masked ? fill : new Attribute(fill.Background,
+                p.Dialog ? DialogTheme.Text.Background : TerminalTheme.Default.Text.Background);
+            if (!p.LeftCovered)
+                left = new(color, Grapheme: masked ? " " : LeftCap);
+            if (!p.RightCovered)
+                right = new(color, Grapheme: masked ? " " : RightCap);
         }
 
         return original;
     }
 
+    private static bool IsDialogMargin(Cell margin, Cell inside) =>
+        margin.Grapheme == " " && margin.Attribute?.Background == DialogTheme.Text.Background &&
+        inside.Attribute?.Background == TerminalTheme.Default.Cursor.Background;
+
     public void Restore(Cell[,] cells)
     {
-        cells[Position.Row, Position.Left] = Left with { IsDirty = false };
-        cells[Position.Row, Position.Right] = Right with { IsDirty = false };
+        if (!Position.LeftCovered)
+            cells[Position.Row, Position.Left] = Left with { IsDirty = false };
+        if (!Position.RightCovered)
+            cells[Position.Row, Position.Right] = Right with { IsDirty = false };
     }
 
     public string Overlay()
@@ -85,6 +94,10 @@ internal readonly record struct CursorEdges(CursorHighlight Position, Cell Left,
         var row = p.Row + 1;
         var left = p.Dialog ? DialogLeft : PaneLeft;
         var right = p.Dialog ? DialogRight : PaneRight;
+        if (p.LeftCovered)
+            return FormattableString.Invariant($"\e7\e[{row};{p.Right + 1}H{right}\e8");
+        if (p.RightCovered)
+            return FormattableString.Invariant($"\e7\e[{row};{p.Left + 1}H{left}\e8");
         return string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"\e7\e[{row};{p.Left + 1}H{left}\e[{row};{p.Right + 1}H{right}\e8");
     }

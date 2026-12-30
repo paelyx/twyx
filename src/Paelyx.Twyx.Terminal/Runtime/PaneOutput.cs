@@ -7,7 +7,9 @@ namespace Paelyx.Twyx.Terminal.Runtime;
 
 internal sealed class PaneOutput(HighlightStyle style = HighlightStyle.Plain) : AnsiOutput, IOutput
 {
-    public Func<CursorHighlight?>? GetHighlight { get; set; }
+    public Action<HighlightFrame>? CollectHighlights { get; set; }
+
+    private readonly HighlightFrame _frame = new();
 
     private static readonly string KittyKeyboardRequest = EscSeqUtils.CSI_EnableKittyKeyboardFlags(EscSeqUtils.KittyKeyboardRequestedFlags);
     private readonly ScreenChanges _changes = new();
@@ -115,15 +117,19 @@ internal sealed class PaneOutput(HighlightStyle style = HighlightStyle.Plain) : 
 
     public override void Write(IOutputBuffer buffer)
     {
-        CursorEdges? edges = null;
         try
         {
-            if (style != HighlightStyle.Plain && buffer.Contents is { } cells && GetHighlight?.Invoke() is { } highlight)
-                edges = CursorEdges.Apply(cells, highlight, style);
+            ReadOnlySpan<CursorHighlight> positions = [];
+            if (style != HighlightStyle.Plain && buffer.Contents is { } cells)
+            {
+                CollectHighlights?.Invoke(_frame);
+                positions = _frame.Apply(cells, style);
+            }
 
-            var redraw = _changes.Filter(buffer, edges?.Position);
-            if (redraw && edges is { Masked: true } masks)
-                _overlay = masks.Overlay();
+            _changes.Filter(buffer, positions);
+            foreach (var edges in _frame.Applied)
+                if (edges.Masked && ScreenChanges.NeedsOverlay(buffer, edges.Position))
+                    _overlay += edges.Overlay();
             base.Write(buffer);
             // Headless output has no cursor moves.
             if (_overlay is not null)
@@ -138,7 +144,7 @@ internal sealed class PaneOutput(HighlightStyle style = HighlightStyle.Plain) : 
         finally
         {
             _overlay = null;
-            edges?.Restore(buffer.Contents!);
+            _frame.Restore();
         }
     }
 }
