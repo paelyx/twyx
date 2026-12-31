@@ -17,7 +17,8 @@ internal readonly record struct RootSelectionTarget(string EntryName, RootSelect
             return true;
         }
 
-        if (match is int fileIndex && !listing.Entries[fileIndex].IsDirectory)
+        // A focused row supplies the stored spelling. A case variant can be a different file.
+        if (match is int fileIndex && listing.Entries[fileIndex] is { IsDirectory: false } file && file.Name == EntryName)
         {
             index = fileIndex;
             return true;

@@ -377,8 +377,12 @@ public sealed class DirectoryPane
             }
         }
 
-        if (listing.Error is null && request.SelectionTarget is { Kind: RootSelectionKind.RequiredFile } && selectedIndex is null)
+        if (listing.Error is null &&
+            request.SelectionTarget is { Kind: RootSelectionKind.RequiredFile } &&
+            (selectedIndex is null || request.RequiredFileDeleted))
+        {
             listing = DirectoryListing.Failure(DirectoryReadError.ReadFailed);
+        }
 
         CancelPendingReadSort();
         _pendingReadIsInactive = null;
@@ -705,6 +709,10 @@ public sealed class DirectoryPane
         if (_pendingRead is not null)
         {
             _deferredRefreshes.Add(scope);
+            _pendingRead.ObserveDeletion(scope);
+            if (_pendingRead.RequiredFileDeleted)
+                return [];
+
             if (scope.Rewrites is { } rewrites && rewrites.TryRewrite(_pendingRead.Path, out var redirected))
             {
                 var redirectedTarget = _pendingRead.SelectionTarget is { Kind: RootSelectionKind.OptionalDirectory } optionalDir
