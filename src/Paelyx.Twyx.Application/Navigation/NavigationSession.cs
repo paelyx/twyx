@@ -17,6 +17,7 @@ public sealed class NavigationSession : IDisposable
     private DriveLoader? _driveLoader;
     private FileLaunchRunner? _fileLaunchRunner;
     private Action? _onChanged;
+    private Action? _onPinRejected;
     private long _operationRefreshVersion;
     private int _leftRows;
     private int _rightRows;
@@ -27,13 +28,14 @@ public sealed class NavigationSession : IDisposable
         ReadDirectory read,
         ReadDrives? readDrives = null,
         ProbePath? probe = null,
-        IFileLauncher? fileLauncher = null)
+        IFileLauncher? fileLauncher = null,
+        TabSnapshot? tabs = null)
     {
         _read = read;
         _probe = probe;
         _readDrives = readDrives;
         _fileLauncher = fileLauncher;
-        _navigation = new DirectoryNavigation(path);
+        _navigation = new DirectoryNavigation(path, tabs);
         if (readDrives is null)
             _navigation.ApplyDriveListing(DriveListing.Empty);
     }
@@ -48,18 +50,25 @@ public sealed class NavigationSession : IDisposable
     public DirectoryPane Inactive => _navigation.Inactive;
     public DriveBarState DriveBar => _navigation.DriveBar;
 
+    public TabSnapshot CaptureTabs() => new(LeftTabs.Tabs, RightTabs.Tabs);
+
     private int ActiveRows => ActiveSide == PaneSide.Left ? _leftRows : _rightRows;
 
     internal IEnumerable<DirectoryPane> EnumerateOpenPanes() => _navigation.EnumerateOpenPanes();
 
     // Called on the UI thread after the first frame. Post must enqueue without waiting for the UI.
-    public Task StartAsync(Action<Action> post, Action onChanged, Action<FileLaunchFailure>? onFileLaunchFailed = null)
+    public Task StartAsync(
+        Action<Action> post,
+        Action onChanged,
+        Action<FileLaunchFailure>? onFileLaunchFailed = null,
+        Action? onPinRejected = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_loader is not null)
             throw new InvalidOperationException("Navigation has already started.");
 
         _onChanged = onChanged;
+        _onPinRejected = onPinRejected;
         _post = post;
         _loader = new DirectoryLoader(_read, post, onChanged);
         if (_fileLauncher is not null)
@@ -68,6 +77,8 @@ public sealed class NavigationSession : IDisposable
             AttachBackgroundEnqueuers(pane);
 
         var initialRead = _loader.LoadAsync(_navigation.InitialRead);
+        if (_navigation.RightInitialRead is { } rightRead)
+            initialRead = Task.WhenAll(initialRead, _loader.LoadAsync(rightRead));
         if (_readDrives is not null)
         {
             _driveLoader = new DriveLoader(_readDrives, post, ApplyDriveListing);
@@ -123,6 +134,8 @@ public sealed class NavigationSession : IDisposable
 
         var before = Selection;
         var result = _navigation.Execute(command, ActiveRows);
+        if (result.PinRejected)
+            _onPinRejected?.Invoke();
         if (result.NewPane is { } newPane)
             AttachBackgroundEnqueuers(newPane);
 

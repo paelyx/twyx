@@ -75,7 +75,11 @@ internal abstract class NamePromptDialog : TwyxDialog
     }
 
     internal TextField InputField => _input;
-    internal string ErrorText => _errorLabel.Text;
+    internal string ErrorText
+    {
+        get => _errorLabel.Text;
+        private protected set => _errorLabel.Text = value;
+    }
 
     protected override bool OnFieldSubmitRequested()
     {

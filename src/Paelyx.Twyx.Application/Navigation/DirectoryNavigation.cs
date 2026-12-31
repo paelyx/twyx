@@ -20,13 +20,28 @@ internal sealed class DirectoryNavigation
     public DirectoryPane Active => PaneFor(_activeSide);
     public DirectoryPane Inactive => PaneFor(_activeSide == PaneSide.Left ? PaneSide.Right : PaneSide.Left);
     public DirectoryReadRequest InitialRead { get; }
+    public DirectoryReadRequest? RightInitialRead { get; }
     public DriveBarState DriveBar => new(_drives, _drivesLoaded, _driveSelectionSide, _selectedDriveLetter);
 
-    public DirectoryNavigation(string path)
+    public DirectoryNavigation(string path, TabSnapshot? tabs = null)
+    {
+        if (tabs is null || (tabs.Left.IsEmpty && tabs.Right.IsEmpty))
+        {
+            (_leftTabs, _rightTabs, InitialRead) = CreateSharedStart(path);
+            return;
+        }
+
+        _leftTabs = new PaneTabs(path, tabs.Left, out var leftRead);
+        _rightTabs = new PaneTabs(path, tabs.Right, out var rightRead);
+        InitialRead = leftRead;
+        RightInitialRead = rightRead;
+    }
+
+    private static (PaneTabs Left, PaneTabs Right, DirectoryReadRequest Read) CreateSharedStart(string path)
     {
         DirectoryPane? initialLeft = null;
         DirectoryPane? initialRight = null;
-        InitialRead = new DirectoryReadRequest(path, PaneSort.Default, (request, listing, sortedWith) =>
+        var read = new DirectoryReadRequest(path, PaneSort.Default, (request, listing, sortedWith) =>
         {
             var left = initialLeft;
             var right = initialRight;
@@ -36,10 +51,9 @@ internal sealed class DirectoryNavigation
             var rightChanged = right?.Complete(request, listing, sortedWith) ?? false;
             return leftChanged || rightChanged;
         });
-        initialLeft = new DirectoryPane(InitialRead);
-        initialRight = new DirectoryPane(InitialRead);
-        _leftTabs = new PaneTabs(initialLeft);
-        _rightTabs = new PaneTabs(initialRight);
+        initialLeft = new DirectoryPane(read);
+        initialRight = new DirectoryPane(read);
+        return (new PaneTabs(initialLeft), new PaneTabs(initialRight), read);
     }
 
     public DirectoryPane PaneFor(PaneSide side) => TabsGroupFor(side).Active;

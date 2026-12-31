@@ -469,7 +469,7 @@ internal static class DirectoryPaneFormatter
         if (label is null || width < MinWidthForInlineLabel)
             return (TerminalText.Clip(name, width - suffix.Length) + suffix, "");
 
-        var fullName = name + suffix;
+        var fullName = TerminalText.EscapeUnpairedSurrogates(name) + suffix;
         var fullNameColumns = TerminalText.MeasureColumns(fullName);
         var labelColumns = TerminalText.MeasureColumns(label);
         if (fullNameColumns + LabelSeparator.Length + labelColumns <= width)

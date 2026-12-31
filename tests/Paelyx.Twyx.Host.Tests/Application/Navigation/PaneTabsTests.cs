@@ -15,6 +15,96 @@ namespace Paelyx.Twyx.Host.Tests.Application.Navigation;
 
 public sealed class PaneTabsTests
 {
+    [Fact]
+    public async Task Restore_LoadsVisibleHomesIndependentlyAndReusesEachVisitedPane()
+    {
+        var tabs = new TabSnapshot(
+            [new(@"C:\slow", "First"), new(@"D:\work", "Work"), new(@"D:\work", "Work")],
+            [new(@"C:\other", "Other")]);
+        var reads = new ConcurrentQueue<string>();
+        using var posted = new BlockingCollection<Action>();
+        using var slow = new ManualResetEventSlim();
+        using var session = new NavigationSession(@"C:\start", (path, token) =>
+        {
+            reads.Enqueue(path);
+            if (path == @"C:\slow")
+                slow.Wait(token);
+            return new DirectoryListing([new("entry", false)]);
+        }, tabs: tabs);
+        session.Resize(8);
+        var first = session.Left;
+        var snapshot = session.CaptureTabs();
+        snapshot.HasSameTabs(tabs).Should().BeTrue();
+        session.LeftTabs.ActiveIndex.Should().Be(0);
+        session.RightTabs.ActiveIndex.Should().Be(0);
+        session.Active.Should().BeSameAs(first);
+        reads.Should().BeEmpty();
+
+        var start = session.StartAsync(posted.Add, () => { });
+        DrainUntil(posted, () => session.Right.IsReadyForDirectoryOperation);
+        start.IsCompleted.Should().BeFalse();
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(ToggleMark);
+        session.Right.MarkCount.Should().Be(1);
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(NextTab);
+        Drain(posted);
+        var second = session.Left;
+        second.IsReadyForDirectoryOperation.Should().BeTrue();
+        await session.ExecuteAsync(ToggleMark);
+        await session.ExecuteAsync(SortBySize);
+        Drain(posted);
+        await session.ExecuteAsync(NextTab);
+        Drain(posted);
+        session.Left.Should().NotBeSameAs(second);
+        session.Left.MarkCount.Should().Be(0);
+        session.Left.Sort.Should().Be(PaneSort.Default);
+        session.EnumerateOpenPanes().Should().Equal(first, second, session.Left, session.Right);
+        session.CaptureTabs().HasSameTabs(snapshot).Should().BeTrue();
+
+        slow.Set();
+        await start.WaitAsync(TimeSpan.FromSeconds(5));
+        Drain(posted);
+        first.IsReadyForDirectoryOperation.Should().BeTrue();
+        session.Left.Path.Should().Be(@"D:\work");
+        await session.ExecuteAsync(PreviousTab);
+        session.Left.Should().BeSameAs(second);
+        second.MarkCount.Should().Be(1);
+        await session.ExecuteAsync(CloseTab);
+        snapshot.Left.Should().Equal(tabs.Left);
+        session.CaptureTabs().HasSameTabs(snapshot).Should().BeFalse();
+        reads.Should().BeEquivalentTo([@"C:\slow", @"C:\other", @"D:\work", @"D:\work"]);
+    }
+
+    [Fact]
+    public async Task Restore_CloseBeforeCompletionReadsNeighborOnceAndIgnoresQueuedResults()
+    {
+        var tabs = new TabSnapshot([new(@"C:\first", "First"), new(@"C:\next", "Next")], []);
+        var reads = new ConcurrentQueue<string>();
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(@"C:\start", (path, _) =>
+        {
+            reads.Enqueue(path);
+            return new DirectoryListing([new(Path.GetFileName(path), false)]);
+        }, tabs: tabs);
+        var redraws = 0;
+        await session.StartAsync(posted.Add, () => redraws++);
+        var closed = session.Left;
+        await session.ExecuteAsync(CloseTab);
+        var neighbor = session.Left;
+        await session.ExecuteAsync(CloseTab);
+        var before = redraws;
+        Drain(posted);
+
+        redraws.Should().Be(before + 2);
+        closed.VisibleListing.Should().BeNull();
+        session.Left.Should().BeSameAs(neighbor);
+        session.Left.EntryAt(0).Entry.Name.Should().Be("next");
+        session.Right.Path.Should().Be(@"C:\start");
+        session.CaptureTabs().HasSameTabs(TabSnapshot.Empty).Should().BeTrue();
+        reads.Should().BeEquivalentTo([@"C:\first", @"C:\start", @"C:\next"]);
+    }
+
     [Theory]
     [InlineData(@"C:\", @"C:\")]
     [InlineData(@"c:\", @"c:\")]
@@ -789,6 +879,10 @@ public sealed class PaneTabsTests
 
         session.Left.Path.Should().Be(@"C:\base\renamed");
         session.LeftTabs.Tabs.Should().Equal(new PaneTab(@"C:\base", "base"));
+
+        await session.ExecuteAsync(PinTab);
+        Drain(posted);
+        session.LeftTabs.Tabs.Should().Equal(new PaneTab(@"C:\base", "base"), new PaneTab(@"C:\base\renamed", "renamed"));
     }
 
     [Fact]

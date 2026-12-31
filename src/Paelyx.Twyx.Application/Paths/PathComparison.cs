@@ -4,6 +4,19 @@ public static class PathComparison
 {
     private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
 
+    internal static string? ResolveAbsolutePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return null;
+
+        var normalized = path.Replace('/', '\\');
+        var driveRooted = normalized is [var drive, ':', '\\', ..] && char.IsAsciiLetter(drive);
+        if (!driveRooted && !normalized.StartsWith(@"\\", StringComparison.Ordinal))
+            return null;
+
+        return ResolveSegments(normalized);
+    }
+
     // GetFullPath trims significant dots and spaces in existing Windows directory names.
     internal static string? ResolveSegments(string path)
     {

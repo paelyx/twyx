@@ -15,6 +15,7 @@ internal abstract class TwyxDialog : Dialog
 {
     // Border and shadow occupy three rows, the button area three more, and the message starts at Y = 1.
     private const int MessageOverhead = 7;
+    protected const string UneditableDestination = "Enter a destination. The default path contains invalid Unicode.";
     private static readonly Rectangle DefaultScreen = new(0, 0, 80, 24);
     private static readonly HashSet<FileCommand> EmptyCommands = [];
 
@@ -287,6 +288,7 @@ internal abstract class TwyxDialog : Dialog
 
     protected string FormatPathPreview(string path, int width)
     {
+        path = TerminalText.EscapeUnpairedSurrogates(path);
         if (TerminalText.MeasureColumns(path) <= width)
             return path;
 

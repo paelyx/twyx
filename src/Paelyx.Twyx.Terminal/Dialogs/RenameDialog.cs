@@ -1,5 +1,6 @@
 using Paelyx.Twyx.Application.Operations.Validation;
 using Paelyx.Twyx.Terminal.Input;
+using Paelyx.Twyx.Terminal.Rendering;
 using Paelyx.Twyx.Terminal.Settings;
 using Terminal.Gui.App;
 using Terminal.Gui.Drawing;
@@ -28,7 +29,7 @@ internal sealed class RenameDialog : NamePromptDialog
             parentPath,
             new TextField
             {
-                Text = initialText ?? originalName
+                Text = TerminalText.EditableOrEmpty(initialText ?? originalName)
             },
             settings,
             initialError,
@@ -38,6 +39,8 @@ internal sealed class RenameDialog : NamePromptDialog
         _originalName = originalName;
         _isDirectory = isDirectory;
         _hasInitialText = initialText is not null;
+        if (InputField.Text.Length == 0 && (initialText ?? originalName).Length > 0)
+            ErrorText = TerminalText.Clip($"Enter a new name for {originalName}", InnerWidth);
     }
 
     internal static int ComputeInitialSelectionGraphemes(string name, bool isDirectory)
@@ -48,7 +51,7 @@ internal sealed class RenameDialog : NamePromptDialog
 
     protected override void ConfigureInitialSelection(TextField input)
     {
-        if (!_hasInitialText)
+        if (!_hasInitialText && input.Text.Length > 0)
         {
             input.SelectedStart = 0;
             input.InsertionPoint = ComputeInitialSelectionGraphemes(_originalName, _isDirectory);

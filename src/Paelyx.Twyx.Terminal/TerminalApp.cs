@@ -28,13 +28,14 @@ public static class TerminalApp
         FileCommand.NewFile
     ];
 
-    public static void Run(
+    public static TabSnapshot Run(
         NavigationSession session,
         TerminalSettings settings,
         IFileOperations? operations = null,
         IRecycleBin? recycleBin = null,
         IClipboardWriter? clipboard = null,
-        IFavoritesStore? favoritesStore = null)
+        IFavoritesStore? favoritesStore = null,
+        TabStoreError? tabLoadError = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
@@ -155,6 +156,8 @@ public static class TerminalApp
                     wakeup.Run(app, window);
                 else
                     app.Run(window);
+
+                return session.CaptureTabs();
             }
             finally
             {
@@ -162,8 +165,6 @@ public static class TerminalApp
                 favoritesRunner?.DetachUi();
             }
         }
-
-        return;
 
         void TriggerAddFavorite()
         {
@@ -248,32 +249,32 @@ public static class TerminalApp
             _ = session.StartAsync(
                 action => wakeup.Post(app, action),
                 window.NavigationChanged,
-                HandleFileLaunchFailed);
+                HandleFileLaunchFailed,
+                onPinRejected: () => footerStatus.ShowTransient("Cannot pin folder. The path cannot be saved safely.", protect: true));
 
             if (settings.Warning is { } warning)
             {
-                wakeup.Post(app, () =>
-                {
-                    if (closed)
-                        return;
-
-                    var suffix = warning.UsedDefaults
-                        ? "\n\nDefault settings will be used."
-                        : "";
-                    void ShowWarning() => MessageDialog.Show(
-                        app,
-                        "Settings Warning",
-                        $"Settings warning for:\n{warning.Path}\n\nReason:\n{warning.Reason}{suffix}",
-                        settings,
-                        availableCommands);
-
-                    modals.EnqueueOrRun(() =>
-                    {
-                        if (!closed)
-                            RunModal(ShowWarning);
-                    });
-                });
+                var suffix = warning.UsedDefaults ? "\n\nDefault settings will be used." : "";
+                PostWarning("Settings Warning", $"Settings warning for:\n{warning.Path}\n\nReason:\n{warning.Reason}{suffix}");
             }
+
+            if (tabLoadError is { } error)
+                PostWarning("Pinned Tabs Warning", TabStoreMessages.LoadFailed(error));
+        }
+
+        void PostWarning(string title, string message)
+        {
+            wakeup.Post(app, () =>
+            {
+                if (closed)
+                    return;
+
+                modals.EnqueueOrRun(() =>
+                {
+                    if (!closed)
+                        RunModal(() => MessageDialog.Show(app, title, message, settings, availableCommands));
+                });
+            });
         }
         // ReSharper restore AccessToDisposedClosure
     }

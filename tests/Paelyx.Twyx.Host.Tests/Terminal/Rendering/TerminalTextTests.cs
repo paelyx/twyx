@@ -6,6 +6,16 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Rendering;
 
 public class TerminalTextTests
 {
+    [Fact]
+    public void Clip_EscapesOnlyUnpairedSurrogatesBeforeMeasuring()
+    {
+        const string text = "\uDC00🚀\uD800";
+        TerminalText.Clip(text, 20).Should().Be("<U+DC00>🚀<U+D800>");
+        TerminalText.Clip(text, 9).Should().Be("<U+DC00>…");
+        TerminalText.Clip(text, 9, keepEnd: true).Should().Be("…<U+D800>");
+        TerminalText.Wrap(text, 20).Should().Equal("<U+DC00>🚀<U+D800>");
+    }
+
     [Theory]
     [InlineData("folder", 0, "", "")]
     [InlineData("folder", 1, "…", "…")]

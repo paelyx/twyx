@@ -12,6 +12,33 @@ public class ResetKeybindingsProcessTests
     private static readonly TimeSpan ProcessTimeout = TimeSpan.FromSeconds(15);
 
     [Theory]
+    [InlineData("--help")]
+    [InlineData("--version")]
+    [InlineData("--reset-keybindings")]
+    public void NonInteractiveCommands_LeaveLockedTabAndFavoriteFilesAlone(string command)
+    {
+        using var temp = new TempTestDirectory();
+        var app = CopyHostBuildTo(Path.Combine(temp.RootPath, "app"));
+        var config = Directory.CreateDirectory(Path.Combine(temp.RootPath, "config")).FullName;
+        var tabs = Path.Combine(config, "tabs.json");
+        var favorites = Path.Combine(config, "favorites.json");
+        File.WriteAllText(tabs, "original tabs");
+        File.WriteAllText(favorites, "original favorites");
+
+        using (File.Open(tabs, FileMode.Open, FileAccess.Read, FileShare.None))
+        using (File.Open(favorites, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var result = RunHost(app, temp.RootPath, [command], config);
+            result.ExitCode.Should().Be(0);
+            result.Stderr.Should().BeEmpty();
+        }
+
+        File.ReadAllText(tabs).Should().Be("original tabs");
+        File.ReadAllText(favorites).Should().Be("original favorites");
+        File.Exists(tabs + ".lock").Should().BeFalse();
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void Version_FromDifferentWorkingDirectoryExitsWithoutCreatingSettings(bool portable)

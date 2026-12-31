@@ -108,7 +108,7 @@ internal sealed class BatchTransferDialog : TwyxDialog
 
         if (!compact)
             row++;
-        _input = new TextField { Text = selection.BaseDestinationDirectory ?? "" };
+        _input = new TextField { Text = TerminalText.EditableOrEmpty(selection.BaseDestinationDirectory ?? "") };
         ConfigureTextField(_input);
         AddField("To:", row, _input);
         row += compact ? 1 : 2;
@@ -210,6 +210,12 @@ internal sealed class BatchTransferDialog : TwyxDialog
                 _input.InsertionPoint = graphemes;
             }
 
+            if (_input.Text.Length == 0 && selection.BaseDestinationDirectory is { Length: > 0 })
+            {
+                _statusLabel.Text = UneditableDestination;
+                SetReviewLines([], []);
+                return;
+            }
             ScheduleValidate();
         };
     }
