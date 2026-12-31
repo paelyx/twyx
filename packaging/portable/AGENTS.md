@@ -178,6 +178,9 @@ Reusing `Ctrl+N` to create a file in a pane and scroll down in a dialog list wor
 | `F6` | `move` | Move to the other pane's directory by default |
 | `F7` | `newFolder` | Create a folder |
 | `Ctrl+N` | `newFile` | Create an empty file |
+| `Ctrl+C` | `copyFiles` | Copy marks or the focused item to the Windows clipboard |
+| `Ctrl+X` | `cutFiles` | Cut marks or the focused item for a later move |
+| `Ctrl+V` | `pasteFiles` | Review and paste files into the open folder of the active tab |
 | `Alt+Shift+C` | `copyFullPath` | Copy the focused item's full path to the clipboard (ignores marks) |
 | `Ctrl+Shift+C` | `copyName` | Copy the focused item's name, including extension, to the clipboard (ignores marks) |
 | `Del` | `recycle` | Ask to move items to the Windows Recycle Bin |
@@ -193,7 +196,19 @@ Closing the last tab clears that side's list. Startup selects the first tab on e
 An unpinned side opens the launch directory. Other tabs load on first selection. Use `goToTabHome` to return home
 or retry an unavailable folder. Working paths, selection, cursor, scrolling, expanded branches, filters, sorting
 and marks last only for the session. Hidden marks in other tabs stay outside the active tab's operations.
-Copy and Move target the visible tab on the opposite side.
+F5/F6 target the visible tab on the opposite side. Clipboard commands use only the active tab.
+
+`copyFiles` and `cutFiles` include hidden marks after explicit review. They keep the originals and marks in place.
+`pasteFiles` reads Windows file lists from Twyx or Explorer and ignores plain text. Review Copy or Move before
+starting. The destination is the open folder, independent of the focused row, marks and filter. Conflicts block
+the batch. A copy can be pasted repeatedly. A move removes completed items from an unchanged cut list.
+After a clipboard update warning, reselect remaining items before pasting in another application or session.
+
+Both tested terminals intercepted `Ctrl+V` without a selection. WezTerm mapped it to clipboard paste and
+Windows Terminal could insert paths as filter text. Clear that filter with `Esc`. A tested alternative is
+`"pasteFiles": ["Ctrl+V", "F10"]`. For terminal text selection conflicts try `"copyFiles": ["Ctrl+C", "F8"]`
+and `"cutFiles": ["Ctrl+X", "F9"]`. Check for existing bindings first. These actions have no effect on
+text-field editing or `listPageDown`.
 
 Twyx accepts absolute drive and UNC home paths in `tabs.json`. It resolves `.` and `..` for navigation and preserves
 the stored spelling. Automatically generated labels replace control characters and line separators with spaces.

@@ -139,7 +139,7 @@ public class BatchOperationsTests
         var plan = new BatchTransferPlan(
             snapshot,
             snapshot.EffectiveTargets.Select((t, i) =>
-                new BatchTransferTarget(t, Path.Combine(@"D:\out", t.RootMark.Name), new FileIdentityToken(1, (ulong)(i + 1)))).ToArray());
+                new BatchTransferTarget(t, Path.Combine(@"D:\out", t.CoveredMarks[0].Mark.Name), new FileIdentityToken(1, (ulong)(i + 1)))).ToArray());
 
         var progressEvents = new List<FileOperationProgress>();
         var ops = new FakeBatchFileOperations
@@ -396,7 +396,7 @@ public class BatchOperationsTests
         retry.AllMarks.Select(mark => mark.NormalizedPath).Should().Equal(remark
             ? new[] { @"X:\root\a", @"X:\root\b" }
             : new[] { @"X:\root\b" });
-        retry.AllMarks.Should().NotContain(mark => mark.MarkId == snapshot.EffectiveTargets[0].RootMark.Id);
+        retry.AllMarks.Should().NotContain(mark => mark.MarkId == snapshot.EffectiveTargets[0].CoveredMarks[0].Mark.Id);
     }
 
     [Theory]
@@ -473,7 +473,7 @@ public class BatchOperationsTests
         var result = BatchOperationExecutor.ExecuteTransfer(new(snapshot, validation.Targets), ops, _ => { }, default);
         session.ApplyBatchMarkReconciliation(result.BatchResult!);
 
-        session.Active.GetMarksSnapshot().Should().ContainSingle().Which.Should().Be(snapshot.EffectiveTargets[0].RootMark);
+        session.Active.GetMarksSnapshot().Should().ContainSingle().Which.Should().Be(snapshot.EffectiveTargets[0].CoveredMarks[0].Mark);
     }
 
     [Theory]
@@ -565,14 +565,14 @@ public class BatchOperationsTests
         }
         var freshLeft = session.Left.GetMarksSnapshot().Single(mark => mark.NormalizedPath == original);
         var freshRight = session.Right.GetMarksSnapshot().Single();
-        freshLeft.Id.Should().BeGreaterThan(snapshot.EffectiveTargets[0].RootMark.Id);
+        freshLeft.Id.Should().BeGreaterThan(snapshot.EffectiveTargets[0].CoveredMarks[0].Mark.Id);
 
         session.ApplyBatchMarkReconciliation(batch);
         await session.RefreshAfterOperationAsync(plan with { OriginAnchor = snapshot.Anchor });
         DrainQueue();
 
         var retry = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.DeletePermanently, true).Batch!.Prepare();
-        retry.EffectiveTargets.Select(target => target.RootMark).Should().Equal(freshLeft, snapshot.EffectiveTargets[1].RootMark);
+        retry.EffectiveTargets.Select(target => target.CoveredMarks[0].Mark).Should().Equal(freshLeft, snapshot.EffectiveTargets[1].CoveredMarks[0].Mark);
         session.Right.GetMarksSnapshot().Should().Equal(freshRight);
         session.Left.HiddenMarkCount.Should().Be(0);
     }
@@ -677,6 +677,7 @@ public class BatchOperationsTests
         public FileOperationResult Move(string s, string d, Action<FileOperationProgress> report, bool? isDirectory, FileIdentityToken? identity, CancellationToken token) =>
             Move(s, d, report, token);
 
+        public FileIdentityToken? GetSourceIdentity(string path, bool isDirectory) => new FileIdentityToken(1, 1);
         public PathProbeKind ProbePath(string path) => ProbeOverride?.Invoke(path) ?? PathProbeKind.Missing;
 
         public TransferPrecheckResult ValidateTransferTarget(FileOperationKind kind, string sourcePath, bool expectedIsDirectory, string destinationPath, CancellationToken token) =>

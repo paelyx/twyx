@@ -10,106 +10,20 @@ public sealed class ClipboardCopyRunner(
 {
     public static readonly TimeSpan DefaultBusyTimeout = TimeSpan.FromMilliseconds(240);
 
-    private readonly CancellationTokenSource _cancellation = new();
-    private readonly Lock _gate = new();
-    private readonly Queue<QueuedRequest> _queue = new();
-    private readonly Func<Action, Task> _schedule = schedule ?? Task.Run;
-    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
-    private readonly TimeSpan _busyTimeout = busyTimeout ?? DefaultBusyTimeout;
-    private bool _workerRunning;
-    private bool _disposed;
+    private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
+    private readonly TimeSpan _timeout = busyTimeout ?? DefaultBusyTimeout;
+    public ClipboardDispatcher Queue { get; } = new(post, schedule);
 
     public bool Enqueue(ClipboardCopyRequest request)
     {
-        var enqueuedAt = _timeProvider.GetTimestamp();
-        lock (_gate)
+        var start = _clock.GetTimestamp();
+        return Queue.Enqueue(_ =>
         {
-            if (_disposed)
-                return false;
-
-            _queue.Enqueue(new QueuedRequest(request, enqueuedAt));
-            if (_workerRunning)
-                return true;
-
-            _workerRunning = true;
-            var token = _cancellation.Token;
-            _ = _schedule(() => ProcessQueue(token));
-            return true;
-        }
+            var remaining = _timeout - _clock.GetElapsedTime(start);
+            return remaining <= TimeSpan.Zero ? ClipboardWriteResult.Busy : writer.WriteText(request.Text, remaining);
+        }, result => onCompleted(new ClipboardCopyOutcome(request.Kind, result)),
+            ClipboardWriteResult.Unavailable, result => result == ClipboardWriteResult.Success);
     }
 
-    private void ProcessQueue(CancellationToken token)
-    {
-        while (true)
-        {
-            QueuedRequest item;
-            lock (_gate)
-            {
-                if (_disposed || token.IsCancellationRequested || _queue.Count == 0)
-                {
-                    _workerRunning = false;
-                    return;
-                }
-
-                item = _queue.Dequeue();
-            }
-
-            var remaining = _busyTimeout - _timeProvider.GetElapsedTime(item.EnqueuedAt);
-            ClipboardWriteResult result;
-            if (remaining <= TimeSpan.Zero)
-            {
-                result = ClipboardWriteResult.Busy;
-            }
-            else
-            {
-                try
-                {
-                    result = writer.WriteText(item.Request.Text, remaining);
-                }
-                catch (Exception ex) when (ex is not OutOfMemoryException)
-                {
-                    result = ClipboardWriteResult.Unavailable;
-                }
-            }
-
-            var outcome = new ClipboardCopyOutcome(item.Request.Kind, result);
-            lock (_gate)
-            {
-                if (_disposed || token.IsCancellationRequested)
-                {
-                    _workerRunning = false;
-                    return;
-                }
-
-                post(() =>
-                {
-                    if (!token.IsCancellationRequested)
-                        onCompleted(outcome);
-                });
-            }
-        }
-    }
-
-    public void Dispose()
-    {
-        lock (_gate)
-        {
-            if (_disposed)
-                return;
-
-            _disposed = true;
-            _queue.Clear();
-        }
-
-        try
-        {
-            _cancellation.Cancel();
-        }
-        finally
-        {
-            _cancellation.Dispose();
-        }
-    }
-
-    private readonly record struct QueuedRequest(ClipboardCopyRequest Request, long EnqueuedAt);
+    public void Dispose() => Queue.Dispose();
 }

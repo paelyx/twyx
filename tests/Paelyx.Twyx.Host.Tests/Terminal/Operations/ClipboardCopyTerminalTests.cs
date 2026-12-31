@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Operations;
+using Paelyx.Twyx.Application.Operations.Clipboard;
 using Paelyx.Twyx.Host.Settings;
 using Paelyx.Twyx.Host.Tests.Infrastructure;
 using Paelyx.Twyx.Terminal;
@@ -488,6 +490,219 @@ public class ClipboardCopyTerminalTests
         string.Concat(KeyHintsFormatter.Format(bindings, available, width, InputContext.Pane)
             .Select(hint => $"{new string(' ', hint.Gap)}{hint.Key} {hint.Label}"));
 
+    [Theory]
+    [InlineData(KeyCode.C, "с", FileCommand.CopyFiles)]
+    [InlineData(KeyCode.X, "ч", FileCommand.CutFiles)]
+    [InlineData(KeyCode.V, "м", FileCommand.PasteFiles)]
+    public void FileCommands_UsePhysicalKeysOnlyInPaneAndFilter(KeyCode code, string text, FileCommand command)
+    {
+        var bindings = TestSettings.DefaultBindings;
+        var available = new HashSet<FileCommand> { command };
+        foreach (var value in new[] { text, code.ToString() })
+        {
+            var key = new Key(code | KeyCode.CtrlMask) { AssociatedText = value };
+            foreach (var filter in new[] { true, false })
+                MainWindowInputResolver.Resolve(key, bindings, available, true, false, true, filter)
+                    .Should().Be(new MainWindowKeyResolution(MainWindowResolutionKind.FileCommand, FileCommand: command));
+
+            bindings.TryGetAction(InputContext.DialogTextField, key, out _).Should().BeFalse();
+            bindings.TryGetAction(InputContext.GoToPath, key, out _).Should().BeFalse();
+            bindings.TryGetAction(InputContext.DriveSelector, key, out _).Should().BeFalse();
+            if (code == KeyCode.V)
+            {
+                bindings.TryGetAction(InputContext.DialogList, key, out var action).Should().BeTrue();
+                action.Should().Be(KeyAction.ListPageDown);
+            }
+        }
+    }
+
+    [Fact]
+    public void FileCommands_HelpAndHintsFollowRemappingAndConflicts()
+    {
+        var available = new HashSet<FileCommand> { FileCommand.CopyFiles, FileCommand.CutFiles, FileCommand.PasteFiles };
+        var custom = TestSettings.WithKeybindings("""{ "pasteFiles": ["F10","Ctrl+V"], "cutFiles": null }""", out var warning);
+        warning.Should().BeNull();
+        FormatHints(custom, available, 460).Should().Contain("F10 Paste files").And.NotContain("Cut files");
+        var help = KeybindingsHelpFormatter.BuildEntries(custom, available, 120);
+        help.Should().NotContain(line => line.Action == KeyAction.CutFiles);
+        help.Should().Contain(line => line.Action == KeyAction.PasteFiles && line.Text.Contains("Ctrl+V") && line.Text.Contains("F10"));
+
+        var conflict = TestSettings.WithKeybindings("""{ "rename": "Ctrl+C" }""", out warning);
+        warning.Should().NotBeNull();
+        conflict.GetGestures(InputContext.Pane, KeyAction.CopyFiles).Should().BeEmpty();
+        conflict.GetGestures(InputContext.Filter, KeyAction.CopyFiles).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(FileOperationKind.Copy, 1)]
+    [InlineData(FileOperationKind.Move, 2)]
+    public void WindowsFiles_ExchangesBothFormatsAndTransfersOwnership(FileOperationKind kind, int effect)
+    {
+        using var native = new FileNative();
+        var clipboard = new WindowsFileClipboard(native);
+        string[] paths = [@"C:\папка с пробелами\report.txt", @"\\host\share\folder"];
+        var published = clipboard.Publish(paths, kind);
+
+        published.Status.Should().Be(FileClipboardStatus.Success);
+        native.Freed.Should().BeEmpty();
+        native.Blocks[15].Should().StartWith(new byte[] { 20, 0, 0, 0 }).And.EndWith(new byte[4]);
+        native.Blocks[15][16].Should().Be(1);
+        native.Blocks[FileNative.Effect].Should().Equal(BitConverter.GetBytes(effect));
+        clipboard.Read().Snapshot!.Matches(published.Snapshot!).Should().BeTrue();
+        native.Opens.Should().Be(2);
+        native.Closes.Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(6)]
+    [InlineData(-1)]
+    public void WindowsFiles_OnlyAnExactMoveEffectAllowsMoving(int effect)
+    {
+        using var native = new FileNative();
+        var clipboard = new WindowsFileClipboard(native);
+        clipboard.Read().Status.Should().Be(FileClipboardStatus.NoFiles);
+        native.Blocks[15] = FileDropFormat.Encode([@"C:\a", @"C:\a", @"C:\A"])!;
+        if (effect != 0)
+            native.Blocks[FileNative.Effect] = effect == -1 ? [2] : BitConverter.GetBytes(effect);
+
+        var snapshot = clipboard.Read().Snapshot!;
+        snapshot.Kind.Should().Be(FileOperationKind.Copy);
+        snapshot.Paths.Should().Equal(@"C:\a", @"C:\A");
+    }
+
+    [Theory]
+    [InlineData("short")]
+    [InlineData("offset")]
+    [InlineData("alignment")]
+    [InlineData("terminator")]
+    [InlineData("relative")]
+    [InlineData("ansi")]
+    [InlineData("surrogate")]
+    public void WindowsFiles_RejectsEntireMalformedList(string fault)
+    {
+        using var native = new FileNative();
+        var block = FileDropFormat.Encode([@"C:\one", @"D:\two"])!;
+        switch (fault)
+        {
+            case "short": block = block[..16]; break;
+            case "offset": block[0] = 250; break;
+            case "alignment": block[0]++; break;
+            case "terminator": block = block[..^2]; break;
+            case "relative": block[36] = (byte)'x'; break;
+            case "ansi": block[16] = 0; break;
+            case "surrogate": block[^5] = 0xd8; break;
+        }
+        native.Blocks[15] = block;
+        new WindowsFileClipboard(native).Read().Status.Should().Be(FileClipboardStatus.InvalidData);
+        native.Closes.Should().Be(1);
+    }
+
+    [Fact]
+    public void WindowsFiles_SecondFormatFailureClearsPartialDataAndFreesOnlyUnpublishedBlock()
+    {
+        using var native = new FileNative { FailEffect = true };
+        var result = new WindowsFileClipboard(native).Publish([@"C:\a"], FileOperationKind.Move);
+        result.Status.Should().Be(FileClipboardStatus.Unavailable);
+        native.Freed.Should().Equal(2);
+        native.Blocks.Should().BeEmpty();
+        native.Closes.Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData("version")]
+    [InlineData("effect")]
+    [InlineData("path")]
+    public void WindowsFiles_ConditionalClearPreservesChangedClipboard(string change)
+    {
+        using var native = new FileNative();
+        var clipboard = new WindowsFileClipboard(native);
+        var original = clipboard.Publish([@"C:\a"], FileOperationKind.Move).Snapshot!;
+        switch (change)
+        {
+            case "version": native.Version++; break;
+            case "effect": native.Blocks[FileNative.Effect][0] = 1; break;
+            case "path": native.Blocks[15] = FileDropFormat.Encode([@"C:\b"])!; break;
+        }
+        clipboard.UpdateCut(original, []).Status.Should().Be(FileClipboardStatus.Changed);
+        native.Blocks.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public void WindowsFiles_ZeroSequenceNeverClearsAnUnverifiableCut()
+    {
+        using var native = new FileNative();
+        var clipboard = new WindowsFileClipboard(native);
+        var original = clipboard.Publish([@"C:\a"], FileOperationKind.Move).Snapshot!;
+        native.Version = 0;
+        clipboard.UpdateCut(original, []).Status.Should().Be(FileClipboardStatus.Unavailable);
+        native.Blocks.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public void WindowsFiles_BusyReadStopsAtDeadlineWithoutEmptying()
+    {
+        var clock = new ManualTimeProvider();
+        using var native = new FileNative { Delay = clock.Advance };
+        new WindowsFileClipboard(native, clock).Read().Status.Should().Be(FileClipboardStatus.Busy);
+        native.Opens.Should().BeGreaterThan(1);
+        native.Closes.Should().Be(0);
+        native.Version.Should().Be(1);
+    }
+
+    private sealed class FileNative : IWindowsClipboardNative, IDisposable
+    {
+        public const uint Effect = 0xc123;
+        private readonly Dictionary<nint, GCHandle> _memory = [];
+        public Dictionary<uint, byte[]> Blocks { get; } = [];
+        public List<int> Freed { get; } = [];
+        public bool FailEffect { get; init; }
+        public Action<TimeSpan>? Delay { get; init; }
+        public uint Version { get; set; } = 1;
+        public int Opens { get; private set; }
+        public int Closes { get; private set; }
+        public bool IsSupported => true;
+        public uint RegisterClipboardFormat(string format) => format == "Preferred DropEffect" ? Effect : 0;
+        public uint GetClipboardSequenceNumber() => Version;
+        public bool IsClipboardFormatAvailable(uint format) => Blocks.ContainsKey(format);
+        public nint GetClipboardData(uint format) => Blocks.TryGetValue(format, out var bytes) ? Pin(bytes) : 0;
+        public nuint GlobalSize(nint handle) => (nuint)((byte[])_memory[handle].Target!).Length;
+        public nint GlobalAlloc(uint flags, nuint bytes) => Pin(new byte[(int)bytes]);
+        public nint GlobalFree(nint handle) { Freed.Add((int)handle); return 0; }
+        public nint GlobalLock(nint handle) => _memory[handle].AddrOfPinnedObject();
+        public bool GlobalUnlock(nint handle) => true;
+        public void CopyUnicodeText(nint destination, string text) => throw new NotSupportedException();
+        public nint CreateOwnerWindow() => 100;
+        public bool DestroyOwnerWindow(nint hwnd) => true;
+        public bool OpenClipboard(nint hwndOwner) { Opens++; return Delay is null; }
+        public bool CloseClipboard() { Closes++; return true; }
+        public bool EmptyClipboard() { Version++; Blocks.Clear(); return true; }
+        public nint SetClipboardData(uint format, nint handle)
+        {
+            if (format == Effect && FailEffect)
+                return 0;
+            Version++;
+            Blocks[format] = (byte[])_memory[handle].Target!;
+            return handle;
+        }
+        public int GetLastError() => Delay is null ? 0 : 5;
+        public void Sleep(TimeSpan delay) => Delay!(delay);
+        private nint Pin(byte[] bytes)
+        {
+            var id = _memory.Count + 1;
+            _memory[id] = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+            return id;
+        }
+        public void Dispose()
+        {
+            foreach (var handle in _memory.Values)
+                handle.Free();
+        }
+    }
+
     private sealed class FakeWindowsClipboardNative : IWindowsClipboardNative
     {
         private static readonly IntPtr FakeHandle = new(0x100);
@@ -570,6 +785,12 @@ public class ClipboardCopyTerminalTests
             return FailAt == "SetClipboardData" ? IntPtr.Zero : handle;
         }
 
+        public uint RegisterClipboardFormat(string format) => throw new NotSupportedException();
+        public uint GetClipboardSequenceNumber() => throw new NotSupportedException();
+        public bool IsClipboardFormatAvailable(uint format) => throw new NotSupportedException();
+        public IntPtr GetClipboardData(uint format) => throw new NotSupportedException();
+        public nuint GlobalSize(IntPtr handle) => throw new NotSupportedException();
+
         public int GetLastError() => LastError;
 
         public void Sleep(TimeSpan delay)
@@ -584,6 +805,7 @@ public class ClipboardCopyTerminalTests
         ManualResetEventSlim allowFinish,
         ManualResetEventSlim? finished = null) : IFileOperations
     {
+        public FileIdentityToken? GetSourceIdentity(string path, bool isDirectory) => new FileIdentityToken(1, 1);
         public PathProbeKind ProbePath(string path) =>
             path.EndsWith("Work", StringComparison.OrdinalIgnoreCase) ? PathProbeKind.Directory : PathProbeKind.Missing;
         public FileOperationResult Rename(string s, string n, bool d, CancellationToken t) => throw new NotSupportedException();

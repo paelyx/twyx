@@ -20,7 +20,7 @@ internal sealed class BatchReviewPages
         var offset = 0;
         for (var i = 0; i < _targets.Count; i++)
         {
-            var count = _targets[i].CoveredMarks.Count;
+            var count = Math.Max(1, _targets[i].CoveredMarks.Count);
             while (offset < count)
             {
                 _starts.Add((i, offset));
@@ -72,14 +72,14 @@ internal sealed class BatchReviewPages
             for (var item = 0; item < PageSize && targetIndex < _targets.Count; item++)
             {
                 var target = _targets[targetIndex];
-                var mark = target.CoveredMarks[markIndex];
-                var source = mark.NormalizedPath;
-                var hidden = mark.IsHidden ? " [hidden]" : "";
-                if (mark.MarkId != target.RootMark.Id)
+                var mark = target.CoveredMarks.Count == 0 ? null : target.CoveredMarks[markIndex];
+                var source = mark?.NormalizedPath ?? target.SourcePath;
+                var hidden = mark?.IsHidden == true ? " [hidden]" : "";
+                if (markIndex > 0)
                     Add($"  covered: {source}{hidden}", source);
                 else
                 {
-                    var tag = mark.IsDirectory ? "[Folder]" : "[File]";
+                    var tag = target.IsDirectory ? "[Folder]" : "[File]";
                     var label = $"{tag}{hidden} {source}";
                     if (validation is null)
                         Add(label, source);
@@ -90,7 +90,7 @@ internal sealed class BatchReviewPages
                     }
                 }
 
-                if (++markIndex == target.CoveredMarks.Count)
+                if (++markIndex >= target.CoveredMarks.Count)
                 {
                     targetIndex++;
                     markIndex = 0;

@@ -7,8 +7,8 @@ public static class BatchMarkReconciler
     internal static bool ReconcilePreview(NavigationSession session, BatchOperationSnapshot snapshot, IReadOnlySet<long> ids)
     {
         var roots = snapshot.EffectiveTargets
-            .Where(target => ids.Contains(target.RootMark.Id))
-            .Select(target => target.RootMark.NormalizedPath)
+            .Where(target => target.CoveredMarks.Count > 0 && ids.Contains(target.CoveredMarks[0].MarkId))
+            .Select(target => target.SourcePath)
             .ToHashSet(StringComparer.Ordinal);
         return ClearInvalidated(session, snapshot, ids, roots);
     }

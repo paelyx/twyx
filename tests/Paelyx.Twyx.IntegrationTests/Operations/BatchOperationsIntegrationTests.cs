@@ -3,6 +3,7 @@ using Microsoft.Win32.SafeHandles;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.Application.Operations.Batch;
+using Paelyx.Twyx.Application.Operations.Clipboard;
 using Paelyx.Twyx.FileSystem;
 using Paelyx.Twyx.FileSystem.Interop;
 using Paelyx.Twyx.FileSystem.Navigation;
@@ -285,7 +286,7 @@ public class BatchOperationsIntegrationTests : IDisposable
         session.ApplyBatchMarkReconciliation(batch);
         await session.RefreshAfterOperationAsync(result.RefreshPlan!);
         var retry = FileOperationWorkflow.PlanDeletion(session, FileOperationKind.DeletePermanently, true).Batch!.Prepare();
-        retry.EffectiveTargets.Should().ContainSingle().Which.RootMark.Should().Be(snapshot.EffectiveTargets[1].RootMark);
+        retry.EffectiveTargets.Should().ContainSingle().Which.CoveredMarks[0].Mark.Should().Be(snapshot.EffectiveTargets[1].CoveredMarks[0].Mark);
     }
 
     [Fact]
@@ -688,7 +689,7 @@ public class BatchOperationsIntegrationTests : IDisposable
         result.BatchResult!.SucceededCount.Should().Be(0);
         result.BatchResult.Items[1].Result!.ErrorCode.Should().Be(FileOperationErrorCode.NotFound);
         var retry = BatchTransferValidator.Validate(snapshot, dstDir, _ops);
-        retry.InvalidatedMarkIds.Should().Equal(snapshot.EffectiveTargets[1].RootMark.Id);
+        retry.InvalidatedMarkIds.Should().Equal(snapshot.EffectiveTargets[1].CoveredMarks[0].Mark.Id);
         File.Exists(Path.Combine(dstDir, "keep.txt")).Should().BeFalse();
     }
 
@@ -979,6 +980,265 @@ public class BatchOperationsIntegrationTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(FileOperationKind.Copy)]
+    [InlineData(FileOperationKind.Move)]
+    public async Task Clipboard_MixedSourcesIgnoreDestinationMarksAndCollapseCoveredChildren(FileOperationKind kind)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "Мои файлы")).FullName;
+        var child = Path.Combine(folder, "child.txt");
+        var sibling = Directory.CreateDirectory(folder + "-old").FullName;
+        var file = Path.Combine(sibling, "a b.txt");
+        File.WriteAllText(child, "inside");
+        File.WriteAllText(file, "outside");
+        var dest = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "out")).FullName;
+        Directory.CreateDirectory(Path.Combine(dest, "focus"));
+        using var session = new NavigationSession(dest, DirectoryReader.Read);
+        await session.StartAsync(action => action(), () => { });
+        await session.ExecuteAsync(NavigationCommand.MarkAll);
+        var clipboard = new TestClipboard(new([child, file, folder, child], kind, 12));
+        var transfers = new ClipboardTransfers(clipboard, _ops);
+
+        var preview = transfers.Prepare(PasteDestination.Capture(session)!, default).Preview!;
+
+        preview.Batch.SourcePane.Should().BeNull();
+        preview.Batch.EffectiveTargetCount.Should().Be(2);
+        preview.Validation.IsValid.Should().BeTrue();
+        var (result, failed) = transfers.Execute(preview, _ => { }, default);
+        result.Succeeded.Should().BeTrue();
+        failed.Should().BeFalse();
+        session.ApplyBatchMarkReconciliation(result.BatchResult!);
+        await session.RefreshAfterOperationAsync(result.RefreshPlan!);
+        session.Active.GetMarksSnapshot().Should().ContainSingle().Which.Name.Should().Be("focus");
+        File.ReadAllText(Path.Combine(dest, "Мои файлы", "child.txt")).Should().Be("inside");
+        File.ReadAllText(Path.Combine(dest, "a b.txt")).Should().Be("outside");
+        File.Exists(child).Should().Be(kind == FileOperationKind.Copy);
+        File.Exists(file).Should().Be(kind == FileOperationKind.Copy);
+        clipboard.Read().Status.Should().Be(kind == FileOperationKind.Copy ? FileClipboardStatus.Success : FileClipboardStatus.NoFiles);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Clipboard_CancellationAfterOneMoveRetriesOnlyRemainingOriginals(bool busy, bool replace)
+    {
+        var first = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "a")).FullName;
+        var child = Path.Combine(first, "nested");
+        var second = Path.Combine(_temp.RootPath, "b");
+        File.WriteAllText(child, "one");
+        File.WriteAllText(second, "two");
+        var dest = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "dest")).FullName;
+        using var session = new NavigationSession(dest, DirectoryReader.Read);
+        await session.StartAsync(action => action(), () => { });
+        var destination = PasteDestination.Capture(session)!;
+        var clipboard = new TestClipboard(new([second, child, first], FileOperationKind.Move, 5)) { Busy = busy };
+        var transfers = new ClipboardTransfers(clipboard, _ops);
+        var preview = transfers.Prepare(destination, default).Preview!;
+        using var cancel = new CancellationTokenSource();
+
+        var (result, failed) = transfers.Execute(preview, progress =>
+        {
+            if (progress.BatchCurrentTarget == 2 && progress.Phase == FileOperationPhase.Moving)
+                cancel.Cancel();
+        }, cancel.Token);
+
+        failed.Should().Be(busy);
+        result.BatchResult!.SucceededCount.Should().Be(1);
+        result.Cancelled.Should().BeTrue();
+        File.ReadAllText(Path.Combine(dest, "a", "nested")).Should().Be("one");
+        Directory.Exists(first).Should().BeFalse();
+        File.ReadAllText(second).Should().Be("two");
+        if (!busy)
+            clipboard.Read().Snapshot!.Paths.Should().Equal(second);
+        clipboard.Busy = false;
+        Directory.CreateDirectory(first);
+        File.WriteAllText(child, "replacement");
+        if (replace)
+        {
+            File.Move(second, second + ".saved");
+            File.WriteAllText(second, "new");
+        }
+
+        var retry = transfers.Prepare(destination, default).Preview!;
+        retry.Batch.EffectiveTargets.Should().ContainSingle().Which.SourcePath.Should().Be(second);
+        retry.Validation.IsValid.Should().Be(!replace);
+        if (!replace)
+        {
+            transfers.Execute(retry, _ => { }, default).Result.Succeeded.Should().BeTrue();
+            File.ReadAllText(Path.Combine(dest, "b")).Should().Be("two");
+            clipboard.Read().Status.Should().Be(FileClipboardStatus.NoFiles);
+        }
+        else
+            File.ReadAllText(second).Should().Be("new");
+        File.ReadAllText(child).Should().Be("replacement");
+    }
+
+    [Fact]
+    public async Task Clipboard_PartialCrossVolumeFolderRetainsOnlyRemainingContentsForRetry()
+    {
+        var src = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "folder")).FullName;
+        File.WriteAllText(Path.Combine(src, "first"), "one");
+        File.WriteAllText(Path.Combine(src, "second"), "two");
+        var dest = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "dest")).FullName;
+        var other = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "other")).FullName;
+        using var session = new NavigationSession(dest, DirectoryReader.Read);
+        await session.StartAsync(action => action(), () => { });
+        var clipboard = new TestClipboard(new([src], FileOperationKind.Move, 7));
+        var transfers = new ClipboardTransfers(clipboard, new CrossVolumeMoveTestOps(_ops, _ => { }));
+        var preview = transfers.Prepare(PasteDestination.Capture(session)!, default).Preview!;
+        using var cancel = new CancellationTokenSource();
+
+        var (result, _) = transfers.Execute(preview, progress =>
+        {
+            if (progress is { Phase: FileOperationPhase.RemovingOriginals, ItemsProcessed: 1 })
+                cancel.Cancel();
+        }, cancel.Token);
+
+        result.BatchResult!.PartialCount.Should().Be(1);
+        clipboard.Read().Snapshot!.Paths.Should().Equal(src);
+        var left = Directory.GetFiles(src).Should().ContainSingle().Which;
+        var remainingText = File.ReadAllText(left);
+        Directory.GetFiles(Path.Combine(dest, "folder")).Should().HaveCount(2);
+        using var next = new NavigationSession(other, DirectoryReader.Read);
+        await next.StartAsync(action => action(), () => { });
+        var retry = transfers.Prepare(PasteDestination.Capture(next)!, default).Preview!;
+        transfers.Execute(retry, _ => { }, default).Result.Succeeded.Should().BeTrue();
+        File.ReadAllText(Directory.GetFiles(Path.Combine(other, "folder")).Should().ContainSingle().Which)
+            .Should().Be(remainingText);
+        Directory.Exists(src).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Clipboard_ConflictsAndIdentityChangesBlockWholeBatch()
+    {
+        var a = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "one")).FullName;
+        var b = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "two")).FullName;
+        var dest = Directory.CreateDirectory(Path.Combine(a, "inside")).FullName;
+        var file = Path.Combine(a, "same");
+        var other = Path.Combine(b, "same");
+        File.WriteAllText(file, "one");
+        File.WriteAllText(other, "two");
+        using var session = new NavigationSession(dest, DirectoryReader.Read);
+        await session.StartAsync(action => action(), () => { });
+        var destination = PasteDestination.Capture(session)!;
+        var clipboard = new TestClipboard(new([file, other], FileOperationKind.Move, 1));
+        var transfers = new ClipboardTransfers(clipboard, _ops);
+
+        transfers.Prepare(destination, default).Preview!.Validation.Issues.Should()
+            .Contain(issue => issue.Kind == BatchConflictKind.DuplicateDestination);
+        clipboard.Publish([a], FileOperationKind.Move);
+        transfers.Prepare(destination, default).Preview!.Validation.Issues.Should()
+            .Contain(issue => issue.ErrorCode == FileOperationErrorCode.DestinationInsideSource);
+        clipboard.Publish([file, b], FileOperationKind.Move);
+        var preview = transfers.Prepare(destination, default).Preview!;
+        Directory.Move(b, b + ".saved");
+        Directory.CreateDirectory(b);
+        var (result, _) = transfers.Execute(preview, _ => { }, default);
+        result.ErrorCode.Should().Be(FileOperationErrorCode.VerificationMismatch);
+        Directory.GetFileSystemEntries(dest).Should().BeEmpty();
+        File.ReadAllText(file).Should().Be("one");
+        transfers.Prepare(destination, default).Preview!.Validation.IsValid.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Clipboard_CutDoesNotAdoptAReplacementBeforeFirstPaste()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "source")).FullName;
+        var path = Path.Combine(folder, "file");
+        File.WriteAllText(path, "original");
+        using var source = new NavigationSession(folder, DirectoryReader.Read);
+        await source.StartAsync(action => action(), () => { });
+        var clipboard = new TestClipboard(new([], FileOperationKind.Copy, 10));
+        var transfers = new ClipboardTransfers(clipboard, _ops);
+        var cut = FileOperationWorkflow.PlanClipboard(source, FileOperationKind.Move)!.Prepare();
+        transfers.Publish(cut, default).Status.Should().Be(FileClipboardStatus.Success);
+        File.ReadAllText(path).Should().Be("original");
+        File.Move(path, path + ".saved");
+        File.WriteAllText(path, "replacement");
+        using var dest = new NavigationSession(_temp.RootPath, DirectoryReader.Read);
+        await dest.StartAsync(action => action(), () => { });
+
+        var preview = transfers.Prepare(PasteDestination.Capture(dest)!, default).Preview!;
+
+        preview.Validation.Issues.Should().ContainSingle().Which.ErrorCode.Should().Be(FileOperationErrorCode.VerificationMismatch);
+        File.ReadAllText(path).Should().Be("replacement");
+    }
+
+    [Fact]
+    public async Task Clipboard_DoesNotClearNewerCutOfTheSamePathsDuringExecution()
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "from")).FullName;
+        var file = Path.Combine(dir, "note");
+        File.WriteAllText(file, "original");
+        var clipboard = new TestClipboard(new([file], FileOperationKind.Move, 1));
+        using var session = new NavigationSession(_temp.RootPath, DirectoryReader.Read);
+        await session.StartAsync(action => action(), () => { });
+        var transfers = new ClipboardTransfers(clipboard, _ops);
+        var preview = transfers.Prepare(PasteDestination.Capture(session)!, default).Preview!;
+
+        var (result, failed) = transfers.Execute(preview, _ =>
+        {
+            if (clipboard.Read().Snapshot!.Version == 1)
+                clipboard.Publish([file], FileOperationKind.Move);
+        }, default);
+
+        result.Succeeded.Should().BeTrue();
+        failed.Should().BeFalse();
+        clipboard.Read().Snapshot!.Version.Should().Be(2);
+        clipboard.Read().Snapshot!.Paths.Should().Equal(file);
+        File.ReadAllText(Path.Combine(_temp.RootPath, "note")).Should().Be("original");
+    }
+
+    [Fact]
+    public async Task Clipboard_SameDirectoryAndMissingSourceNeverStartAMove()
+    {
+        var file = Path.Combine(_temp.RootPath, "item");
+        File.WriteAllText(file, "original");
+        var clipboard = new TestClipboard(new([file], FileOperationKind.Move, 1));
+        using var session = new NavigationSession(_temp.RootPath, DirectoryReader.Read);
+        await session.StartAsync(action => action(), () => { });
+        var destination = PasteDestination.Capture(session)!;
+        var transfers = new ClipboardTransfers(clipboard, _ops);
+
+        var same = transfers.Prepare(destination, default).Preview!;
+
+        same.Validation.Issues.Should().Contain(issue => issue.ErrorCode == FileOperationErrorCode.SameObject);
+        File.ReadAllText(file).Should().Be("original");
+        File.Move(file, file + ".saved");
+        var missing = transfers.Prepare(destination, default).Preview!;
+        missing.Validation.Issues.Should().ContainSingle().Which.ErrorCode.Should().Be(FileOperationErrorCode.NotFound);
+        clipboard.Read().Snapshot!.Version.Should().Be(1);
+    }
+
+    private sealed class TestClipboard(FileClipboardSnapshot initial) : IFileClipboard
+    {
+        private FileClipboardSnapshot? _current = initial;
+        public bool Busy { get; set; }
+        public FileClipboardResult Read() => _current is null
+            ? new(FileClipboardStatus.NoFiles)
+            : new(FileClipboardStatus.Success, _current);
+
+        public FileClipboardResult Publish(IReadOnlyList<string> paths, FileOperationKind kind)
+        {
+            _current = new(paths, kind, (_current?.Version ?? 0) + 1);
+            return Read();
+        }
+
+        public FileClipboardResult UpdateCut(FileClipboardSnapshot expected, IReadOnlyList<string> remaining)
+        {
+            if (Busy)
+                return new(FileClipboardStatus.Busy);
+            if (_current is null || !expected.Matches(_current))
+                return new(FileClipboardStatus.Changed);
+            if (remaining.Count > 0)
+                return Publish(remaining, FileOperationKind.Move);
+
+            _current = null;
+            return new(FileClipboardStatus.Success);
+        }
+    }
+
     private static BatchOperationSnapshot CreateSnapshot(
         FileOperationKind kind,
         string srcDir,
@@ -1005,6 +1265,7 @@ public class BatchOperationsIntegrationTests : IDisposable
         FileSystemOperations inner,
         Action<string, string> onAfterCopy) : IFileOperations
     {
+        public FileIdentityToken? GetSourceIdentity(string path, bool isDirectory) => inner.GetSourceIdentity(path, isDirectory);
         public PathProbeKind ProbePath(string path) => inner.ProbePath(path);
         public TransferPrecheckResult ValidateTransferTarget(FileOperationKind kind, string sourcePath, bool expectedIsDirectory, string destinationPath, CancellationToken token) =>
             inner.ValidateTransferTarget(kind, sourcePath, expectedIsDirectory, destinationPath, token);
@@ -1028,6 +1289,7 @@ public class BatchOperationsIntegrationTests : IDisposable
 
     private sealed class CrossVolumeMoveTestOps(FileSystemOperations inner, Action<string> beforeVerification) : IFileOperations
     {
+        public FileIdentityToken? GetSourceIdentity(string path, bool isDirectory) => inner.GetSourceIdentity(path, isDirectory);
         public PathProbeKind ProbePath(string path) => inner.ProbePath(path);
         public TransferPrecheckResult ValidateTransferTarget(FileOperationKind kind, string sourcePath, bool expectedIsDirectory, string destinationPath, CancellationToken token) =>
             inner.ValidateTransferTarget(kind, sourcePath, expectedIsDirectory, destinationPath, token);

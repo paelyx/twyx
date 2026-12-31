@@ -4,69 +4,85 @@ namespace Paelyx.Twyx.Application.Operations.Batch;
 
 public static class BatchOperationPlanner
 {
+    internal static void Sort<T>(T[] items, Func<T, string> path, CancellationToken token)
+    {
+        try
+        {
+            Array.Sort(items, (left, right) =>
+            {
+                token.ThrowIfCancellationRequested();
+                var order = StringComparer.OrdinalIgnoreCase.Compare(path(left), path(right));
+                return order != 0 ? order : StringComparer.Ordinal.Compare(path(left), path(right));
+            });
+        }
+        catch (InvalidOperationException ex) when (ex.InnerException is OperationCanceledException && token.IsCancellationRequested)
+        {
+            // Array.Sort wraps exceptions from its comparer.
+            throw new OperationCanceledException(token);
+        }
+    }
+
     public static IReadOnlyList<BatchEffectiveTarget> DeduplicateTargets(
         IReadOnlyList<BatchMarkedItem> orderedItems, CancellationToken token = default)
     {
-        if (orderedItems.Count == 0)
-            return [];
+        var sources = new BatchEffectiveTarget[orderedItems.Count];
+        for (var i = 0; i < sources.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var item = orderedItems[i];
+            sources[i] = new BatchEffectiveTarget(item.NormalizedPath, item.IsDirectory, [item]);
+        }
 
+        return DeduplicateTargets(sources, token);
+    }
+
+    internal static IReadOnlyList<BatchEffectiveTarget> DeduplicateTargets(
+        IReadOnlyList<BatchEffectiveTarget> sources, CancellationToken token)
+    {
         // Unmarked case variants may exist. Only exact tree paths establish ancestry.
-        var exactDirs = new Dictionary<string, BatchMarkedItem>(StringComparer.Ordinal);
-        foreach (var item in orderedItems)
+        var directories = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var source in sources)
         {
             token.ThrowIfCancellationRequested();
-            if (item.IsDirectory)
-                exactDirs.Add(item.NormalizedPath, item);
+            if (source.IsDirectory)
+                directories.Add(source.SourcePath);
         }
 
-        var targets = new List<BatchEffectiveTarget>(orderedItems.Count);
-        if (exactDirs.Count == 0)
-        {
-            foreach (var item in orderedItems)
-            {
-                token.ThrowIfCancellationRequested();
-                targets.Add(new BatchEffectiveTarget(item.Mark, [item]));
-            }
-            return targets;
-        }
+        if (directories.Count == 0)
+            return sources;
 
-        var coveredByRoot = new Dictionary<long, List<BatchMarkedItem>>();
-        var roots = new List<BatchMarkedItem>();
-        foreach (var item in orderedItems)
+        var roots = new List<BatchEffectiveTarget>();
+        var descendants = new Dictionary<string, List<BatchMarkedItem>>(StringComparer.Ordinal);
+        foreach (var source in sources)
         {
             token.ThrowIfCancellationRequested();
-            BatchMarkedItem? highestAncestor = null;
-            for (var parent = PathComparison.GetParentPath(item.NormalizedPath);
+            string? ancestor = null;
+            for (var parent = PathComparison.GetParentPath(source.SourcePath);
                  !string.IsNullOrEmpty(parent);
                  parent = PathComparison.GetParentPath(parent))
             {
-                if (exactDirs.TryGetValue(parent, out var exactDir))
-                    highestAncestor = exactDir;
+                if (directories.Contains(parent))
+                    ancestor = parent;
             }
 
-            if (highestAncestor is not null)
+            if (ancestor is null)
+                roots.Add(source);
+            else if (source.CoveredMarks.Count > 0)
             {
-                if (!coveredByRoot.TryGetValue(highestAncestor.MarkId, out var list))
-                {
-                    list = [highestAncestor];
-                    coveredByRoot[highestAncestor.MarkId] = list;
-                }
-
-                list.Add(item);
-            }
-            else
-            {
-                roots.Add(item);
+                if (!descendants.TryGetValue(ancestor, out var marks))
+                    descendants[ancestor] = marks = [];
+                marks.AddRange(source.CoveredMarks);
             }
         }
 
-        foreach (var root in roots)
+        for (var i = 0; i < roots.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            targets.Add(new BatchEffectiveTarget(root.Mark,
-                coveredByRoot.TryGetValue(root.MarkId, out var group) ? group : [root]));
+            var root = roots[i];
+            if (descendants.TryGetValue(root.SourcePath, out var marks))
+                roots[i] = root with { CoveredMarks = [.. root.CoveredMarks, .. marks] };
         }
 
-        return targets;
+        return roots;
     }
 }

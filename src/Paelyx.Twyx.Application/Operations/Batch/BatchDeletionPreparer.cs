@@ -19,7 +19,7 @@ public static class BatchDeletionPreparer
             reportProgress(new FileOperationProgress(
                 snapshot.Kind,
                 FileOperationPhase.Scanning,
-                effective.RootMark.Name,
+                effective.Name,
                 ItemsProcessed: i,
                 TotalItems: total,
                 IsIndeterminate: true,

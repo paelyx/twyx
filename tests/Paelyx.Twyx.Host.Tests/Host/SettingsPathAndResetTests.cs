@@ -88,6 +88,9 @@ public class SettingsPathAndResetTests : IDisposable
         loaded.ShowKeyHints.Should().BeFalse();
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndAdvance)!.Value.Format().Should().Be("Ins");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndRetreat)!.Value.Format().Should().Be("Shift+Up");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CopyFiles)!.Value.Format().Should().Be("Ctrl+C");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CutFiles)!.Value.Format().Should().Be("Ctrl+X");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.PasteFiles)!.Value.Format().Should().Be("Ctrl+V");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CollapseAll)!.Value.Format().Should().Be("Shift+Left");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.OpenInRightPane)!.Value.Format().Should().Be("Ctrl+Right");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.OpenInLeftPane)!.Value.Format().Should().Be("Ctrl+Left");
@@ -275,6 +278,9 @@ public class SettingsPathAndResetTests : IDisposable
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CloseTab)!.Value.Format().Should().Be("Alt+W");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndAdvance)!.Value.Format().Should().Be("Shift+Down");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndRetreat)!.Value.Format().Should().Be("Shift+Up");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CopyFiles)!.Value.Format().Should().Be("Ctrl+C");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CutFiles)!.Value.Format().Should().Be("Ctrl+X");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.PasteFiles)!.Value.Format().Should().Be("Ctrl+V");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CollapseAll)!.Value.Format().Should().Be("Shift+Left");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.OpenInRightPane)!.Value.Format().Should().Be("Ctrl+Right");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.OpenInLeftPane)!.Value.Format().Should().Be("Ctrl+Left");

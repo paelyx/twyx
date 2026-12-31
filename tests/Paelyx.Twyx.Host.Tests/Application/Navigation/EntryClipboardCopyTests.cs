@@ -416,6 +416,29 @@ public class EntryClipboardCopyTests
             .Should().Be(new ClipboardCopyRequest(ClipboardCopyKind.FullPath, $@"C:\Work\{longName}"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Dispatcher_PasteWaitsForWriteAndNeverReadsOldFilesOnFailure(bool success)
+    {
+        Action? worker = null;
+        var posted = new Queue<Action>();
+        using var dispatcher = new ClipboardDispatcher(posted.Enqueue, action =>
+        {
+            worker = action;
+            return Task.CompletedTask;
+        });
+        var calls = new List<string>();
+        dispatcher.Enqueue(_ => { calls.Add("write"); return success; }, _ => { }, false, value => value);
+        dispatcher.Enqueue(_ => { calls.Add("read"); return true; }, value => calls.Add(value ? "review" : "skip"),
+            false, requiresWrite: true);
+
+        worker!();
+        Drain(posted);
+
+        calls.Should().Equal(success ? ["write", "read", "review"] : ["write", "skip"]);
+    }
+
     private static async Task StartAndDrainAsync(NavigationSession session, Queue<Action>? posted = null)
     {
         posted ??= new Queue<Action>();

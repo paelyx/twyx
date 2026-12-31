@@ -87,6 +87,9 @@ public class ResetKeybindingsProcessTests
             kb.GetProperty("sortBySize").GetString().Should().Be("Alt+S");
             kb.GetProperty("toggleMarkAndAdvance").GetString().Should().Be("Shift+Down");
             kb.GetProperty("toggleMarkAndRetreat").GetString().Should().Be("Shift+Up");
+            kb.GetProperty("copyFiles").GetString().Should().Be("Ctrl+C");
+            kb.GetProperty("cutFiles").GetString().Should().Be("Ctrl+X");
+            kb.GetProperty("pasteFiles").GetString().Should().Be("Ctrl+V");
             kb.GetProperty("collapseAll").GetString().Should().Be("Shift+Left");
             kb.GetProperty("openInRightPane").GetString().Should().Be("Ctrl+Right");
             kb.GetProperty("openInLeftPane").GetString().Should().Be("Ctrl+Left");

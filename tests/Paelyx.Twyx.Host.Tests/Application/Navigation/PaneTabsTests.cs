@@ -756,7 +756,7 @@ public sealed class PaneTabsTests
 
         // Reconcile preview invalidation of a.txt -> tab1's old mark on a.txt (ID 1 <= 1) and right's mark on a.txt cleared;
         // tab3's new mark on a.txt (limit 0) and tab1's new mark on b.txt preserved!
-        var invalidatedId = snapshot.EffectiveTargets[0].RootMark.Id;
+        var invalidatedId = snapshot.EffectiveTargets[0].CoveredMarks[0].Mark.Id;
         session.ReconcileInvalidatedMarks(snapshot, new HashSet<long> { invalidatedId });
 
         tab1.GetMarksSnapshot().Select(m => m.NormalizedPath).Should().Equal(@"C:\dir\b.txt");

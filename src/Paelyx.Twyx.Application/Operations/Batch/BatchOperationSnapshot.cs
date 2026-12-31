@@ -5,8 +5,8 @@ namespace Paelyx.Twyx.Application.Operations.Batch;
 
 public sealed record BatchOperationSnapshot(
     FileOperationKind Kind,
-    DirectoryPane SourcePane,
-    string SourceRootPath,
+    DirectoryPane? SourcePane,
+    string? SourceRootPath,
     PaneSelectionAnchor Anchor,
     IReadOnlyList<BatchMarkedItem> AllMarks,
     IReadOnlyList<BatchEffectiveTarget> EffectiveTargets,

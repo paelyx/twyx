@@ -81,6 +81,8 @@ Every Twyx shortcut is configurable under `keybindings` in `settings.json`, with
 | `F6` | Move marked items (or selected item when no marks exist; same-volume atomic move or verified cross-volume move) |
 | `F7` | Create a new empty folder in the active directory or selected item's parent |
 | `Ctrl+N` | Create a new empty file in the active directory or selected item's parent |
+| `Ctrl+C` / `Ctrl+X` | Copy or cut marked files and folders (or the focused item) to the Windows clipboard |
+| `Ctrl+V` | Review and paste files into the current folder of the active tab |
 | `Alt+Shift+C` | Copy the full path of the focused item to the Windows clipboard (ignores marks) |
 | `Ctrl+Shift+C` | Copy the name (with extension) of the focused item to the Windows clipboard (ignores marks) |
 | `Del` | Move marked items (or selected item) to Windows Recycle Bin (with confirmation) |
@@ -113,6 +115,32 @@ Each pane maintains an independent set of marked files and folders identified by
 - **Hidden marks and confirmation:** Marks that are currently outside the visible rows (for example inside a collapsed branch) are counted as hidden (the Windows `Hidden` file attribute does not affect this count). Before execution, a single scrollable review dialog lists sources and resolved destinations for Copy/Move. Use Prev and Next above the list to browse up to 64 items per page, including covered marks or conflicts. If the review does not fit, enlarge the terminal before confirming. In narrow windows, the permanent deletion button may read `Erase (64 hidden)`. If the count does not fit on the button, the warning above the list still shows the full hidden count. Press `F3` to inspect the full text of the selected line. If `showFullPath` is disabled, long lines wrap. With no hidden marks, press `Enter` in the destination field to confirm Copy or Move. If validation is still running, Twyx waits for it to succeed. Editing the destination or leaving the field cancels the pending confirmation. With hidden marks, activate the action button explicitly. Pressing `Enter` in the review list never starts an operation. Deletion dialogs always focus `Cancel` by default and keep Recycle Bin strictly separate from permanent deletion with no fallback.
 - **Conflict checking, cancellation, and retries:** For batch Copy/Move, each effective target is placed under its own basename inside the chosen existing destination directory. Duplicate destinations within the batch, existing targets, missing or replaced sources, unsupported junctions/reparse points, self-targets, and destinations inside any marked folder are validated before writing and revalidated again before the first write at execution time; any conflict blocks the batch without merging or overwriting. A batch runs as one cancellable background job showing item progress (for example `2/5 · Copy · report.csv`). On cancellation or the first error/partial completion, Twyx stops scheduling remaining items, reports succeeded, failed, partial, cancelled, and not-started paths without claiming rollback, clears marks for succeeded items (and covered descendants), and keeps remaining valid sources marked so you can review or retry. When a check confirms that a source disappeared or was replaced, Twyx clears its original mark and any marks covered by it in both panes. This includes changes detected during transfer preview or after a permanent deletion has already removed some files. Review and explicitly mark a replacement before retrying. An access error alone keeps the marks intact.
 - **Results and retries:** A fully successful batch shows the number of completed targets in the status bar. Cancelling with targets still waiting opens the detailed report even if the first target never finished. Use Prev and Next to browse up to 64 targets or remaining originals per page. Each page shows why the batch stopped. For failures inside a folder, the report includes the affected path and the phase when available. Both panes drop hidden marks for confirmed removals, including individual files removed before cancellation. If a check detects a missing or replaced item inside a folder, Twyx clears the old marks on that item and its descendants. The unchanged parent stays marked. If you refresh and mark a replacement while a job is running, the earlier job leaves that new mark on the replacement.
+
+### Copy, cut and paste files
+
+Use `Ctrl+C` (`copyFiles`) or `Ctrl+X` (`cutFiles`) in a pane or filter. Twyx uses the same sources as F5/F6,
+including hidden marks in the active tab. A marked folder covers its entire tree. Review hidden marks before
+sharing the list with Windows. Copying or cutting leaves marks and originals in place. Without marks, selecting
+`[..]` or an empty row leaves the clipboard unchanged.
+
+Press `Ctrl+V` (`pasteFiles`) to paste a Windows file list from Twyx or Explorer. The destination is the open
+folder of the active tab, even on a subfolder, inside an expanded branch or with no filter matches. Plain text
+does nothing when Twyx receives this shortcut. Check the paths and select **Copy** or **Move** to proceed.
+Cancel is selected first. Twyx copies unless Windows explicitly requests a move. A conflict blocks the whole
+batch before writing. Twyx never overwrites, merges or renames pasted items.
+
+You can paste copies again. After moving, Twyx removes completed items from the cut list only if the clipboard
+is unchanged. After an interruption, check the report for remaining originals and retry in a folder without
+conflicts. If updating the clipboard fails, Twyx remembers completed items for that clipboard version in this
+session. Select the remaining originals again before pasting elsewhere. When you paste in Explorer, Explorer
+performs the operation. Refresh Twyx with `Ctrl+R` to see those changes.
+
+**Terminal shortcuts.** In the tested WezTerm and Windows Terminal configurations, the terminal captured
+`Ctrl+V` even without a text selection. Windows Terminal could feed the paths into the filter as text.
+Press `Esc` to clear the filter. To keep the default and add a working alternative, set
+`"pasteFiles": ["Ctrl+V", "F10"]` under `keybindings` and restart Twyx. If the terminal copies selected text
+on `Ctrl+C`, clear the selection or add `F8` to `copyFiles`. You can also add `F9` to `cutFiles`.
+Text fields retain native editing and `Ctrl+V` remains Page Down in dialog lists when delivered.
 
 ### Pinned folder tabs
 

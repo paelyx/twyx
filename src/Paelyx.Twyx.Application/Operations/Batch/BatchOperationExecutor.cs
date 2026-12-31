@@ -85,7 +85,7 @@ public static class BatchOperationExecutor
             FileOperationResult result;
             try
             {
-                Report(new FileOperationProgress(snapshot.Kind, phase, target.RootMark.Name,
+                Report(new FileOperationProgress(snapshot.Kind, phase, target.Name,
                     IsIndeterminate: true, CanCancel: phase != FileOperationPhase.Recycling || number < total));
                 token.ThrowIfCancellationRequested();
                 result = run(i, Report);
@@ -141,7 +141,7 @@ public static class BatchOperationExecutor
             reportProgress(new FileOperationProgress(
                 plan.Snapshot.Kind,
                 FileOperationPhase.Scanning,
-                item.Target.RootMark.Name,
+                item.Target.Name,
                 ItemsProcessed: i,
                 TotalItems: total,
                 IsIndeterminate: true,
@@ -236,7 +236,7 @@ public static class BatchOperationExecutor
             reportProgress(new FileOperationProgress(
                 plan.Snapshot.Kind,
                 FileOperationPhase.Scanning,
-                item.Target.RootMark.Name,
+                item.Target.Name,
                 ItemsProcessed: i,
                 TotalItems: total,
                 IsIndeterminate: true,

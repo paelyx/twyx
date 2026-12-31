@@ -2,6 +2,7 @@ using Paelyx.Twyx.Application.Favorites;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Navigation.Loading;
 using Paelyx.Twyx.Application.Operations;
+using Paelyx.Twyx.Application.Operations.Clipboard;
 using Paelyx.Twyx.Terminal.Dialogs;
 using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Operations;
@@ -35,7 +36,8 @@ public static class TerminalApp
         IRecycleBin? recycleBin = null,
         IClipboardWriter? clipboard = null,
         IFavoritesStore? favoritesStore = null,
-        TabStoreError? tabLoadError = null)
+        TabStoreError? tabLoadError = null,
+        IFileClipboard? fileClipboard = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
 
@@ -46,6 +48,12 @@ public static class TerminalApp
         {
             availableCommands.Add(FileCommand.ShowFavorites);
             availableCommands.Add(FileCommand.AddFavorite);
+        }
+        if (operations is not null && fileClipboard is not null)
+        {
+            availableCommands.Add(FileCommand.CopyFiles);
+            availableCommands.Add(FileCommand.CutFiles);
+            availableCommands.Add(FileCommand.PasteFiles);
         }
         availableCommands.Add(FileCommand.CopyFullPath);
         availableCommands.Add(FileCommand.CopyName);
@@ -88,7 +96,8 @@ public static class TerminalApp
             ? new FavoritesRunner(favoritesStore, action => wakeup.Post(app, action))
             : null;
         using var coordinator = operations is not null
-            ? new OperationCoordinator(app, session, window, settings, operations, recycleBin, action => wakeup.Post(app, action), footerStatus, availableCommands, modals)
+            ? new OperationCoordinator(app, session, window, settings, operations, recycleBin, action => wakeup.Post(app, action), footerStatus,
+                availableCommands, modals, fileClipboard, clipboardRunner.Queue)
             : null;
         // The session stops posting callbacks before the window and app are disposed.
         // ReSharper disable AccessToDisposedClosure

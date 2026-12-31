@@ -13,7 +13,7 @@ public static class BatchTransferValidator
     {
         token.ThrowIfCancellationRequested();
 
-        var baseDir = snapshot.BaseDestinationDirectory ?? snapshot.SourceRootPath;
+        var baseDir = snapshot.BaseDestinationDirectory ?? snapshot.SourceRootPath ?? "";
         if (!DestinationPathResolver.TryResolveInputPath(baseDir, rawDestinationInput, out var destDir, out var pathError))
         {
             return new BatchTransferValidationResult(

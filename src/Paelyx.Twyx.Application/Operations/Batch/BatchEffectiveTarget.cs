@@ -1,11 +1,11 @@
-using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Application.Paths;
 
 namespace Paelyx.Twyx.Application.Operations.Batch;
 
 public sealed record BatchEffectiveTarget(
-    PaneMark RootMark,
+    string SourcePath,
+    bool IsDirectory,
     IReadOnlyList<BatchMarkedItem> CoveredMarks)
 {
-    public string SourcePath => RootMark.NormalizedPath;
-    public bool IsDirectory => RootMark.IsDirectory;
+    public string Name => PathComparison.GetEntryName(SourcePath);
 }
