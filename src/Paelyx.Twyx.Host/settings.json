@@ -11,6 +11,8 @@
         "pageDown": "PageDown",
         "switchPane": "Tab",
         "open": "Enter",
+        "openInRightPane": "Ctrl+Right",
+        "openInLeftPane": "Ctrl+Left",
         "parent": "Backspace",
         "expand": "Right",
         "collapse": "Left",

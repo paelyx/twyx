@@ -119,6 +119,43 @@ public class KeyBindingsTests
         listDownAction.Should().Be(KeyAction.ListDown);
     }
 
+    [Fact]
+    public void OpenInOppositePane_SupportsRemappingArraysDisableInheritanceConflictsAndContextIsolation()
+    {
+        var defaults = TestSettings.DefaultBindings;
+        defaults.GetPrimaryGesture(InputContext.Pane, KeyAction.OpenInRightPane)!.Value.Format().Should().Be("Ctrl+Right");
+        defaults.GetPrimaryGesture(InputContext.Pane, KeyAction.OpenInLeftPane)!.Value.Format().Should().Be("Ctrl+Left");
+        defaults.GetPrimaryGesture(InputContext.Filter, KeyAction.OpenInRightPane)!.Value.Format().Should().Be("Ctrl+Right");
+        defaults.GetPrimaryGesture(InputContext.Filter, KeyAction.OpenInLeftPane)!.Value.Format().Should().Be("Ctrl+Left");
+
+        // Context isolation: Ctrl+Left / Ctrl+Right are NOT bound in DriveSelector, DialogTextField, GoToPath, or FavoritesList.
+        foreach (var context in new[] { InputContext.DriveSelector, InputContext.DialogTextField, InputContext.GoToPath, InputContext.FavoritesList })
+        {
+            defaults.TryGetAction(context, new Key(KeyCode.CursorRight | KeyCode.CtrlMask), out _).Should().BeFalse();
+            defaults.TryGetAction(context, new Key(KeyCode.CursorLeft | KeyCode.CtrlMask), out _).Should().BeFalse();
+        }
+
+        // Remapping array for right direction, disabling left direction.
+        var remapped = TestSettings.WithKeybindings("""
+            {
+              "openInRightPane": ["F8", "Alt+Right"],
+              "openInLeftPane": null
+            }
+            """, out var remapWarning);
+        remapWarning.Should().BeNull();
+        ResolveNavigation(remapped, new Key(KeyCode.CursorRight | KeyCode.CtrlMask)).Should().BeNull();
+        ResolveNavigation(remapped, new Key(KeyCode.CursorLeft | KeyCode.CtrlMask)).Should().BeNull();
+        ResolveNavigation(remapped, new Key(KeyCode.F8)).Should().Be(NavigationCommand.OpenInRightPane);
+        ResolveNavigation(remapped, new Key(KeyCode.CursorRight | KeyCode.AltMask)).Should().Be(NavigationCommand.OpenInRightPane);
+
+        // Older config explicitly binding Ctrl+Right wins over inherited openInRightPane default with warning.
+        var conflict = TestSettings.WithKeybindings("""{ "refresh": "Ctrl+Right" }""", out var conflictWarning);
+        conflictWarning.Should().NotBeNull();
+        conflictWarning!.Reason.Should().Contain("openInRightPane").And.Contain("refresh");
+        ResolveNavigation(conflict, new Key(KeyCode.CursorRight | KeyCode.CtrlMask)).Should().Be(NavigationCommand.Refresh);
+        ResolveNavigation(conflict, new Key(KeyCode.CursorLeft | KeyCode.CtrlMask)).Should().Be(NavigationCommand.OpenInLeftPane);
+    }
+
     [Theory]
     [InlineData(KeyCode.L, KeyCode.Null, false, false)]
     [InlineData((KeyCode)'д', (KeyCode)'l', true, false)]

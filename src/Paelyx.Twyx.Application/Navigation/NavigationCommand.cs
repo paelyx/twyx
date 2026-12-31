@@ -10,6 +10,8 @@ public enum NavigationCommand
     PageDown,
     SwitchPane,
     Open,
+    OpenInRightPane,
+    OpenInLeftPane,
     Parent,
     Expand,
     Collapse,

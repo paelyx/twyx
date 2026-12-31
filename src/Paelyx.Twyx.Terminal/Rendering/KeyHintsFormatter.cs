@@ -35,7 +35,9 @@ internal static class KeyHintsFormatter
         KeyAction.PreviousTab,
         KeyAction.NextTab,
         KeyAction.GoToTabHome,
-        KeyAction.CloseTab
+        KeyAction.CloseTab,
+        KeyAction.OpenInRightPane,
+        KeyAction.OpenInLeftPane
     ];
 
     private static readonly KeyAction[] PrimaryFilterActions =
@@ -69,7 +71,9 @@ internal static class KeyHintsFormatter
         KeyAction.PreviousTab,
         KeyAction.NextTab,
         KeyAction.GoToTabHome,
-        KeyAction.CloseTab
+        KeyAction.CloseTab,
+        KeyAction.OpenInRightPane,
+        KeyAction.OpenInLeftPane
     ];
 
     public static KeyHint[] Format(

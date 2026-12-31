@@ -169,7 +169,7 @@ public sealed class DriveBarAndParentWindowTests : IDisposable
     }
 
     [Theory]
-    [InlineData(250, "New file")]
+    [InlineData(320, "New file")]
     [InlineData(15, "File")]
     public async Task Hints_SeparateRemappedKeyFromLabelAtDifferentWidths(int width, string label)
     {

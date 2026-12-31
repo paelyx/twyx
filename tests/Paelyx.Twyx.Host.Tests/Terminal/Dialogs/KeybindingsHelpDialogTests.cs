@@ -617,6 +617,10 @@ public class KeybindingsHelpDialogTests
         retreatLine.Should().Contain("Shift+Up").And.Contain("Toggle mark and move to previous item").And.NotContain("Shift+Down");
         var collapseAllLine = entries.Where(e => e.Action == KeyAction.CollapseAll).Should().ContainSingle().Which.Text;
         collapseAllLine.Should().Contain("Shift+Left").And.Contain("Collapse all branches");
+        var openRightLine = entries.Where(e => e.Action == KeyAction.OpenInRightPane).Should().ContainSingle().Which.Text;
+        openRightLine.Should().Contain("Ctrl+Right").And.Contain("Open folder or reveal file in right pane");
+        var openLeftLine = entries.Where(e => e.Action == KeyAction.OpenInLeftPane).Should().ContainSingle().Which.Text;
+        openLeftLine.Should().Contain("Ctrl+Left").And.Contain("Open folder or reveal file in left pane");
 
         // Legacy explicit Insert binding appears on ToggleMarkAndAdvance while ToggleMarkAndRetreat inherits Shift+Up
         var legacySettings = SettingsLoader.Parse("""

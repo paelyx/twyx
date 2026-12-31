@@ -88,6 +88,8 @@ public class SettingsPathAndResetTests : IDisposable
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndAdvance)!.Value.Format().Should().Be("Ins");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndRetreat)!.Value.Format().Should().Be("Shift+Up");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CollapseAll)!.Value.Format().Should().Be("Shift+Left");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.OpenInRightPane)!.Value.Format().Should().Be("Ctrl+Right");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.OpenInLeftPane)!.Value.Format().Should().Be("Ctrl+Left");
         File.ReadAllText(PortableSettingsPath).Should().Be(legacyJson);
     }
 
@@ -266,6 +268,8 @@ public class SettingsPathAndResetTests : IDisposable
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndAdvance)!.Value.Format().Should().Be("Shift+Down");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.ToggleMarkAndRetreat)!.Value.Format().Should().Be("Shift+Up");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.CollapseAll)!.Value.Format().Should().Be("Shift+Left");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.OpenInRightPane)!.Value.Format().Should().Be("Ctrl+Right");
+        loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.OpenInLeftPane)!.Value.Format().Should().Be("Ctrl+Left");
         loaded.KeyBindings.TryGetAction(InputContext.Pane, new KeyGesture(global::Terminal.Gui.Drivers.KeyCode.Insert), out _).Should().BeFalse();
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.NewFile)!.Value.Format().Should().Be("Ctrl+N");
         loaded.KeyBindings.GetPrimaryGesture(InputContext.Pane, KeyAction.Copy)!.Value.Format().Should().Be("F5");

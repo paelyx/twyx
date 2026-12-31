@@ -277,6 +277,54 @@ public sealed class DirectoryNavigationTests : IDisposable
         actualCwd.Should().Be(originalCwd);
     }
 
+    [Fact]
+    public async Task OpenInOppositePane_RevealsNestedFileAndReportsMissingFileOnRealDisk()
+    {
+        var testData = new Builder()
+            .WithDirectory("src")
+            .WithFile(Path.Combine("src", "Program.cs"))
+            .WithDirectory("tests")
+            .WithFile(Path.Combine("tests", "Program.cs"))
+            .WithViewport(10);
+        using var navigation = await Prepare(testData);
+        var srcDir = Path.Combine(_root.FullName, "src");
+        var srcFile = Path.Combine(srcDir, "Program.cs");
+        var testsDir = Path.Combine(_root.FullName, "tests");
+        var testsFile = Path.Combine(testsDir, "Program.cs");
+
+        // Expand src and tests in left pane.
+        await navigation.ExecuteAsync(Expand); // src
+        await navigation.ExecuteAsync(Down); // src\Program.cs
+        await navigation.ExecuteAsync(OpenInRightPane);
+
+        navigation.ActiveSide.Should().Be(PaneSide.Left);
+        navigation.Right.Path.Should().Be(srcDir);
+        navigation.Right.SelectedEntry!.Value.FullPath.Should().Be(srcFile);
+        navigation.Right.HighlightWhenInactive.Should().BeTrue();
+        navigation.Right.OpenError.Should().BeNull();
+
+        // Delete tests\Program.cs before revealing -> fails with ReadFailed and preserves previous right view.
+        await navigation.ExecuteAsync(Down); // tests
+        await navigation.ExecuteAsync(Expand); // tests
+        await navigation.ExecuteAsync(Down); // tests\Program.cs
+        File.Delete(testsFile);
+        await navigation.ExecuteAsync(OpenInRightPane);
+
+        navigation.Right.OpenError.Should().Be(DirectoryReadError.ReadFailed);
+        navigation.Right.Path.Should().Be(srcDir);
+        navigation.Right.SelectedEntry!.Value.FullPath.Should().Be(srcFile);
+        navigation.Right.HighlightWhenInactive.Should().BeTrue();
+
+        // Opposite direction (Right -> Left): select src folder from right after returning to root.
+        await navigation.ExecuteAsync(SwitchPane);
+        await navigation.ExecuteAsync(Parent);
+        await navigation.ExecuteAsync(OpenInLeftPane);
+
+        navigation.ActiveSide.Should().Be(PaneSide.Right);
+        navigation.Left.Path.Should().Be(srcDir);
+        navigation.Left.HighlightWhenInactive.Should().BeFalse();
+    }
+
     private NavigationSession CreateSession(Builder testData)
     {
         foreach (var dir in testData.Directories)

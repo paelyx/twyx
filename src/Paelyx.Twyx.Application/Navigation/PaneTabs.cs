@@ -69,8 +69,7 @@ internal sealed class PaneTabs
 
         _activeIndex = (_activeIndex + delta + _slots.Count) % _slots.Count;
         _version++;
-        if (rows > 0)
-            Active.EnsureVisibleAfterTabShow(rows);
+        ActivateCurrent(rows);
         return new(Changed: true);
     }
 
@@ -123,9 +122,14 @@ internal sealed class PaneTabs
 
         _version++;
         closedPane.Close();
-        if (rows > 0)
-            Active.EnsureVisibleAfterTabShow(rows);
+        ActivateCurrent(rows);
         return new(Changed: true);
+    }
+
+    private void ActivateCurrent(int rows)
+    {
+        Active.ClearInactiveHighlight();
+        Active.EnsureVisibleAfterTabShow(rows);
     }
 
     public void Resize(int rows)

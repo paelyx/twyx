@@ -111,7 +111,7 @@ public static class KeyActionCatalog
     {
         const InputContext PaneOrFilter = InputContext.Pane | InputContext.Filter;
 
-        var list = new List<KeyActionDescriptor>(97)
+        var list = new List<KeyActionDescriptor>(99)
         {
             // General
             new(KeyAction.ShowKeybindings, "showKeybindings", "Show keyboard shortcuts", InputContext.All, KeyHelpGroup.General, HintLabel: "Help", HintCompactLabel: "Help", HintShortLabel: "Help"),
@@ -126,6 +126,8 @@ public static class KeyActionCatalog
             new(KeyAction.PageDown, "pageDown", "Move one page down", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.PageDown),
             new(KeyAction.SwitchPane, "switchPane", "Switch active pane", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.SwitchPane),
             new(KeyAction.Open, "open", "Open file or folder", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Open),
+            new(KeyAction.OpenInRightPane, "openInRightPane", "Open folder or reveal file in right pane", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.OpenInRightPane, HintLabel: "Open right", HintCompactLabel: "→Pane", HintShortLabel: "→P"),
+            new(KeyAction.OpenInLeftPane, "openInLeftPane", "Open folder or reveal file in left pane", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.OpenInLeftPane, HintLabel: "Open left", HintCompactLabel: "←Pane", HintShortLabel: "←P"),
             new(KeyAction.Parent, "parent", "Go to parent folder", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Parent),
             new(KeyAction.Expand, "expand", "Expand folder branch", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Expand),
             new(KeyAction.Collapse, "collapse", "Collapse folder branch", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Collapse),

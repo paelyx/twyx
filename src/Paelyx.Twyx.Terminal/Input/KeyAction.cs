@@ -15,6 +15,8 @@ public enum KeyAction
     PageDown,
     SwitchPane,
     Open,
+    OpenInRightPane,
+    OpenInLeftPane,
     Parent,
     Expand,
     Collapse,

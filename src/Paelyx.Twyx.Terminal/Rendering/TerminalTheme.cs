@@ -45,6 +45,7 @@ internal sealed record TerminalTheme(
         (byte)((Directory.Foreground.B * ContextDimPercent + 50) / 100)), Text.Background);
     public Attribute ActiveDrive => new(Text.Background, Cursor.Background);
     public Attribute InactiveDrive => new(Text.Background, new Color(0x8F, 0x82, 0x60));
+    public Attribute InactiveFileHighlight => new(Text.Background, InactiveDrive.Background);
 
     public Attribute Accent => new(Cursor.Background, Text.Background);
 

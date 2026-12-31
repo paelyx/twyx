@@ -53,6 +53,7 @@ Every Twyx shortcut is configurable under `keybindings` in `settings.json`, with
 | `Tab` | Switch active pane |
 | `Alt+1` / `Alt+2` | Open drive selector above the left / right pane (`←`/`→` or `1`–`9` highlight, `Enter` or drive letter opens root, `Esc` cancels) |
 | `Enter` / `Backspace` | Open file with its default Windows application or open directory (or parent when `[..]` is selected) / go to parent directory |
+| `Ctrl+Right` / `Ctrl+Left` | Open the focused folder or reveal the focused file (without launching it) in the right pane (from left) or left pane (from right), keeping focus, tabs, and marks in the source pane |
 | `Right` / `Left` | Expand / collapse directory branch inline |
 | `Shift+Left` | Collapse all expanded directory branches in the active pane, selecting the containing top-level folder and keeping hidden marks (clears active filter if branches are collapsed) |
 | `Ctrl+Up` / `Ctrl+Down` | Jump between expanded branches |
