@@ -379,7 +379,7 @@ public sealed class DirectoryPane
 
         if (listing.Error is null &&
             request.SelectionTarget is { Kind: RootSelectionKind.RequiredFile } &&
-            (selectedIndex is null || request.RequiredFileDeleted))
+            (selectedIndex is null || request.RequiredFileInvalidated))
         {
             listing = DirectoryListing.Failure(DirectoryReadError.ReadFailed);
         }
@@ -435,7 +435,7 @@ public sealed class DirectoryPane
         }
 
         ContentVersion++;
-        FlushDeferredRefreshes(restoredTree: restoringInitialRead);
+        FlushDeferredRefreshes(restoredTree: restoringInitialRead, request.DeferredRefreshCountAtStart);
         return true;
     }
 
@@ -453,7 +453,10 @@ public sealed class DirectoryPane
             path,
             Sort,
             (req, listing, sortedWith, selectedIndex) => CompleteCore(req, listing, sortedWith, selectedIndex, isInactive),
-            selectionTarget);
+            selectionTarget)
+        {
+            DeferredRefreshCountAtStart = _deferredRefreshes.Count
+        };
         _pendingRead = request;
         _pendingReadIsInactive = isInactive;
         ContentVersion++;
@@ -475,7 +478,7 @@ public sealed class DirectoryPane
 
         ContentVersion++;
         UserNavigationVersion++;
-        FlushDeferredRefreshes(restoredTree: false);
+        FlushDeferredRefreshes(restoredTree: false, _deferredRefreshes.Count);
     }
 
     private void PreserveInitialRead()
@@ -709,8 +712,8 @@ public sealed class DirectoryPane
         if (_pendingRead is not null)
         {
             _deferredRefreshes.Add(scope);
-            _pendingRead.ObserveDeletion(scope);
-            if (_pendingRead.RequiredFileDeleted)
+            _pendingRead.ObserveRefresh(scope);
+            if (_pendingRead.RequiredFileInvalidated)
                 return [];
 
             if (scope.Rewrites is { } rewrites && rewrites.TryRewrite(_pendingRead.Path, out var redirected))
@@ -723,7 +726,10 @@ public sealed class DirectoryPane
                     redirected,
                     Sort,
                     (req, listing, sortedWith, selectedIndex) => CompleteCore(req, listing, sortedWith, selectedIndex, isInactive: null),
-                    redirectedTarget);
+                    redirectedTarget)
+                {
+                    DeferredRefreshCountAtStart = _deferredRefreshes.Count
+                };
                 ContentVersion++;
                 return [_pendingRead];
             }
@@ -1050,7 +1056,7 @@ public sealed class DirectoryPane
         return request;
     }
 
-    private void FlushDeferredRefreshes(bool restoredTree)
+    private void FlushDeferredRefreshes(bool restoredTree, int refreshCountAtStart = 0)
     {
         if (_deferredRefreshes.Count == 0 || _enqueueFollowUp is null || _tree is null)
         {
@@ -1061,8 +1067,13 @@ public sealed class DirectoryPane
         var pending = _deferredRefreshes.ToList();
         _deferredRefreshes.Clear();
 
-        foreach (var scope in pending)
+        for (var i = 0; i < pending.Count; i++)
         {
+            var scope = pending[i];
+            // A successful read proves the root exists again after an earlier deletion.
+            if (!restoredTree && i < refreshCountAtStart && scope.FindDeletedAncestor(Path) is not null)
+                continue;
+
             // A successful transition already read the redirected path.
             if (restoredTree)
             {

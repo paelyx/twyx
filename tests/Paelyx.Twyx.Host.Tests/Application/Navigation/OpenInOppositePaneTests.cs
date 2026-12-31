@@ -381,14 +381,63 @@ public sealed class OpenInOppositePaneTests
             .Excluding(s => s.ContentVersion).Excluding(s => s.UserNavigationVersion));
     }
 
-    [Fact]
-    public void RevealFile_DeletionDuringSupersededReadDoesNotRejectFreshRequest()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RevealFile_MoveBeforeCompletionPreservesDestinationThroughRefresh(bool duringResort)
+    {
+        const string destination = @"C:\keep";
+        var nav = new DirectoryNavigation(Root);
+        var stale = new DirectoryListing([new("a.txt", false), new("b.txt", false)]);
+        nav.InitialRead.Complete(stale);
+        nav.Right.ApplyPath(destination, new([new("keep.txt", false)]), fileIndex: 0);
+        nav.Execute(SwitchPane, 10);
+        nav.Execute(ToggleMark, 10);
+        nav.Right.AppendFilterText("keep", 10);
+        nav.Execute(SwitchPane, 10);
+        var refreshes = new Queue<DirectoryReadRequest>();
+        var sorts = new Queue<ListingSortRequest>();
+        nav.Right.SetBackgroundEnqueuers(refreshes.Enqueue,
+            tree => tree.Complete(DirectoryEntrySorter.SortTree(tree.Inputs, tree.Sort)), sorts.Enqueue);
+        var request = nav.Execute(OpenInRightPane, 10).ReadRequest!;
+        if (duringResort)
+        {
+            nav.Right.ChangeSort(PaneSortColumn.Name);
+            request.Complete(stale);
+        }
+
+        var move = new RefreshScope(new([Root, destination],
+            RenamedPath: new PathRename(@"C:\work\a.txt", @"C:\keep\a.txt")));
+        nav.Right.PrepareSilentRefresh(move, refreshes.Enqueue).Should().BeEmpty();
+        if (duringResort)
+        {
+            var sort = sorts.Dequeue();
+            var sorted = DirectoryEntrySorter.SortAndResolve(sort.Listing, sort.Sort, sort.SelectionTarget, out var index);
+            sort.Complete(sorted, index);
+        }
+        else
+            request.Complete(stale);
+
+        nav.Right.OpenError.Should().Be(DirectoryReadError.ReadFailed);
+        refreshes.Should().ContainSingle().Which.Path.Should().Be(destination);
+        refreshes.Dequeue().Complete(new([new("a.txt", false), new("keep.txt", false)]));
+        nav.Right.Path.Should().Be(destination);
+        nav.Right.FilterQuery.Should().Be("keep");
+        (nav.Right.SelectedEntry?.FullPath).Should().Be(@"C:\keep\keep.txt");
+        nav.Right.GetMarksSnapshot().Should().ContainSingle().Which.NormalizedPath.Should().Be(@"C:\keep\keep.txt");
+        nav.Right.HighlightWhenInactive.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(@"C:\work\Report.cs")]
+    [InlineData(Root)]
+    public void RevealFile_DeletionDuringSupersededReadDoesNotRejectFreshRequest(string deletedPath)
     {
         var nav = new DirectoryNavigation(Root);
         var listing = new DirectoryListing([new("Report.cs", false)]);
         nav.InitialRead.Complete(listing);
         var original = nav.Execute(OpenInRightPane, 10).ReadRequest!;
-        var deletion = new RefreshScope(new([Root], DeletedPath: @"C:\work\Report.cs"));
+        var deletion = new RefreshScope(new([Root], DeletedPath: deletedPath));
         var refreshes = new Queue<DirectoryReadRequest>();
         nav.Right.PrepareSilentRefresh(deletion, refreshes.Enqueue);
 
@@ -397,22 +446,48 @@ public sealed class OpenInOppositePaneTests
         var fresh = nav.Execute(OpenInRightPane, 10).ReadRequest!;
         original.IsCancelled.Should().BeTrue();
         fresh.Complete(listing);
-        refreshes.Dequeue().Complete(listing);
+        if (deletedPath != Root)
+            refreshes.Dequeue().Complete(listing);
 
+        refreshes.Should().BeEmpty();
+        nav.Right.Path.Should().Be(Root);
         nav.Right.OpenError.Should().BeNull();
         nav.Right.SelectedEntry!.Value.FullPath.Should().Be(@"C:\work\Report.cs");
         nav.Right.HighlightWhenInactive.Should().BeTrue();
     }
 
     [Fact]
-    public void RevealFile_DeletingCaseVariantPreservesExactTarget()
+    public void RevealFile_FailedRetryStillAppliesEarlierDeletionToRestoredTree()
+    {
+        var nav = new DirectoryNavigation(Root);
+        nav.InitialRead.Complete(new([new("Report.cs", false)]));
+        nav.Execute(OpenInRightPane, 10);
+        var refreshes = new Queue<DirectoryReadRequest>();
+        nav.Right.PrepareSilentRefresh(new(new([], DeletedPath: Root)), refreshes.Enqueue);
+
+        var retry = nav.Execute(OpenInRightPane, 10).ReadRequest!;
+        retry.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+
+        nav.Right.OpenError.Should().Be(DirectoryReadError.AccessDenied);
+        refreshes.Should().ContainSingle().Which.Path.Should().Be(@"C:\");
+        refreshes.Dequeue().Complete(new([new("other", true)]));
+        nav.Right.Path.Should().Be(@"C:\");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RevealFile_RemovingCaseVariantPreservesExactTarget(bool moved)
     {
         var nav = new DirectoryNavigation(Root);
         nav.InitialRead.Complete(new([new("Report.cs", false)]));
         var request = nav.Execute(OpenInRightPane, 10).ReadRequest!;
-        var deletion = new RefreshScope(new([Root], DeletedPaths: [@"C:\work\report.cs"]));
+        const string other = @"C:\work\report.cs";
+        var scope = new RefreshScope(moved
+            ? new([Root], RenamedPaths: [new PathRename(other, @"C:\keep\report.cs")])
+            : new([Root], DeletedPaths: [other]));
         var refreshes = new Queue<DirectoryReadRequest>();
-        nav.Right.PrepareSilentRefresh(deletion, refreshes.Enqueue);
+        nav.Right.PrepareSilentRefresh(scope, refreshes.Enqueue);
         request.Complete(new([new("report.cs", false), new("Report.cs", false)]));
         refreshes.Dequeue().Complete(new([new("Report.cs", false)]));
 

@@ -31,13 +31,18 @@ internal sealed class DirectoryReadRequest
     public RootSelectionTarget? SelectionTarget { get; }
     public bool IsCancelled => _lifetime.IsCancelled;
 
-    // The pane can defer refreshes across several requests. Only deletions during this read invalidate its result.
-    public bool RequiredFileDeleted { get; private set; }
+    // The pane can defer refreshes across several requests, including a retry after recreation.
+    public int DeferredRefreshCountAtStart { get; init; }
+    public bool RequiredFileInvalidated { get; private set; }
 
-    public void ObserveDeletion(RefreshScope scope)
+    public void ObserveRefresh(RefreshScope scope)
     {
-        if (SelectionTarget is { Kind: RootSelectionKind.RequiredFile } file)
-            RequiredFileDeleted |= scope.FindDeletedAncestor(System.IO.Path.Combine(Path, file.EntryName)) is not null;
+        if (RequiredFileInvalidated || SelectionTarget is not { Kind: RootSelectionKind.RequiredFile } file)
+            return;
+
+        var path = System.IO.Path.Combine(Path, file.EntryName);
+        RequiredFileInvalidated = scope.FindDeletedAncestor(path) is not null ||
+                                  scope.Rewrites?.TryGetDestination(path, out _) == true;
     }
 
     public bool Complete(DirectoryListing listing, PaneSort sortedWith, int? selectedIndex = null) =>
