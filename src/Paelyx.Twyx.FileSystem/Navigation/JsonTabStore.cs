@@ -3,7 +3,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Paelyx.Twyx.Application.Navigation;
-using Paelyx.Twyx.Application.Paths;
 
 namespace Paelyx.Twyx.FileSystem.Navigation;
 
@@ -59,10 +58,7 @@ public sealed class JsonTabStore(string path) : ITabStore
     }
 
     private static bool IsValid(ImmutableArray<PaneTab> tabs) =>
-        !tabs.IsDefault && tabs.All(tab =>
-            tab is not null && PathComparison.IsValidAbsolutePath(tab.HomePath) &&
-            !string.IsNullOrWhiteSpace(tab.Label) &&
-            !tab.Label.Any(c => char.IsControl(c) || c is '\u2028' or '\u2029'));
+        !tabs.IsDefault && tabs.All(tab => tab is not null && tab.IsValid());
 
     public TabStoreError? Save(TabSnapshot tabs, string? expectedVersion)
     {

@@ -86,6 +86,7 @@ public sealed class DirectoryPane
     }
 
     public string Path { get; private set; } = "";
+    internal PaneTab? PinTarget { get; private set; }
     public string? LoadingPath => _pendingRead?.Path;
     public DirectoryReadError? OpenError { get; private set; }
     public DirectoryReadError? RefreshError { get; private set; }
@@ -1008,8 +1009,12 @@ public sealed class DirectoryPane
 
     private void SetPath(string path)
     {
+        if (string.Equals(Path, path, StringComparison.Ordinal))
+            return;
+
         Path = path;
         _parentPath = PathComparison.GetParentPath(path);
+        PinTarget = PaneTab.TryCreate(path);
     }
 
     // Only the original destination read in this pane can restore the moved selection.

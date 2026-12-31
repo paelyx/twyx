@@ -126,6 +126,11 @@ select their tabs. If a folder is unavailable, you can switch tabs, close it or 
 has replaced a folder will never launch during restoration. Working directories, active tab, cursor, scroll position,
 expanded branches, filter, sort order and marks last only for the current session.
 
+Twyx keeps the original home path in `tabs.json` and resolves `.` and `..` for navigation. Only absolute drive and
+UNC paths are supported. When pinning a folder, Twyx replaces control characters and line separators in its label
+with spaces and uses `Folder` if the label would be blank. The panes display unpaired UTF-16 surrogates as
+escape sequences such as `\uD800`. Twyx warns you if you try to pin such a path and keeps your other pins.
+
 If Twyx cannot read or validate `tabs.json`, it warns you and skips saving tabs for that session. If another
 instance changes the file, Twyx keeps that version and reports the conflict on exit. A settings parse error
 does not hide saved tabs. Favorites and `--reset-keybindings` leave `tabs.json` alone.

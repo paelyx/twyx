@@ -60,6 +60,7 @@ public sealed class JsonTabStoreTests : IDisposable
     [InlineData("""{"schemaVersion":1,"left":[],"right":[null]}""")]
     [InlineData("""{"schemaVersion":1,"left":[],"right":[],"left":[]}""")]
     [InlineData("""{"schemaVersion":1,"left":[{"homePath":"relative","label":"A"}],"right":[]}""")]
+    [InlineData("""{"schemaVersion":1,"left":[{"homePath":"\\??\\C:\\folder","label":"A"}],"right":[]}""")]
     [InlineData("""{"schemaVersion":1,"left":[{"homePath":"C:\\","label":" "}],"right":[]}""")]
     [InlineData("""{"schemaVersion":1,"left":[{"homePath":"C:\\","label":"a\nb"}],"right":[]}""")]
     [InlineData("""{"schemaVersion":1,"left":[{"homePath":"C:\\","label":"\uD800"}],"right":[]}""")]
@@ -78,6 +79,26 @@ public sealed class JsonTabStoreTests : IDisposable
 
         result.Should().BeNull();
         File.ReadAllBytes(FilePath).Should().Equal(original);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Save_RejectsUnpairedSurrogatesWithoutReplacingValidTabs(bool inPath)
+    {
+        var store = new JsonTabStore(FilePath);
+        var home = Path.Combine(_temp.RootPath, "Valid 🚀");
+        var original = new TabSnapshot([new(home, "Valid 🚀")], []);
+        store.Save(original, null).Should().BeNull();
+        var bytes = File.ReadAllBytes(FilePath);
+        var loaded = store.Load();
+        loaded.Tabs.HasSameTabs(original).Should().BeTrue();
+        var invalid = inPath ? new PaneTab(home + "\uD800", "Valid") : new PaneTab(home, "\uDC00");
+
+        store.Save(new TabSnapshot([invalid], []), loaded.Version).Should().Be(TabStoreError.InvalidData);
+
+        File.ReadAllBytes(FilePath).Should().Equal(bytes);
+        Directory.GetFiles(_temp.RootPath, "*.tmp").Should().BeEmpty();
     }
 
     [Theory]

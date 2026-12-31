@@ -35,6 +35,24 @@ public class MainWindowTests : IDisposable
     }
 
     [Fact]
+    public async Task Draw_UnpairedSurrogateShowsEscapedNameAndHeaderWithoutChangingTheNavigationTarget()
+    {
+        const string name = "A\uD800B";
+        await Prepare(new DirectoryListing([new(name, true), new("A\uFFFDB", true)]), 180, 14);
+        string LeftRow(int row) => string.Concat(Enumerable.Range(0, 89).Select(x => Buffer.Contents![row, x].Grapheme));
+        LeftRow(3).Should().Contain(@"A\uD800B");
+        LeftRow(4).Should().Contain("A\uFFFDB");
+        _session.Left.SelectedEntry!.Value.Entry.Name.Should().Be(name);
+
+        _reads.Enqueue(new DirectoryListing([]));
+        await Step(Open);
+        CompleteRead();
+
+        LeftRow(1).Should().Contain(@"A\uD800B");
+        _session.Left.Path.Should().Be(@"C:\files\" + name);
+    }
+
+    [Fact]
     public async Task Draw_OnlyTouchesTheOldAndNewHighlightsBeforeFiltering()
     {
         await Prepare(Listing(90), 293, 69);

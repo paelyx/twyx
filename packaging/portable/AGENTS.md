@@ -195,6 +195,11 @@ or retry an unavailable folder. Working paths, selection, cursor, scrolling, exp
 and marks last only for the session. Hidden marks in other tabs stay outside the active tab's operations.
 Copy and Move target the visible tab on the opposite side.
 
+Twyx accepts absolute drive and UNC home paths in `tabs.json`. It resolves `.` and `..` for navigation and preserves
+the stored spelling. Automatically generated labels replace control characters and line separators with spaces.
+A blank label becomes `Folder`. If a path cannot be saved without losing characters, Twyx declines that pin
+and displays a message. Other tabs can still be saved.
+
 If startup warns about an unreadable or invalid `tabs.json`, Twyx skips saving pins for that session. A concurrent
 change to the file blocks a conflicting save and produces a warning on exit. Preserve the file when investigating.
 Neither `--reset-keybindings` nor changes to `favorites.json` affect pinned tabs.

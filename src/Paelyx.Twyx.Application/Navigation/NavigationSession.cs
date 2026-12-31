@@ -17,6 +17,7 @@ public sealed class NavigationSession : IDisposable
     private DriveLoader? _driveLoader;
     private FileLaunchRunner? _fileLaunchRunner;
     private Action? _onChanged;
+    private Action? _onPinRejected;
     private long _operationRefreshVersion;
     private int _leftRows;
     private int _rightRows;
@@ -56,13 +57,18 @@ public sealed class NavigationSession : IDisposable
     internal IEnumerable<DirectoryPane> EnumerateOpenPanes() => _navigation.EnumerateOpenPanes();
 
     // Called on the UI thread after the first frame. Post must enqueue without waiting for the UI.
-    public Task StartAsync(Action<Action> post, Action onChanged, Action<FileLaunchFailure>? onFileLaunchFailed = null)
+    public Task StartAsync(
+        Action<Action> post,
+        Action onChanged,
+        Action<FileLaunchFailure>? onFileLaunchFailed = null,
+        Action? onPinRejected = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_loader is not null)
             throw new InvalidOperationException("Navigation has already started.");
 
         _onChanged = onChanged;
+        _onPinRejected = onPinRejected;
         _post = post;
         _loader = new DirectoryLoader(_read, post, onChanged);
         if (_fileLauncher is not null)
@@ -128,6 +134,8 @@ public sealed class NavigationSession : IDisposable
 
         var before = Selection;
         var result = _navigation.Execute(command, ActiveRows);
+        if (result.PinRejected)
+            _onPinRejected?.Invoke();
         if (result.NewPane is { } newPane)
             AttachBackgroundEnqueuers(newPane);
 

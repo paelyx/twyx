@@ -879,6 +879,10 @@ public sealed class PaneTabsTests
 
         session.Left.Path.Should().Be(@"C:\base\renamed");
         session.LeftTabs.Tabs.Should().Equal(new PaneTab(@"C:\base", "base"));
+
+        await session.ExecuteAsync(PinTab);
+        Drain(posted);
+        session.LeftTabs.Tabs.Should().Equal(new PaneTab(@"C:\base", "base"), new PaneTab(@"C:\base\renamed", "renamed"));
     }
 
     [Fact]

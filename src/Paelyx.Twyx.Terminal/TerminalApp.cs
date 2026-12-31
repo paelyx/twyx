@@ -249,7 +249,8 @@ public static class TerminalApp
             _ = session.StartAsync(
                 action => wakeup.Post(app, action),
                 window.NavigationChanged,
-                HandleFileLaunchFailed);
+                HandleFileLaunchFailed,
+                onPinRejected: () => footerStatus.ShowTransient("Cannot pin folder. The path cannot be saved safely.", protect: true));
 
             if (settings.Warning is { } warning)
             {

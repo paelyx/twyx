@@ -27,6 +27,73 @@ public sealed class PaneTabsIntegrationTests : IDisposable
     }
 
     [Fact]
+    public async Task Pin_RejectsUnpairedSurrogateWithoutRedirectingToAnotherDirectory()
+    {
+        var invalid = CreateDir("A\uD800B");
+        var replacement = CreateDir("A\uFFFDB");
+        CreateFile("different directory", "A\uFFFDB", "control.txt");
+        var good = CreateDir("Valid 🚀");
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(invalid, DirectoryReader.Read,
+            tabs: new TabSnapshot([], [new(good, "Valid 🚀")]));
+        var rejected = 0;
+        session.Resize(8);
+        await session.StartAsync(posted.Add, () => { }, onPinRejected: () => rejected++);
+        Drain(posted);
+        session.Left.IsReadyForDirectoryOperation.Should().BeTrue();
+        session.Left.EntryCount.Should().Be(0);
+
+        await session.ExecuteAsync(PinTab);
+        rejected.Should().Be(1);
+        session.LeftTabs.HasTabs.Should().BeFalse();
+        session.Left.Path.Should().Be(invalid);
+        await session.ExecuteAsync(Parent);
+        Drain(posted);
+        await SelectEntryByNameAsync(session, "A\uFFFDB");
+        await session.ExecuteAsync(Open);
+        Drain(posted);
+        session.Left.EntryAt(0).Entry.Name.Should().Be("control.txt");
+        await session.ExecuteAsync(PinTab);
+        rejected.Should().Be(1);
+
+        var store = new JsonTabStore(Path.Combine(_temp.RootPath, JsonTabStore.DefaultFileName));
+        store.Save(session.CaptureTabs(), null).Should().BeNull();
+        var restored = store.Load().Tabs;
+        restored.Left.Should().Equal(new PaneTab(replacement, "A\uFFFDB"));
+        restored.Right.Should().Equal(new PaneTab(good, "Valid 🚀"));
+    }
+
+    [Theory]
+    [InlineData("A\u2028B", "A B")]
+    [InlineData("A\u2029B", "A B")]
+    [InlineData("A\u0085B", "A B")]
+    [InlineData("A\u007FB", "A B")]
+    [InlineData("\u00A0", "Folder")]
+    [InlineData("  Work 🚀", "  Work 🚀")]
+    public async Task Pin_ProducesSingleLineLabelAndPersistsLastClosureOnOtherSide(string name, string expectedLabel)
+    {
+        var left = CreateDir(name);
+        var right = CreateDir("Other");
+        var store = new JsonTabStore(Path.Combine(_temp.RootPath, JsonTabStore.DefaultFileName));
+        store.Save(new TabSnapshot([], [new(right, "Other")]), null).Should().BeNull();
+        var initial = store.Load();
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(left, DirectoryReader.Read, tabs: initial.Tabs);
+        await session.StartAsync(posted.Add, () => { });
+        Drain(posted);
+        await session.ExecuteAsync(PinTab);
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(CloseTab);
+
+        store.Save(session.CaptureTabs(), initial.Version).Should().BeNull();
+
+        var restored = store.Load();
+        restored.Error.Should().BeNull();
+        restored.Tabs.Left.Should().Equal(new PaneTab(left, expectedLabel));
+        restored.Tabs.Right.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task Restart_RestoresBothSidesAtHomeThenPersistsEveryClosureIncludingTheLast()
     {
         var start = CreateDir("Start");

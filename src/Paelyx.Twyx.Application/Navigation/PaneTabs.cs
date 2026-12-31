@@ -18,7 +18,7 @@ internal sealed class PaneTabs
 
     public PaneTabs(string path, IReadOnlyList<PaneTab> tabs, out DirectoryReadRequest read)
     {
-        Active = DirectoryPane.CreateForTab(tabs.Count == 0 ? path : tabs[0].HomePath, PaneSort.Default, 0, out read);
+        Active = DirectoryPane.CreateForTab(tabs.Count == 0 ? path : tabs[0].NavigationPath, PaneSort.Default, 0, out read);
         if (tabs.Count == 0)
             return;
 
@@ -51,8 +51,8 @@ internal sealed class PaneTabs
         if (!current.IsReadyForDirectoryOperation)
             return default;
 
-        var homePath = current.Path;
-        var tab = new PaneTab(homePath, FolderDisplayName.FromPath(homePath));
+        if (current.PinTarget is not { } tab)
+            return new(Changed: false, PinRejected: true);
 
         if (_panes.Count == 0)
         {
@@ -63,7 +63,7 @@ internal sealed class PaneTabs
             return new(Changed: true);
         }
 
-        var newPane = DirectoryPane.CreateForTab(homePath, current.Sort, rows, out var readRequest);
+        var newPane = DirectoryPane.CreateForTab(tab.NavigationPath, current.Sort, rows, out var readRequest);
         Active = newPane;
         _panes.Add(newPane);
         _tabInfos.Add(tab);
@@ -87,7 +87,7 @@ internal sealed class PaneTabs
         if (_panes.Count == 0)
             return default;
 
-        var homePath = _tabInfos[_activeIndex].HomePath;
+        var homePath = _tabInfos[_activeIndex].NavigationPath;
         var pane = Active;
         var isAtHome = string.Equals(
             PathComparison.Normalize(pane.Path),
@@ -128,7 +128,7 @@ internal sealed class PaneTabs
     {
         if (_panes[_activeIndex] is not { } pane)
         {
-            Active = DirectoryPane.CreateForTab(_tabInfos[_activeIndex].HomePath, PaneSort.Default, rows, out var read);
+            Active = DirectoryPane.CreateForTab(_tabInfos[_activeIndex].NavigationPath, PaneSort.Default, rows, out var read);
             _panes[_activeIndex] = Active;
             return new(Changed: true, ReadRequest: read, NewPane: Active);
         }

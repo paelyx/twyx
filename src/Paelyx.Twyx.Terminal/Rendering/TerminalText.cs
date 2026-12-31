@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text;
+using Paelyx.Twyx.Application.Paths;
 using Terminal.Gui.Drawing;
 using Terminal.Gui.Text;
 
@@ -33,6 +36,7 @@ internal static class TerminalText
             return keepEnd ? "…" + text[^count..] : text[..count] + "…";
         }
 
+        text = EscapeUnpairedSurrogates(text);
         if (text.GetColumns() <= maxColumns)
             return text;
 
@@ -48,6 +52,26 @@ internal static class TerminalText
         }
 
         return keepEnd ? "…" + text[^length..] : text[..length] + "…";
+    }
+
+    // Terminal.Gui cells require Unicode scalars. Keep malformed names distinct from a literal U+FFFD.
+    public static string EscapeUnpairedSurrogates(string text)
+    {
+        var rest = text.AsSpan();
+        var index = Utf16Text.IndexOfUnpairedSurrogate(rest);
+        if (index < 0)
+            return text;
+
+        var result = new StringBuilder(text.Length + 5);
+        do
+        {
+            result.Append(rest[..index]);
+            result.Append(CultureInfo.InvariantCulture, $"\\u{(int)rest[index]:X4}");
+            rest = rest[(index + 1)..];
+            index = Utf16Text.IndexOfUnpairedSurrogate(rest);
+        } while (index >= 0);
+
+        return result.Append(rest).ToString();
     }
 
     public static List<string> Wrap(string message, int maxColumns)
@@ -78,6 +102,7 @@ internal static class TerminalText
             return;
         }
 
+        line = EscapeUnpairedSurrogates(line);
         var start = 0;
         var end = 0;
         var columns = 0;
