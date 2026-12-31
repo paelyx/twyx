@@ -74,7 +74,7 @@ internal sealed class OperationCoordinator : IDisposable
             return;
         }
 
-        if (_runner.IsRunning || _clipboard?.IsPreparing == true)
+        if (_runner.IsRunning || _clipboard?.IsPreparing == true || _clipboard?.IsRestoring == true)
         {
             ShowTransientStatus("Operation in progress");
             return;
@@ -154,7 +154,7 @@ internal sealed class OperationCoordinator : IDisposable
 
     private void TryFinishExit()
     {
-        if (!_exitPending || _disposed || _stopRequested || _runner.IsRunning || !_modals.IsIdle)
+        if (!_exitPending || _disposed || _stopRequested || _runner.IsRunning || _clipboard?.IsRestoring == true || !_modals.IsIdle)
             return;
 
         _stopRequested = true;
@@ -498,11 +498,19 @@ internal sealed class OperationCoordinator : IDisposable
 
         if (result.BatchResult is { } batchResult)
         {
-            if (ctx?.Paste == true && _clipboard?.UpdateFailed == true)
-                _footerStatus.ShowTransient("Could not update the clipboard. Review it before pasting elsewhere.", protect: true);
             _session.ApplyBatchMarkReconciliation(batchResult);
             if (FileOperationWorkflow.BuildRefreshPlan(result, ctx?.Anchor) is { } batchRefreshPlan)
                 _ = _session.RefreshAfterOperationAsync(batchRefreshPlan);
+
+            if (ctx?.Paste == true && _clipboard?.UpdateFailed == true)
+            {
+                _modals.EnqueueOrRun(() =>
+                {
+                    _clipboard.ShowUpdateFailure(batchResult, _exitPending, TryFinishExit);
+                    TryFinishExit();
+                });
+                return;
+            }
 
             if (batchResult.AllSucceeded || (batchResult.IsCleanCancellation && batchResult.NotStartedCount == 0))
             {

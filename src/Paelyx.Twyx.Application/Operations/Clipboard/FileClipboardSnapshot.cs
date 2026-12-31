@@ -5,12 +5,22 @@ namespace Paelyx.Twyx.Application.Operations.Clipboard;
 
 public sealed record FileClipboardSnapshot
 {
-    public FileClipboardSnapshot(IReadOnlyList<string> paths, FileOperationKind kind, uint version)
+    public FileClipboardSnapshot(IEnumerable<string> paths, FileOperationKind kind, uint version)
     {
         Kind = kind;
         Version = version;
-        Paths = Array.AsReadOnly(paths.Distinct(StringComparer.Ordinal).ToArray());
-        IsValid = kind is FileOperationKind.Copy or FileOperationKind.Move && Paths.Count > 0 && Paths.All(IsValidPath);
+        Paths = [];
+        if (kind is not (FileOperationKind.Copy or FileOperationKind.Move))
+            return;
+
+        // Stop the decoder on the first invalid path and discard any valid prefix.
+        var valid = true;
+        var unique = paths.TakeWhile(path => valid = IsValidPath(path)).Distinct(StringComparer.Ordinal).ToArray();
+        if (valid && unique.Length > 0)
+        {
+            Paths = Array.AsReadOnly(unique);
+            IsValid = true;
+        }
     }
 
     public IReadOnlyList<string> Paths { get; }

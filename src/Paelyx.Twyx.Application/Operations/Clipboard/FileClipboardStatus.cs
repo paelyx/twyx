@@ -8,5 +8,6 @@ public enum FileClipboardStatus
     SourceUnavailable,
     Busy,
     Unavailable,
-    Changed
+    Changed,
+    Cleared
 }

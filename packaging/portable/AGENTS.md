@@ -204,7 +204,9 @@ starting. The destination is the open folder, independent of the focused row, ma
 the batch. A copy can be pasted repeatedly. A move removes completed items from an unchanged cut list.
 Switching panes, tabs or folders while the review loads cancels the pending paste. If items in a partially
 moved folder were added, removed or replaced, review the remaining originals and cut them again.
-After a clipboard update warning, reselect remaining items before pasting in another application or session.
+If a failed update leaves the clipboard empty, **Restore cut** in the report puts only the remaining
+items back after verifying the originals and checking that the clipboard is still empty and unchanged.
+If the list cannot be restored, reselect the remaining items before pasting in another application or session.
 
 Both tested terminals intercepted `Ctrl+V` without a selection. WezTerm mapped it to clipboard paste and
 Windows Terminal could insert paths as filter text. Clear that filter with `Esc`. A tested alternative is

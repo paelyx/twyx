@@ -159,6 +159,8 @@ internal sealed class WindowsClipboardAccess(
         public bool OpenClipboard(IntPtr hwndOwner) => NativeMethods.OpenClipboard(hwndOwner);
         public bool CloseClipboard() => NativeMethods.CloseClipboard();
         public bool EmptyClipboard() => NativeMethods.EmptyClipboard();
+        public bool IsClipboardEmpty() =>
+            NativeMethods.EnumClipboardFormats(0) == 0 && Marshal.GetLastPInvokeError() == 0;
         public IntPtr SetClipboardData(uint format, IntPtr handle) => NativeMethods.SetClipboardData(format, handle);
         public uint RegisterClipboardFormat(string format) => NativeMethods.RegisterClipboardFormatW(format);
         public uint GetClipboardSequenceNumber() => NativeMethods.GetClipboardSequenceNumber();
@@ -217,6 +219,9 @@ internal sealed class WindowsClipboardAccess(
         [DllImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool EmptyClipboard();
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern uint EnumClipboardFormats(uint format);
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);

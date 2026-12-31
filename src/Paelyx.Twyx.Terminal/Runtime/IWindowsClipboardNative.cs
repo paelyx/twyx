@@ -13,6 +13,7 @@ internal interface IWindowsClipboardNative
     bool OpenClipboard(IntPtr hwndOwner);
     bool CloseClipboard();
     bool EmptyClipboard();
+    bool IsClipboardEmpty();
     IntPtr SetClipboardData(uint format, IntPtr handle);
     uint RegisterClipboardFormat(string format);
     uint GetClipboardSequenceNumber();

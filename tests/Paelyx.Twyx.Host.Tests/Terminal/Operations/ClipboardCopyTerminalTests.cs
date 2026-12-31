@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Application.Navigation.Loading;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.Application.Operations.Clipboard;
 using Paelyx.Twyx.Host.Settings;
@@ -633,6 +634,53 @@ public class ClipboardCopyTerminalTests
     }
 
     [Theory]
+    [InlineData(true, "none")]
+    [InlineData(false, "none")]
+    [InlineData(true, "text")]
+    [InlineData(false, "sameVersion")]
+    [InlineData(false, "emptiedAgain")]
+    public void WindowsFiles_RestoresAfterClearOnlyIfStillEmptyAndUnchanged(bool failDrop, string change)
+    {
+        using var native = new FileNative();
+        var clipboard = new WindowsFileClipboard(native);
+        var original = clipboard.Publish([@"D:\a", @"D:\b"], FileOperationKind.Move, native.Version).Snapshot!;
+        native.FailDrop = failDrop;
+        native.FailEffect = !failDrop;
+        string[] remaining = [@"D:\b"];
+
+        var update = clipboard.UpdateCut(original, remaining);
+
+        update.Status.Should().Be(FileClipboardStatus.Cleared);
+        update.ObservedVersion.Should().Be(native.Version).And.NotBe(original.Version);
+        native.Blocks.Should().BeEmpty();
+        native.FailDrop = native.FailEffect = false;
+        switch (change)
+        {
+            case "text": clipboard.TextWriter.WriteText("external", TimeSpan.FromSeconds(1)); break;
+            case "sameVersion": native.Blocks[13] = [1, 0, 0, 0]; break;
+            case "emptiedAgain": native.EmptyClipboard(); break;
+        }
+        var before = native.Version;
+        var blocks = native.Blocks.ToArray();
+        var restored = clipboard.RestoreCut(update.ObservedVersion, remaining);
+
+        if (change == "none")
+        {
+            restored.Status.Should().Be(FileClipboardStatus.Success);
+            var snapshot = clipboard.Read().Snapshot!;
+            snapshot.Paths.Should().Equal(remaining);
+            snapshot.Kind.Should().Be(FileOperationKind.Move);
+            snapshot.Matches(restored.Snapshot!).Should().BeTrue();
+        }
+        else
+        {
+            restored.Status.Should().Be(FileClipboardStatus.Changed);
+            native.Version.Should().Be(before);
+            native.Blocks.Should().Equal(blocks);
+        }
+    }
+
+    [Theory]
     [InlineData("version")]
     [InlineData("effect")]
     [InlineData("path")]
@@ -687,7 +735,7 @@ public class ClipboardCopyTerminalTests
         using var started = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         var transfers = new ClipboardTransfers(clipboard, new GatedCopyOperations(started, release, moveSource: cut.Paths.Single()));
-        var preview = transfers.Prepare(destination, default).Preview!;
+        var preview = (await transfers.PrepareAsync(destination, default)).Preview!;
 
         native.EffectUnreadable = true;
         var (result, failed) = transfers.Execute(preview, _ => { }, default);
@@ -696,10 +744,134 @@ public class ClipboardCopyTerminalTests
         failed.Should().BeTrue();
         native.Version.Should().Be(cut.Version);
         if (stillUnavailable)
-            transfers.Prepare(destination, default).Status.Should().Be(FileClipboardStatus.Unavailable);
+            (await transfers.PrepareAsync(destination, default)).Status.Should().Be(FileClipboardStatus.Unavailable);
         native.EffectUnreadable = false;
         clipboard.Read().Snapshot!.Matches(cut).Should().BeTrue();
-        transfers.Prepare(destination, default).Status.Should().Be(FileClipboardStatus.NoFiles);
+        (await transfers.PrepareAsync(destination, default)).Status.Should().Be(FileClipboardStatus.NoFiles);
+    }
+
+    [Fact]
+    public void WindowsFiles_StopsAtFirstInvalidPathAndRejectsLateErrors()
+    {
+        static IEnumerable<string> InvalidFirst()
+        {
+            yield return "relative";
+            throw new InvalidOperationException("The invalid first path should stop enumeration.");
+        }
+
+        new FileClipboardSnapshot(InvalidFirst(), FileOperationKind.Move, 1).IsValid.Should().BeFalse();
+        using var native = new FileNative();
+        var clipboard = new WindowsFileClipboard(native);
+        native.Blocks[15] = FileDropFormat.Encode([.. Enumerable.Repeat(@"C:\valid", 65536), "relative"])!;
+        clipboard.Read().Should().Match<FileClipboardResult>(result =>
+            result.Status == FileClipboardStatus.InvalidData && result.Snapshot == null);
+        native.Blocks[15] = FileDropFormat.Encode([@"C:\valid", "", @"D:\other"])!;
+        clipboard.Read().Status.Should().Be(FileClipboardStatus.InvalidData);
+    }
+
+    [Theory]
+    [InlineData("version")]
+    [InlineData("path")]
+    [InlineData("effect")]
+    [InlineData("text")]
+    public async Task WindowsFiles_DependentPasteRequiresTheExactPublishedSnapshot(string change)
+    {
+        using var native = new FileNative();
+        var clipboard = new WindowsFileClipboard(native);
+        const string path = @"D:\item";
+        var expected = clipboard.Publish([path], FileOperationKind.Copy, native.Version).Snapshot!;
+        switch (change)
+        {
+            case "version": native.Version++; break;
+            case "path": native.Blocks[15] = FileDropFormat.Encode([@"D:\external"])!; break;
+            case "effect": native.Blocks[FileNative.Effect][0] = 2; break;
+            case "text": clipboard.TextWriter.WriteText("new", TimeSpan.FromSeconds(1)); break;
+        }
+        using var session = new NavigationSession(@"C:\work", (_, _) => new DirectoryListing([]));
+        await session.StartAsync(action => action(), () => { });
+        var destination = PasteDestination.Capture(session)!;
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim(true);
+        var ops = new GatedCopyOperations(started, release, moveSource: path) { OnProbe = started.Set };
+        var transfers = new ClipboardTransfers(clipboard, ops);
+
+        var dependent = await transfers.PrepareAsync(destination, default, expected);
+
+        dependent.Status.Should().Be(FileClipboardStatus.Changed);
+        dependent.Preview.Should().BeNull();
+        started.IsSet.Should().BeFalse();
+        var independent = await transfers.PrepareAsync(destination, default);
+        independent.Status.Should().Be(change == "text" ? FileClipboardStatus.NoFiles : FileClipboardStatus.Success);
+        started.IsSet.Should().Be(change != "text");
+    }
+
+    [Fact]
+    public async Task WindowsFiles_TextWriteFinishesDuringPasteValidationAndSurvivesMove()
+    {
+        using var native = new FileNative();
+        var clipboard = new WindowsFileClipboard(native);
+        const string path = @"D:\item";
+        clipboard.Publish([path], FileOperationKind.Move, native.Version);
+        using var session = new NavigationSession(@"C:\work", (_, _) => new DirectoryListing([]));
+        await session.StartAsync(action => action(), () => { });
+        var destination = PasteDestination.Capture(session)!;
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var transfers = new ClipboardTransfers(clipboard, new GatedCopyOperations(started, release, moveSource: path)
+        {
+            OnProbe = () => { started.Set(); release.Wait(TimeSpan.FromSeconds(5)); }
+        });
+        var text = new TaskCompletionSource<ClipboardCopyOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var review = new TaskCompletionSource<PastePreview?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var runner = new ClipboardCopyRunner(clipboard.TextWriter, action => action(), value => text.SetResult(value));
+        runner.Queue.EnqueuePaste((expected, token) => transfers.PrepareAsync(destination, token, expected),
+            result => review.SetResult(result.Preview), default, default);
+        started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        try
+        {
+            runner.Enqueue(new(ClipboardCopyKind.FullPath, @"C:\work\text"));
+            (await text.Task.WaitAsync(TimeSpan.FromSeconds(3))).Result.Should().Be(ClipboardWriteResult.Success);
+            review.Task.IsCompleted.Should().BeFalse();
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        var preview = await review.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        transfers.Execute(preview!, _ => { }, default).Result.Succeeded.Should().BeTrue();
+        native.Blocks.Keys.Should().Equal(13u);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WindowsFiles_NoFilesForgetsCompletedCutOnlyWithKnownVersionChange(bool known)
+    {
+        using var native = new FileNative();
+        var clipboard = new WindowsFileClipboard(native);
+        var cut = clipboard.Publish([@"D:\item"], FileOperationKind.Move, native.Version).Snapshot!;
+        using var session = new NavigationSession(@"C:\work", (_, _) => new DirectoryListing([]));
+        await session.StartAsync(action => action(), () => { });
+        var destination = PasteDestination.Capture(session)!;
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var transfers = new ClipboardTransfers(clipboard, new GatedCopyOperations(started, release, moveSource: cut.Paths.Single()));
+        var preview = (await transfers.PrepareAsync(destination, default)).Preview!;
+        native.EffectUnreadable = true;
+        transfers.Execute(preview, _ => { }, default).UpdateFailed.Should().BeTrue();
+        native.EffectUnreadable = false;
+        clipboard.TextWriter.WriteText("text", TimeSpan.FromSeconds(1));
+        if (!known)
+            native.Version = 0;
+        (await transfers.PrepareAsync(destination, default)).Status.Should().Be(FileClipboardStatus.NoFiles);
+
+        // Replay the original sequence number to observe whether the old suppression is still active.
+        native.Blocks[15] = FileDropFormat.Encode(cut.Paths)!;
+        native.Blocks[FileNative.Effect] = BitConverter.GetBytes(2);
+        native.Version = cut.Version;
+        (await transfers.PrepareAsync(destination, default)).Status.Should().Be(
+            known ? FileClipboardStatus.Success : FileClipboardStatus.NoFiles);
     }
 
     [Fact]
@@ -725,7 +897,8 @@ public class ClipboardCopyTerminalTests
         public Dictionary<uint, byte[]> Blocks { get; } = [];
         public List<int> Freed { get; } = [];
         public bool EffectUnreadable { get; set; }
-        public bool FailEffect { get; init; }
+        public bool FailEffect { get; set; }
+        public bool FailDrop { get; set; }
         public Action<TimeSpan>? Delay { get; init; }
         public uint Version { get; set; } = 1;
         public int Opens { get; private set; }
@@ -747,9 +920,10 @@ public class ClipboardCopyTerminalTests
         public bool OpenClipboard(nint hwndOwner) { Opens++; return Delay is null; }
         public bool CloseClipboard() { Closes++; return true; }
         public bool EmptyClipboard() { Version++; Blocks.Clear(); return true; }
+        public bool IsClipboardEmpty() => Blocks.Count == 0;
         public nint SetClipboardData(uint format, nint handle)
         {
-            if (format == Effect && FailEffect)
+            if (format == Effect && FailEffect || format == 15 && FailDrop)
                 return 0;
             Version++;
             Blocks[format] = (byte[])_memory[handle].Target!;
@@ -854,6 +1028,7 @@ public class ClipboardCopyTerminalTests
 
         public uint RegisterClipboardFormat(string format) => throw new NotSupportedException();
         public uint GetClipboardSequenceNumber() => 1;
+        public bool IsClipboardEmpty() => throw new NotSupportedException();
         public bool IsClipboardFormatAvailable(uint format) => throw new NotSupportedException();
         public IntPtr GetClipboardData(uint format) => throw new NotSupportedException();
         public nuint GlobalSize(IntPtr handle) => throw new NotSupportedException();
@@ -873,9 +1048,13 @@ public class ClipboardCopyTerminalTests
         ManualResetEventSlim? finished = null, string? moveSource = null) : IFileOperations
     {
         public FileIdentityToken? GetSourceIdentity(string path, bool isDirectory) => new FileIdentityToken(1, 1);
-        public PathProbeKind ProbePath(string path) =>
-            path.EndsWith("Work", StringComparison.OrdinalIgnoreCase) ? PathProbeKind.Directory :
-            path == moveSource ? PathProbeKind.File : PathProbeKind.Missing;
+        public Action? OnProbe { get; init; }
+        public PathProbeKind ProbePath(string path)
+        {
+            OnProbe?.Invoke();
+            return path.EndsWith("Work", StringComparison.OrdinalIgnoreCase) ? PathProbeKind.Directory :
+                path == moveSource ? PathProbeKind.File : PathProbeKind.Missing;
+        }
         public FileOperationResult Rename(string s, string n, bool d, CancellationToken t) => throw new NotSupportedException();
         public FileOperationResult CreateEmptyFile(string p, string f, CancellationToken t) => throw new NotSupportedException();
         public FileOperationResult CreateDirectory(string p, string f, CancellationToken t) => throw new NotSupportedException();

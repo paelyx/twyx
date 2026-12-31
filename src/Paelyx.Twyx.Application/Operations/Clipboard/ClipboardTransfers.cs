@@ -21,7 +21,7 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
                 token.ThrowIfCancellationRequested();
                 if (operations.GetSourceIdentity(target.SourcePath, target.IsDirectory) is not { } identity)
                     return new(FileClipboardStatus.SourceUnavailable);
-                originals.Add(target.SourcePath, new(identity, null));
+                originals.Add(target.SourcePath, new(identity, target.IsDirectory, null));
             }
         }
 
@@ -32,29 +32,45 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
         return result;
     }
 
-    public (FileClipboardStatus Status, PastePreview? Preview) Prepare(PasteDestination destination, CancellationToken token)
+    public async Task<(FileClipboardStatus Status, PastePreview? Preview)> PrepareAsync(
+        PasteDestination destination, CancellationToken token, FileClipboardSnapshot? expected = null)
     {
         token.ThrowIfCancellationRequested();
         var read = clipboard.Read();
+        var version = read.Snapshot?.Version ?? read.ObservedVersion;
+        if (version != 0 && _retry is { } previous && version != previous.Snapshot.Version)
+            _retry = null;
+
         if (read.Snapshot is not { } data)
+        {
+            if (expected is not null && (read.Status == FileClipboardStatus.NoFiles ||
+                version != 0 && version != expected.Version))
+                return (FileClipboardStatus.Changed, null);
             return (read.Status, null);
+        }
+
+        if (expected is not null && !expected.Matches(data))
+            return (FileClipboardStatus.Changed, null);
 
         if (!data.IsValid)
             return (FileClipboardStatus.InvalidData, null);
 
         var retry = _retry;
+        // A transient read failure must never turn an old cut into a fresh move.
         if (retry is not null && !retry.Snapshot.Matches(data))
-        {
-            // A transient read failure must never turn an old cut into a fresh move.
-            if (data.Version == 0 || data.Version == retry.Snapshot.Version)
-                return (FileClipboardStatus.Unavailable, null);
-            _retry = retry = null;
-        }
+            return (FileClipboardStatus.Unavailable, null);
 
-        var paths = retry?.Sources.Keys.ToArray() ?? data.Paths;
-        if (paths.Count == 0)
+        if (retry is { Sources.Count: 0 })
             return (FileClipboardStatus.NoFiles, null);
 
+        var preview = await Task.Run(() => Validate(destination, data, retry, token), token).ConfigureAwait(false);
+        return (FileClipboardStatus.Success, preview);
+    }
+
+    private PastePreview Validate(PasteDestination destination, FileClipboardSnapshot data, CutRemainder? retry,
+        CancellationToken token)
+    {
+        var paths = retry?.Sources.Keys.ToArray() ?? data.Paths;
         var sources = new BatchEffectiveTarget[paths.Count];
         var issues = new List<BatchValidationIssue>();
         var invalidated = new HashSet<string>(StringComparer.Ordinal);
@@ -87,10 +103,10 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
         if (retry is not null)
             validation = VerifyCut(validation, retry, token);
 
-        return (FileClipboardStatus.Success, new PastePreview(data, batch, validation)
+        return new PastePreview(data, batch, validation)
         {
             CutMarkLimits = retry?.MarkLimits
-        });
+        };
     }
 
     private static BatchTransferValidationResult VerifyCut(BatchTransferValidationResult validation,
@@ -157,7 +173,7 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
             {
                 var target = plan.Targets[i];
                 var remainder = batch.Items[i].Result?.MoveRemainder ?? target.MoveRemainder;
-                remaining.Add(target.SourcePath, new(target.SourceIdentity!.Value, remainder));
+                remaining.Add(target.SourcePath, new(target.SourceIdentity!.Value, target.IsDirectory, remainder));
             }
         }
 
@@ -175,7 +191,11 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
             else if (update.Status == FileClipboardStatus.Success)
                 _retry = update.Snapshot is null ? null : new(update.Snapshot, remaining, limits);
             else
+            {
+                if (update.Status == FileClipboardStatus.Cleared)
+                    _retry = _retry with { ClearedVersion = update.ObservedVersion };
                 return (result, true);
+            }
             return (result, false);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -184,7 +204,37 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
         }
     }
 
-    private sealed record CutSource(FileIdentityToken Identity, IMoveRemainder? Remainder);
+    public bool CanRestoreCut => _retry is { ClearedVersion: > 0, Sources.Count: > 0 };
+
+    public void DismissRestore()
+    {
+        if (CanRestoreCut)
+            _retry = null;
+    }
+
+    public FileClipboardResult RestoreCut(CancellationToken token)
+    {
+        if (!CanRestoreCut || _retry is not { } retry)
+            return new(FileClipboardStatus.Unavailable);
+
+        // Explorer can consume the restored list without another Twyx preview.
+        _retry = null;
+        foreach (var (path, source) in retry.Sources)
+        {
+            token.ThrowIfCancellationRequested();
+            if (operations.GetSourceIdentity(path, source.IsDirectory) != source.Identity ||
+                source.Remainder?.Verify(token) is not null)
+                return new(FileClipboardStatus.SourceUnavailable);
+        }
+
+        token.ThrowIfCancellationRequested();
+        var result = clipboard.RestoreCut(retry.ClearedVersion, retry.Sources.Keys.ToArray());
+        if (result.Snapshot is { } restored)
+            _retry = new(restored, retry.Sources, retry.MarkLimits);
+        return result;
+    }
+
+    private sealed record CutSource(FileIdentityToken Identity, bool IsDirectory, IMoveRemainder? Remainder);
     private sealed record CutRemainder(FileClipboardSnapshot Snapshot, Dictionary<string, CutSource> Sources,
-        IReadOnlyDictionary<object, long>? MarkLimits);
+        IReadOnlyDictionary<object, long>? MarkLimits, uint ClearedVersion = 0);
 }

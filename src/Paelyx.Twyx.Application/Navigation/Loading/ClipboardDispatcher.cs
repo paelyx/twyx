@@ -1,3 +1,5 @@
+using Paelyx.Twyx.Application.Operations.Clipboard;
+
 namespace Paelyx.Twyx.Application.Navigation.Loading;
 
 public sealed class ClipboardDispatcher(Action<Action> post, Func<Action, Task>? schedule = null) : IDisposable
@@ -10,26 +12,23 @@ public sealed class ClipboardDispatcher(Action<Action> post, Func<Action, Task>?
     private bool _disposed;
     private Write? _pending;
 
-    // A paste queued before a write's UI acknowledgement depends on that exact write.
     public bool Enqueue<T>(Func<CancellationToken, T> work, Action<T> completed, T failure,
-        Func<T, bool>? writeSucceeded = null, bool requiresWrite = false)
+        Func<T, FileClipboardSnapshot?>? publication = null)
     {
         lock (_gate)
         {
             if (_disposed)
                 return false;
 
-            var dependency = requiresWrite ? _pending : null;
-            var write = writeSucceeded is null ? null : new Write();
+            var write = publication is null ? null : new Write();
             if (write is not null)
                 _pending = write;
-            _queue.Enqueue(token =>
+            QueueWork(token =>
             {
                 var result = failure;
                 try
                 {
-                    if (dependency is not { Succeeded: false })
-                        result = work(token);
+                    result = work(token);
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
@@ -37,30 +36,71 @@ public sealed class ClipboardDispatcher(Action<Action> post, Func<Action, Task>?
                 }
 
                 if (write is not null)
-                    write.Succeeded = writeSucceeded!(result);
-                lock (_gate)
+                    write.Snapshot = publication!(result);
+                Post(() =>
                 {
-                    if (!_disposed)
-                        post(() =>
-                        {
-                            if (token.IsCancellationRequested)
-                                return;
-                            lock (_gate)
-                            {
-                                if (write is not null && ReferenceEquals(_pending, write))
-                                    _pending = null;
-                            }
-                            completed(result);
-                        });
-                }
+                    lock (_gate)
+                    {
+                        if (write is not null && ReferenceEquals(_pending, write))
+                            _pending = null;
+                    }
+                    completed(result);
+                }, token);
             });
-            if (!_workerRunning)
-            {
-                _workerRunning = true;
-                var token = _cancellation.Token;
-                _ = _schedule(() => ProcessQueue(token));
-            }
             return true;
+        }
+    }
+
+    // Capture the exact write awaiting UI acknowledgement. Only the synchronous
+    // clipboard read is serialized. Disk validation continues outside the queue.
+    public void EnqueuePaste<T>(Func<FileClipboardSnapshot?, CancellationToken, Task<T>> prepare,
+        Action<T> completed, T failure, T skipped)
+    {
+        lock (_gate)
+        {
+            if (_disposed)
+                return;
+            var dependency = _pending;
+            QueueWork(token => _ = PrepareAsync(dependency, token));
+        }
+
+        async Task PrepareAsync(Write? dependency, CancellationToken token)
+        {
+            T result;
+            try
+            {
+                result = dependency is { Snapshot: null }
+                    ? skipped
+                    : await prepare(dependency?.Snapshot, token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                result = failure;
+            }
+            Post(() => completed(result), token);
+        }
+    }
+
+    private void QueueWork(Action<CancellationToken> work)
+    {
+        _queue.Enqueue(work);
+        if (_workerRunning)
+            return;
+        _workerRunning = true;
+        var token = _cancellation.Token;
+        _ = _schedule(() => ProcessQueue(token));
+    }
+
+    private void Post(Action completion, CancellationToken token)
+    {
+        lock (_gate)
+        {
+            if (!_disposed)
+                post(() =>
+                {
+                    if (!token.IsCancellationRequested)
+                        completion();
+                });
         }
     }
 
@@ -105,6 +145,6 @@ public sealed class ClipboardDispatcher(Action<Action> post, Func<Action, Task>?
 
     private sealed class Write
     {
-        public bool Succeeded { get; set; }
+        public FileClipboardSnapshot? Snapshot { get; set; }
     }
 }

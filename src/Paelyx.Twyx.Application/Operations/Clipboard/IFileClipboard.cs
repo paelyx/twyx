@@ -6,4 +6,5 @@ public interface IFileClipboard
     FileClipboardResult Read();
     FileClipboardResult Publish(IReadOnlyList<string> paths, FileOperationKind kind, uint expectedVersion);
     FileClipboardResult UpdateCut(FileClipboardSnapshot expected, IReadOnlyList<string> remaining);
+    FileClipboardResult RestoreCut(uint emptyVersion, IReadOnlyList<string> remaining);
 }

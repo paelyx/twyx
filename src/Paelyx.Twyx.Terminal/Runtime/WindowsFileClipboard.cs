@@ -44,8 +44,11 @@ public sealed class WindowsFileClipboard : IFileClipboard
             ? new(FileClipboardStatus.Unavailable)
             : Write(remaining, FileOperationKind.Move, expected.Version, expected);
 
+    public FileClipboardResult RestoreCut(uint emptyVersion, IReadOnlyList<string> remaining) =>
+        Write(remaining, FileOperationKind.Move, emptyVersion, null, requireEmpty: true);
+
     private FileClipboardResult Write(IReadOnlyList<string> paths, FileOperationKind kind, uint expectedVersion,
-        FileClipboardSnapshot? expected)
+        FileClipboardSnapshot? expected, bool requireEmpty = false)
     {
         if (_effect == 0 || expectedVersion == 0)
             return new(FileClipboardStatus.Unavailable);
@@ -71,7 +74,12 @@ public sealed class WindowsFileClipboard : IFileClipboard
                 var version = Version;
                 if (version == 0)
                     return new(FileClipboardStatus.Unavailable);
-                if (expected is null)
+                if (requireEmpty)
+                {
+                    if (version != expectedVersion || !Native.IsClipboardEmpty())
+                        return new(FileClipboardStatus.Changed);
+                }
+                else if (expected is null)
                 {
                     if (!_access.CanPublish(expectedVersion, version))
                         return new(FileClipboardStatus.Changed);
@@ -96,15 +104,18 @@ public sealed class WindowsFileClipboard : IFileClipboard
                 }
 
                 if (Native.SetClipboardData(FileDrop, drop) == 0)
-                    return new(FileClipboardStatus.Unavailable);
+                    return AfterClearFailure();
                 drop = 0; // Windows owns each handle as soon as its SetClipboardData succeeds.
                 if (Native.SetClipboardData(_effect, effect) == 0)
                 {
-                    Native.EmptyClipboard();
-                    return new(FileClipboardStatus.Unavailable);
+                    return Native.EmptyClipboard() ? AfterClearFailure() : new(FileClipboardStatus.Unavailable);
                 }
                 effect = 0;
                 return new(FileClipboardStatus.Success, publication with { Version = _access.RecordWrite(version) });
+
+                FileClipboardResult AfterClearFailure() => expected is null
+                    ? new(FileClipboardStatus.Unavailable)
+                    : new(FileClipboardStatus.Cleared, ObservedVersion: Version);
             });
         }
         finally
@@ -132,13 +143,14 @@ public sealed class WindowsFileClipboard : IFileClipboard
         public FileClipboardResult Decode()
         {
             if (!Available)
-                return new(FileClipboardStatus.NoFiles);
+                return new(FileClipboardStatus.NoFiles, ObservedVersion: Version);
             if (Bytes is null || FileDropFormat.Decode(Bytes) is not { } paths)
-                return new(FileClipboardStatus.InvalidData);
+                return new(FileClipboardStatus.InvalidData, ObservedVersion: Version);
 
             var kind = Effect is [2, 0, 0, 0] ? FileOperationKind.Move : FileOperationKind.Copy;
             var snapshot = new FileClipboardSnapshot(paths, kind, Version);
-            return snapshot.IsValid ? new(FileClipboardStatus.Success, snapshot) : new(FileClipboardStatus.InvalidData);
+            return snapshot.IsValid ? new(FileClipboardStatus.Success, snapshot) :
+                new(FileClipboardStatus.InvalidData, ObservedVersion: Version);
         }
     }
 

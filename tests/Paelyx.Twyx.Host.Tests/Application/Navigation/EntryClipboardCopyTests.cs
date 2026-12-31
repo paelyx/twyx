@@ -3,6 +3,8 @@ using System.Collections.Immutable;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Navigation.Loading;
+using Paelyx.Twyx.Application.Operations;
+using Paelyx.Twyx.Application.Operations.Clipboard;
 using Xunit;
 
 namespace Paelyx.Twyx.Host.Tests.Application.Navigation;
@@ -429,9 +431,13 @@ public class EntryClipboardCopyTests
             return Task.CompletedTask;
         });
         var calls = new List<string>();
-        dispatcher.Enqueue(_ => { calls.Add("write"); return success; }, _ => { }, false, value => value);
-        dispatcher.Enqueue(_ => { calls.Add("read"); return true; }, value => calls.Add(value ? "review" : "skip"),
-            false, requiresWrite: true);
+        var snapshot = new FileClipboardSnapshot([@"C:\file"], FileOperationKind.Move, 4);
+        dispatcher.Enqueue(_ => { calls.Add("write"); return success; }, _ => { }, false, value => value ? snapshot : null);
+        dispatcher.EnqueuePaste((expected, _) =>
+        {
+            calls.Add("read");
+            return Task.FromResult(ReferenceEquals(expected, snapshot));
+        }, value => calls.Add(value ? "review" : "skip"), failure: false, skipped: false);
 
         worker!();
         Drain(posted);

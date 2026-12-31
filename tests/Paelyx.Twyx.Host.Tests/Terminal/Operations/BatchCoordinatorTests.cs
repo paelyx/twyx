@@ -1392,12 +1392,195 @@ public class BatchCoordinatorTests
         release.Set();
         posted.TryTake(out var published, TimeSpan.FromSeconds(5)).Should().BeTrue();
         published!();
-        window.FooterText.Should().Contain("Clipboard changed");
         posted.TryTake(out var pasted, TimeSpan.FromSeconds(5)).Should().BeTrue();
         pasted!();
 
+        window.FooterText.Should().Contain("Clipboard changed");
         clipboard.Current!.Paths.Should().Equal(@"D:\external");
         clipboard.ReadCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Clipboard_PasteBeforeAcknowledgementRejectsReplacementButNextPasteReadsIt()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(92, 24);
+        using var session = new NavigationSession(@"C:\work", (_, _) => new DirectoryListing([new("item", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+        var probes = new List<string>();
+        var ops = new BatchStubOps
+        {
+            ProbeOverride = path =>
+            {
+                probes.Add(path);
+                return path == @"C:\work" ? PathProbeKind.Directory : PathProbeKind.File;
+            }
+        };
+        var clipboard = new MemoryClipboard();
+        using var dispatcher = new ClipboardDispatcher(posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null,
+            posted.Add, footer, clipboard: clipboard, dispatcher: dispatcher);
+
+        coordinator.HandleCommand(FileCommand.CopyFiles);
+        posted.TryTake(out var published, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        clipboard.Publish([@"D:\external"], FileOperationKind.Move, clipboard.Version);
+        coordinator.HandleCommand(FileCommand.PasteFiles);
+        published!();
+        posted.TryTake(out var skipped, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        probes.Should().BeEmpty();
+        skipped!();
+        window.FooterText.Should().Contain("Clipboard changed");
+
+        coordinator.HandleCommand(FileCommand.PasteFiles);
+        posted.TryTake(out var review, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        app.Invoke(() =>
+        {
+            Confirm((BatchReviewDialog)app.TopRunnableView!).Text.Should().Be("Move");
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+        review!();
+        probes.Should().Contain(@"D:\external");
+    }
+
+    [Fact]
+    public async Task Clipboard_QuitDuringUpdateWaitsForWarningBeforeStopping()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(92, 24);
+        using var session = new NavigationSession(@"C:\work", (_, _) => new DirectoryListing([]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+        using var updating = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var clipboard = new MemoryClipboard
+        {
+            OnUpdate = () =>
+            {
+                updating.Set();
+                release.Wait(TimeSpan.FromSeconds(5));
+                return new(FileClipboardStatus.Busy);
+            }
+        };
+        clipboard.Publish([@"D:\file"], FileOperationKind.Move);
+        var ops = new BatchStubOps { ProbeOverride = p => p == @"C:\work" ? PathProbeKind.Directory : PathProbeKind.File };
+        using var dispatcher = new ClipboardDispatcher(posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null,
+            posted.Add, footer, clipboard: clipboard, dispatcher: dispatcher);
+        var events = new List<string>();
+        app.AddTimeout(TimeSpan.FromSeconds(10), () =>
+        {
+            events.Add("timeout");
+            app.RequestStop();
+            return false;
+        });
+        app.Invoke(() =>
+        {
+            coordinator.HandleCommand(FileCommand.PasteFiles);
+            posted.TryTake(out var review, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            app.Invoke(() =>
+            {
+                Confirm((BatchReviewDialog)app.TopRunnableView!).SetFocus();
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            });
+            review!();
+            updating.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+            app.Invoke(() =>
+            {
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Tab));
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            });
+            coordinator.HandleQuitRequest();
+            events.Add("exit confirmed");
+            release.Set();
+            app.Invoke(() =>
+            {
+                window.IsRunning.Should().BeTrue();
+                var warning = (MessageDialog)app.TopRunnableView!;
+                warning.Title.Should().Be("Clipboard warning");
+                warning.SubViews.OfType<Label>().Single().Text.Should().Contain("Could not update the clipboard");
+                events.Add("warning");
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            });
+            while (events.Count == 1 && posted.TryTake(out var callback, TimeSpan.FromSeconds(5)))
+                callback();
+        });
+
+        app.Run(window);
+        events.Add("stopped");
+        events.Should().Equal("exit confirmed", "warning", "stopped");
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task Clipboard_PartialMoveWarnsAndRestoresOnlyOnExplicitRequest(bool cleared, bool restore)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(105, 36);
+        using var session = new NavigationSession(@"C:\work", (_, _) => new DirectoryListing([]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+        var clipboard = new MemoryClipboard { ClearOnUpdate = cleared, OnUpdate = () => new(FileClipboardStatus.Busy) };
+        clipboard.Publish([@"D:\a", @"D:\b", @"D:\c"], FileOperationKind.Move);
+        var ops = new BatchStubOps
+        {
+            ProbeOverride = p => p == @"C:\work" ? PathProbeKind.Directory : PathProbeKind.File,
+            FailMove = @"D:\b"
+        };
+        using var dispatcher = new ClipboardDispatcher(posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null,
+            posted.Add, footer, clipboard: clipboard, dispatcher: dispatcher);
+        coordinator.HandleCommand(FileCommand.PasteFiles);
+        posted.TryTake(out var review, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        app.Invoke(() =>
+        {
+            Confirm((BatchReviewDialog)app.TopRunnableView!).SetFocus();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+        review!();
+        var shown = false;
+        app.Invoke(() =>
+        {
+            var report = (MessageDialog)app.TopRunnableView!;
+            report.SubViews.OfType<Label>().Single().Text.Should().Contain("Could not update the clipboard");
+            report.Buttons.Single(button => button.Text == "OK").HasFocus.Should().BeTrue();
+            var restoreButton = report.Buttons.SingleOrDefault(button => button.Text == "Restore cut");
+            (restoreButton is not null).Should().Be(cleared);
+            if (restore)
+                restoreButton!.SetFocus();
+            shown = true;
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+        while (!shown && posted.TryTake(out var callback, TimeSpan.FromSeconds(5)))
+            callback();
+        shown.Should().BeTrue();
+        if (restore)
+        {
+            while (window.FooterText != "Remaining items ready to move" &&
+                   posted.TryTake(out var callback, TimeSpan.FromSeconds(5)))
+                callback();
+            window.FooterText.Should().Be("Remaining items ready to move");
+            clipboard.Current!.Paths.Should().Equal(@"D:\b", @"D:\c");
+            clipboard.Current.Kind.Should().Be(FileOperationKind.Move);
+        }
+        else if (cleared)
+            clipboard.Current.Should().BeNull();
+        else
+            clipboard.Current!.Paths.Should().Equal(@"D:\a", @"D:\b", @"D:\c");
     }
 
     [Fact]
@@ -1435,8 +1618,17 @@ public class BatchCoordinatorTests
             Current = new(paths, kind, Version + 1);
             return new(FileClipboardStatus.Success, Current);
         }
-        public FileClipboardResult UpdateCut(FileClipboardSnapshot expected, IReadOnlyList<string> remaining) =>
-            throw new NotSupportedException();
+        public Func<FileClipboardResult>? OnUpdate { get; init; }
+        public bool ClearOnUpdate { get; init; }
+        public FileClipboardResult UpdateCut(FileClipboardSnapshot expected, IReadOnlyList<string> remaining)
+        {
+            if (!ClearOnUpdate)
+                return OnUpdate?.Invoke() ?? throw new NotSupportedException();
+            Current = null;
+            return new(FileClipboardStatus.Cleared, ObservedVersion: Version);
+        }
+        public FileClipboardResult RestoreCut(uint emptyVersion, IReadOnlyList<string> remaining) =>
+            Publish(remaining, FileOperationKind.Move, emptyVersion);
     }
 
     private sealed class BatchStubOps : IFileOperations
@@ -1477,8 +1669,10 @@ public class BatchCoordinatorTests
                 new OperationRefreshPlan([Path.GetDirectoryName(destinationPath)!]));
         }
 
+        public string? FailMove { get; init; }
         public FileOperationResult Move(string sourcePath, string destinationPath, Action<FileOperationProgress> reportProgress, CancellationToken token) =>
-            FileOperationResult.Success(FileOperationKind.Move, sourcePath, destinationPath);
+            sourcePath == FailMove ? FileOperationResult.Failure(FileOperationKind.Move, FileOperationErrorCode.AccessDenied) :
+                FileOperationResult.Success(FileOperationKind.Move, sourcePath, destinationPath);
 
         public FileOperationResult PrepareDeletion(string path, bool isDirectory, FileOperationKind kind, CancellationToken token) =>
             new(kind, true, SourcePath: path, PreparedDeletion: new DeletionTarget(path, isDirectory, 1, 77));

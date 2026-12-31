@@ -31,29 +31,33 @@ internal static class FileDropFormat
         return bytes;
     }
 
-    public static IReadOnlyList<string>? Decode(ReadOnlySpan<byte> bytes)
+    public static IEnumerable<string>? Decode(byte[] bytes)
     {
         if (bytes.Length < HeaderSize + 6 || bytes.Length > MaximumSize ||
-            BinaryPrimitives.ReadInt32LittleEndian(bytes[16..]) == 0)
+            BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(16)) == 0)
             return null;
 
         var offset = BinaryPrimitives.ReadInt32LittleEndian(bytes);
         if (offset < HeaderSize || offset > bytes.Length - 6 || (offset | bytes.Length) % 2 != 0)
             return null;
 
-        var data = MemoryMarshal.Cast<byte, char>(bytes[offset..]);
-        var paths = new List<string>();
-        while (!data.IsEmpty)
-        {
-            var end = data.IndexOf('\0');
-            if (end == 0)
-                return paths.Count > 0 && !data.ContainsAnyExcept('\0') ? paths : null;
-            if (end < 0 || end > 32767)
-                return null;
-            paths.Add(data[..end].ToString());
-            data = data[(end + 1)..];
-        }
+        var data = MemoryMarshal.Cast<byte, char>(bytes.AsSpan(offset));
+        if (data[^1] != '\0' || data[^2] != '\0')
+            return null;
 
-        return null;
+        return EnumeratePaths(bytes, offset, data.TrimEnd('\0').Length);
+    }
+
+    private static IEnumerable<string> EnumeratePaths(byte[] bytes, int offset, int length)
+    {
+        while (length > 0)
+        {
+            var data = MemoryMarshal.Cast<byte, char>(bytes.AsSpan(offset));
+            var end = data.IndexOf('\0');
+            // An empty segment inside the list also invalidates the entire snapshot.
+            yield return end > 32767 ? string.Empty : data[..end].ToString();
+            offset += (end + 1) * sizeof(char);
+            length -= end + 1;
+        }
     }
 }

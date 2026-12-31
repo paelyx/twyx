@@ -22,7 +22,7 @@ public sealed class ClipboardCopyRunner(
             var remaining = _timeout - _clock.GetElapsedTime(start);
             return remaining <= TimeSpan.Zero ? ClipboardWriteResult.Busy : writer.WriteText(request.Text, remaining);
         }, result => onCompleted(new ClipboardCopyOutcome(request.Kind, result)),
-            ClipboardWriteResult.Unavailable, result => result == ClipboardWriteResult.Success);
+            ClipboardWriteResult.Unavailable, publication: _ => null);
     }
 
     public void Dispose() => Queue.Dispose();
