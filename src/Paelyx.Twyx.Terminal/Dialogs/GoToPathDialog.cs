@@ -24,6 +24,7 @@ internal sealed class GoToPathDialog : TwyxDialog
     private int _top;
     private bool _searching;
     private bool _completeOnArrival;
+    private bool _completionRejected;
     private bool _submitting;
 
     internal TextField InputField { get; }
@@ -43,7 +44,11 @@ internal sealed class GoToPathDialog : TwyxDialog
         : base("Go to path", width, rows + 7, settings, availableCommands)
     {
         _navigation = navigation;
-        InputField = new TextField { X = 1, Y = 1, Width = Dim.Fill(1), Text = navigation.BasePath };
+        InputField = new TextField
+        {
+            X = 1, Y = 1, Width = Dim.Fill(1),
+            Text = TerminalText.EditableOrEmpty(navigation.BasePath)
+        };
         ConfigureTextField(InputField);
         Add(InputField);
         _message = AddLine(2);
@@ -71,6 +76,11 @@ internal sealed class GoToPathDialog : TwyxDialog
             }
 
             InputField.SetFocus();
+            if (InputField.Text.Length == 0 && navigation.BasePath.Length > 0)
+            {
+                _message.Text = "Enter a path. The current path contains invalid Unicode.";
+                return;
+            }
             InputField.SelectedStart = 0;
             InputField.InsertionPoint = GraphemeHelper.GetGraphemes(InputField.Text).Count();
             Search();
@@ -135,10 +145,10 @@ internal sealed class GoToPathDialog : TwyxDialog
                 if (_searching)
                     _completeOnArrival = true;
                 else if (!_submitting)
-                    Complete();
+                    TryComplete();
                 return true;
             case KeyAction.GoToPathSubmit:
-                if (!_submitting)
+                if (!_submitting && !_completionRejected)
                     Submit();
                 return true;
             default:
@@ -179,6 +189,7 @@ internal sealed class GoToPathDialog : TwyxDialog
 
         _message.Text = "";
         _submitting = false;
+        _completionRejected = false;
         _completeOnArrival = false;
         _searching = true;
         if (_matches.Length > 0)
@@ -196,8 +207,7 @@ internal sealed class GoToPathDialog : TwyxDialog
             {
                 // Completing the text fires TextChanged, which resets the submit flag.
                 var submit = _submitting;
-                Complete();
-                if (submit)
+                if (TryComplete() && submit)
                     Submit();
             }
             else if (matches.Length > 0)
@@ -205,14 +215,25 @@ internal sealed class GoToPathDialog : TwyxDialog
         });
     }
 
-    private void Complete()
+    private bool TryComplete()
     {
         if (_matches.Length == 0)
-            return;
+            return true;
 
+        var path = TerminalText.EditableOrEmpty(_prefix + _matches[_selected] + "\\");
+        if (path.Length == 0)
+        {
+            _submitting = false;
+            _completeOnArrival = false;
+            _completionRejected = true;
+            _message.Text = "Cannot complete this name. Edit the path or choose another match.";
+            RenderMatches();
+            return false;
+        }
         InputField.SelectedStart = -1;
-        InputField.Text = _prefix + _matches[_selected] + "\\";
+        InputField.Text = path;
         InputField.InsertionPoint = GraphemeHelper.GetGraphemes(InputField.Text).Count();
+        return true;
     }
 
     private void RenderMatches()

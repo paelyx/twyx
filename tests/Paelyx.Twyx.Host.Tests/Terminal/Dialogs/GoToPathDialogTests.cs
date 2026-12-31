@@ -18,6 +18,74 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Dialogs;
 [Collection(nameof(HeadlessTerminal))]
 public class GoToPathDialogTests
 {
+    [Fact]
+    public async Task UneditableBasePath_LeavesFieldEmptyAndKeepsOtherPinsOnCancel()
+    {
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession("D:\\A\uD800B", (_, _) => new DirectoryListing([]),
+            probe: (_, _) => new(PathTarget.Directory), tabs: new TabSnapshot([], [new(@"C:\Work", "Work")]));
+        await session.StartAsync(posted.Add, () => { });
+        Next(posted)();
+        Next(posted)();
+        using var app = CreateApp();
+        using var navigation = session.TryBeginGoToPath()!;
+        using var dialog = new GoToPathDialog(navigation, TestSettings.Default);
+        app.Invoke(() =>
+        {
+            dialog.InputField.Text.Should().BeEmpty();
+            dialog.Message.Should().Contain("path");
+            Press(app, KeyCode.Esc);
+        });
+        app.Run(dialog);
+        session.Left.Path.Should().Be("D:\\A\uD800B");
+        session.CaptureTabs().Right.Should().Equal(new PaneTab(@"C:\Work", "Work"));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UneditableCompletion_RejectsPendingSubmitAndAllowsAnotherMatch(bool early)
+    {
+        using var posted = new BlockingCollection<Action>();
+        var probes = new List<string>();
+        using var session = new NavigationSession(@"D:\Start",
+            (_, _) => new DirectoryListing([new("A\uD800B", true), new("A🚀", true)]),
+            probe: (path, _) =>
+            {
+                probes.Add(path);
+                return new(PathTarget.Directory);
+            });
+        await session.StartAsync(posted.Add, () => { });
+        Next(posted)();
+        using var app = CreateApp();
+        using var navigation = session.TryBeginGoToPath()!;
+        using var dialog = new GoToPathDialog(navigation, TestSettings.Default);
+        app.Invoke(() =>
+        {
+            app.RaisePasteEvent("A");
+            var matches = Next(posted);
+            if (!early)
+                matches();
+            Press(app, KeyCode.Tab);
+            if (early)
+            {
+                Press(app, KeyCode.Enter);
+                matches();
+            }
+            dialog.InputField.Text.Should().Be("A");
+            dialog.Message.Should().Contain("complete");
+            Press(app, KeyCode.Enter);
+            dialog.Message.Should().Contain("complete");
+            Press(app, KeyCode.CursorDown);
+            Press(app, KeyCode.Tab);
+            dialog.InputField.Text.Should().Be(@"A🚀\");
+            Press(app, KeyCode.Enter);
+            Next(posted)();
+        });
+        app.Run(dialog);
+        probes.Should().Equal(@"D:\Start\A🚀");
+    }
+
     [Theory]
     [InlineData(@"C:\Projects\README.md")]
     [InlineData("\"C:\\Projects\\README.md\"")]

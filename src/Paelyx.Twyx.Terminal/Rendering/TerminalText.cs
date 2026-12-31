@@ -54,7 +54,11 @@ internal static class TerminalText
         return keepEnd ? "…" + text[^length..] : text[..length] + "…";
     }
 
-    // Terminal.Gui cells require Unicode scalars. Keep malformed names distinct from a literal U+FFFD.
+    // Display escapes must never be submitted as file names.
+    public static string EditableOrEmpty(string text) =>
+        Utf16Text.IndexOfUnpairedSurrogate(text) < 0 ? text : "";
+
+    // Angle brackets cannot occur in a Windows file name. A backslash would look like a path separator.
     public static string EscapeUnpairedSurrogates(string text)
     {
         var rest = text.AsSpan();
@@ -62,11 +66,11 @@ internal static class TerminalText
         if (index < 0)
             return text;
 
-        var result = new StringBuilder(text.Length + 5);
+        var result = new StringBuilder(text.Length + 7);
         do
         {
             result.Append(rest[..index]);
-            result.Append(CultureInfo.InvariantCulture, $"\\u{(int)rest[index]:X4}");
+            result.Append(CultureInfo.InvariantCulture, $"<U+{(int)rest[index]:X4}>");
             rest = rest[(index + 1)..];
             index = Utf16Text.IndexOfUnpairedSurrogate(rest);
         } while (index >= 0);

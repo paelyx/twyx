@@ -128,8 +128,12 @@ expanded branches, filter, sort order and marks last only for the current sessio
 
 Twyx keeps the original home path in `tabs.json` and resolves `.` and `..` for navigation. Only absolute drive and
 UNC paths are supported. When pinning a folder, Twyx replaces control characters and line separators in its label
-with spaces and uses `Folder` if the label would be blank. The panes display unpaired UTF-16 surrogates as
-escape sequences such as `\uD800`. Twyx warns you if you try to pin such a path and keeps your other pins.
+with spaces and uses `Folder` if the label would be blank. Twyx warns you if you try to pin a path containing
+an unpaired UTF-16 surrogate and keeps your other pins.
+
+Panes and confirmation dialogs show unpaired surrogates as `<U+D800>` or similar markers. These markers appear
+only on screen. If a name or path cannot be edited safely, Rename, Copy, Move and Go to path leave the field
+empty and prompt you to enter a value. If completion fails, edit the path or choose another match.
 
 If Twyx cannot read or validate `tabs.json`, it warns you and skips saving tabs for that session. If another
 instance changes the file, Twyx keeps that version and reports the conflict on exit. A settings parse error

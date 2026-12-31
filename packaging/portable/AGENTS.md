@@ -200,6 +200,10 @@ the stored spelling. Automatically generated labels replace control characters a
 A blank label becomes `Folder`. If a path cannot be saved without losing characters, Twyx declines that pin
 and displays a message. Other tabs can still be saved.
 
+Twyx displays an unpaired UTF-16 surrogate as a marker such as `<U+D800>`. Keep these markers out of paths
+in configuration files. Rename, Copy, Move and Go to path leave an uneditable starting value blank and prompt
+for input. If Go to path cannot complete a name, edit the path or select another match.
+
 If startup warns about an unreadable or invalid `tabs.json`, Twyx skips saving pins for that session. A concurrent
 change to the file blocks a conflicting save and produces a warning on exit. Preserve the file when investigating.
 Neither `--reset-keybindings` nor changes to `favorites.json` affect pinned tabs.

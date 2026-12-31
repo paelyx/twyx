@@ -17,6 +17,27 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Dialogs;
 public class NameDialogsTests
 {
     [Fact]
+    public void RenameDialog_UnpairedSurrogatesAreOnlyShownInReadOnlyPreviews()
+    {
+        using var app = CreateApp();
+        using var dialog = new RenameDialog("D:\\P\uDC00", "A\uD800B", false, TestSettings.Default);
+        app.Invoke(() =>
+        {
+            dialog.InputField.Text.Should().BeEmpty();
+            dialog.SubViews.OfType<Label>().Should().Contain(l => l.Text == @"D:\P<U+DC00>");
+            dialog.ErrorText.Should().Contain("A<U+D800>B");
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            dialog.SubmittedName.Should().BeNull();
+            dialog.InputField.Text = "new.txt";
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+
+        app.Run(dialog);
+
+        dialog.SubmittedName.Should().Be("new.txt");
+    }
+
+    [Fact]
     public void NewFolderDialog_ArrowsMoveCaretInFieldAndCycleOnlyBetweenButtons()
     {
         using var app = CreateApp();

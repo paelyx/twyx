@@ -10,10 +10,10 @@ public class TerminalTextTests
     public void Clip_EscapesOnlyUnpairedSurrogatesBeforeMeasuring()
     {
         const string text = "\uDC00🚀\uD800";
-        TerminalText.Clip(text, 20).Should().Be("\\uDC00🚀\\uD800");
-        TerminalText.Clip(text, 7).Should().Be(@"\uDC00…");
-        TerminalText.Clip(text, 7, keepEnd: true).Should().Be(@"…\uD800");
-        TerminalText.Wrap(text, 20).Should().Equal("\\uDC00🚀\\uD800");
+        TerminalText.Clip(text, 20).Should().Be("<U+DC00>🚀<U+D800>");
+        TerminalText.Clip(text, 9).Should().Be("<U+DC00>…");
+        TerminalText.Clip(text, 9, keepEnd: true).Should().Be("…<U+D800>");
+        TerminalText.Wrap(text, 20).Should().Equal("<U+DC00>🚀<U+D800>");
     }
 
     [Theory]

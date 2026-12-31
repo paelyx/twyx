@@ -57,7 +57,7 @@ internal sealed class DestinationDialog : TwyxDialog
         var sourceWidth = AddField("From:", 1, sourceLabel);
         sourceLabel.Text = TerminalText.Clip(sourcePath, sourceWidth, keepEnd: true);
 
-        _input = new TextField { Text = defaultDest };
+        _input = new TextField { Text = TerminalText.EditableOrEmpty(defaultDest) };
         ConfigureTextField(_input);
         AddField("To:", 3, _input);
 
@@ -106,6 +106,12 @@ internal sealed class DestinationDialog : TwyxDialog
             var graphemes = GraphemeHelper.GetGraphemes(_input.Text).Count();
             _input.SelectedStart = -1;
             _input.InsertionPoint = graphemes;
+            if (_input.Text.Length == 0 && defaultDest.Length > 0)
+            {
+                _validatedInputText = "";
+                _errorLabel.Text = UneditableDestination;
+                return;
+            }
             ScheduleResolve();
         };
     }

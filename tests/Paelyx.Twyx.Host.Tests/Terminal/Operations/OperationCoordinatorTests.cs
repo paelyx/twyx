@@ -22,6 +22,61 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Operations;
 [Collection(nameof(HeadlessTerminal))]
 public class OperationCoordinatorTests
 {
+    [Fact]
+    public void ConfirmDialog_DistinguishesUnpairedSurrogateFromDirectorySeparator()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(100, 25);
+
+        string Preview(string path)
+        {
+            var text = "";
+            app.Invoke(() =>
+            {
+                var dialog = (ConfirmDialog)app.TopRunnableView!;
+                text = dialog.SubViews.OfType<Label>().Single().Text;
+                app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+            });
+            ConfirmDialog.Show(app, "Delete?", $"File: notes.txt\n\n{path}", "Delete", TestSettings.Default)
+                .Should().BeFalse();
+            return text;
+        }
+
+        Preview("C:\\A\uD800B\\notes.txt").Should().Contain(@"C:\A<U+D800>B\notes.txt");
+        Preview(@"C:\A\uD800B\notes.txt").Should().Contain(@"C:\A\uD800B\notes.txt");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DestinationDialog_UneditableDefaultRequiresExplicitInputAndKeepsRawTarget(bool malformedName)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        using var posted = new BlockingCollection<Action>();
+        var source = malformedName ? "C:\\A\uD800B" : @"C:\file";
+        var folder = malformedName ? @"D:\out" : "D:\\A\uD800B";
+        using var dialog = new DestinationDialog("Copy", "Copy", source, folder,
+            path => path == folder ? PathProbeKind.Directory : PathProbeKind.Missing, posted.Add, TestSettings.Default);
+        app.Invoke(() =>
+        {
+            dialog.InputField.Text.Should().BeEmpty();
+            dialog.ErrorText.Should().Contain("destination");
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            dialog.ResolvedDestination.Should().BeNull();
+            dialog.InputField.Text = malformedName ? folder : "file";
+            posted.TryTake(out var updated, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            updated!();
+            dialog.PreviewText.Should().Contain("A<U+D800>B");
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+        });
+
+        app.Run(dialog);
+
+        dialog.ResolvedDestination.Should().Be(Path.Combine(folder, Path.GetFileName(source)));
+    }
+
     [Theory]
     [InlineData(KeyCode.CursorRight)]
     [InlineData(KeyCode.CursorLeft)]

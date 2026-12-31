@@ -40,7 +40,7 @@ public class MainWindowTests : IDisposable
         const string name = "A\uD800B";
         await Prepare(new DirectoryListing([new(name, true), new("A\uFFFDB", true)]), 180, 14);
         string LeftRow(int row) => string.Concat(Enumerable.Range(0, 89).Select(x => Buffer.Contents![row, x].Grapheme));
-        LeftRow(3).Should().Contain(@"A\uD800B");
+        LeftRow(3).Should().Contain("A<U+D800>B");
         LeftRow(4).Should().Contain("A\uFFFDB");
         _session.Left.SelectedEntry!.Value.Entry.Name.Should().Be(name);
 
@@ -48,7 +48,7 @@ public class MainWindowTests : IDisposable
         await Step(Open);
         CompleteRead();
 
-        LeftRow(1).Should().Contain(@"A\uD800B");
+        LeftRow(1).Should().Contain(@"C:\files\A<U+D800>B").And.NotContain(@"C:\files\A\uD800B");
         _session.Left.Path.Should().Be(@"C:\files\" + name);
     }
 

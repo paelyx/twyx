@@ -21,6 +21,51 @@ namespace Paelyx.Twyx.Host.Tests.Terminal.Operations;
 [Collection(nameof(HeadlessTerminal))]
 public class BatchCoordinatorTests
 {
+    [Fact]
+    public void BatchReview_ShowsDistinctPathsAndPreservesOriginalPreviewTargets()
+    {
+        var nav = new DirectoryNavigation(@"C:\");
+        nav.InitialRead.Complete(new([new("A", true), new("A\uD800B", true)]));
+        nav.Execute(NavigationCommand.Expand, 10).ReadRequest!.Complete(new([new("uD800B", true)]));
+        nav.Execute(NavigationCommand.Down, 10);
+        nav.Execute(NavigationCommand.Expand, 10).ReadRequest!.Complete(new([new("notes.txt", false)]));
+        nav.Execute(NavigationCommand.Down, 10);
+        nav.Execute(NavigationCommand.ToggleMark, 10);
+        nav.Execute(NavigationCommand.CollapseAll, 10);
+        nav.Execute(NavigationCommand.End, 10);
+        nav.Execute(NavigationCommand.Expand, 10).ReadRequest!.Complete(new([new("notes.txt", false)]));
+        nav.Execute(NavigationCommand.Down, 10);
+        nav.Execute(NavigationCommand.ToggleMark, 10);
+        var snapshot = new BatchSelection(FileOperationKind.DeletePermanently, nav.Left.CaptureAnchor(), null).Prepare();
+
+        var page = new BatchReviewPages(snapshot, TestSettings.Default.KeyBindings).Render(0, 68);
+
+        page.Lines.Should().Equal(@"[File] [hidden] C:\A\uD800B\notes.txt", @"[File] C:\A<U+D800>B\notes.txt");
+        page.FullPaths.Should().Equal(@"C:\A\uD800B\notes.txt", "C:\\A\uD800B\\notes.txt");
+    }
+
+    [Fact]
+    public void BatchTransfer_UneditableDestinationDoesNotConfirmAnEmptyField()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        var nav = new DirectoryNavigation(@"X:\root");
+        nav.InitialRead.Complete(new([new("a", false), new("b", false)]));
+        nav.Execute(NavigationCommand.MarkAll, 10);
+        var selection = new BatchSelection(FileOperationKind.Move, nav.Left.CaptureAnchor(), "D:\\A\uD800B");
+        using var dialog = new BatchTransferDialog(selection, new BatchStubOps(), app.Invoke, TestSettings.Default, 88, 20);
+        app.Invoke(() =>
+        {
+            Field(dialog).Text.Should().BeEmpty();
+            dialog.SubViews.OfType<Label>().Should().Contain(l => l.Text.StartsWith("Enter a destination", StringComparison.Ordinal));
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+            dialog.CanConfirm.Should().BeFalse();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+        app.Run(dialog);
+        dialog.ConfirmedPlan.Should().BeNull();
+    }
+
     [Theory]
     [InlineData(FileOperationKind.Copy, false)]
     [InlineData(FileOperationKind.Move, false)]
