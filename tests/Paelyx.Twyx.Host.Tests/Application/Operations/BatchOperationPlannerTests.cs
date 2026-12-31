@@ -180,6 +180,29 @@ public class BatchOperationPlannerTests
         destination.IsCurrent(session).Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(SwitchPane, SwitchPane)]
+    [InlineData(Open, Parent)]
+    public async Task Clipboard_ReturningToTheSameDestinationDoesNotRevivePendingPaste(
+        NavigationCommand leave, NavigationCommand back)
+    {
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(@"X:\root", (_, _) => new DirectoryListing([new("folder", true)]));
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+        var destination = PasteDestination.Capture(session)!;
+
+        await session.ExecuteAsync(leave);
+        Drain(posted);
+        destination.IsCurrent(session).Should().BeFalse();
+        await session.ExecuteAsync(back);
+        Drain(posted);
+
+        session.Active.Path.Should().Be(destination.Path);
+        destination.IsCurrent(session).Should().BeFalse();
+    }
+
     [Fact]
     public void DeduplicateTargets_CollapsesMultiLevelAncestorsIntoOutermostDirectoryInDeterministicOrder()
     {

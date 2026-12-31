@@ -7,10 +7,12 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
     // Keep source identities only within this session and only for the same clipboard version.
     private CutRemainder? _retry;
 
-    public FileClipboardResult Publish(BatchOperationSnapshot selection, CancellationToken token)
+    public uint ClipboardVersion => clipboard.Version;
+
+    public FileClipboardResult Publish(BatchOperationSnapshot selection, uint expectedVersion, CancellationToken token)
     {
         var paths = selection.EffectiveTargets.Select(target => target.SourcePath).ToArray();
-        Dictionary<string, FileIdentityToken>? originals = null;
+        Dictionary<string, CutSource>? originals = null;
         if (selection.Kind == FileOperationKind.Move)
         {
             originals = new(StringComparer.Ordinal);
@@ -19,14 +21,14 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
                 token.ThrowIfCancellationRequested();
                 if (operations.GetSourceIdentity(target.SourcePath, target.IsDirectory) is not { } identity)
                     return new(FileClipboardStatus.SourceUnavailable);
-                originals.Add(target.SourcePath, identity);
+                originals.Add(target.SourcePath, new(identity, null));
             }
         }
 
         token.ThrowIfCancellationRequested();
-        var result = clipboard.Publish(paths, selection.Kind);
+        var result = clipboard.Publish(paths, selection.Kind, expectedVersion);
         if (result.Snapshot is { } snapshot)
-            _retry = originals is null ? null : new(snapshot, originals);
+            _retry = originals is null ? null : new(snapshot, originals, selection.Anchor.PaneMarkLimits);
         return result;
     }
 
@@ -37,21 +39,26 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
         if (read.Snapshot is not { } data)
             return (read.Status, null);
 
-        if (data.Kind is not (FileOperationKind.Copy or FileOperationKind.Move) ||
-            data.Paths.Count == 0 || !data.Paths.All(FileClipboardSnapshot.IsValidPath))
+        if (!data.IsValid)
             return (FileClipboardStatus.InvalidData, null);
 
         var retry = _retry;
         if (retry is not null && !retry.Snapshot.Matches(data))
+        {
+            // A transient read failure must never turn an old cut into a fresh move.
+            if (data.Version == 0 || data.Version == retry.Snapshot.Version)
+                return (FileClipboardStatus.Unavailable, null);
             _retry = retry = null;
+        }
 
-        var paths = retry?.Sources.Keys.ToArray() ?? data.Paths.Distinct(StringComparer.Ordinal).ToArray();
-        if (paths.Length == 0)
+        var paths = retry?.Sources.Keys.ToArray() ?? data.Paths;
+        if (paths.Count == 0)
             return (FileClipboardStatus.NoFiles, null);
 
-        var sources = new BatchEffectiveTarget[paths.Length];
+        var sources = new BatchEffectiveTarget[paths.Count];
         var issues = new List<BatchValidationIssue>();
-        for (var index = 0; index < paths.Length; index++)
+        var invalidated = new HashSet<string>(StringComparer.Ordinal);
+        for (var index = 0; index < paths.Count; index++)
         {
             token.ThrowIfCancellationRequested();
             var path = paths[index];
@@ -64,6 +71,8 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
                     PathProbeKind.UnsupportedReparsePoint => FileOperationErrorCode.UnsupportedReparsePoint,
                     _ => FileOperationErrorCode.NotFound
                 };
+                if (type == PathProbeKind.Missing)
+                    invalidated.Add(path);
                 issues.Add(new(BatchConflictKind.TargetConflict, error, path));
             }
             sources[index] = new(path, type == PathProbeKind.Directory, []);
@@ -74,20 +83,58 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
         var batch = new BatchOperationSnapshot(data.Kind, null, null, destination.Anchor, [], targets, destination.Path);
         var validation = issues.Count == 0
             ? BatchTransferValidator.Validate(batch, destination.Path, operations, token)
-            : new BatchTransferValidationResult(false, destination.Path, [], issues);
-        if (retry is not null && validation.IsValid)
+            : new BatchTransferValidationResult(false, destination.Path, [], issues, InvalidatedSourcePaths: invalidated);
+        if (retry is not null)
+            validation = VerifyCut(validation, retry, token);
+
+        return (FileClipboardStatus.Success, new PastePreview(data, batch, validation)
         {
-            foreach (var target in validation.Targets)
+            CutMarkLimits = retry?.MarkLimits
+        });
+    }
+
+    private static BatchTransferValidationResult VerifyCut(BatchTransferValidationResult validation,
+        CutRemainder retry, CancellationToken token)
+    {
+        if (validation.Targets.Count == 0)
+            return validation;
+
+        var invalidated = new HashSet<string>(StringComparer.Ordinal);
+        if (validation.InvalidatedSourcePaths is { } paths)
+            invalidated.UnionWith(paths);
+        var issues = validation.Issues.ToList();
+        var planned = validation.Targets.ToArray();
+        for (var index = 0; index < planned.Length; index++)
+        {
+            token.ThrowIfCancellationRequested();
+            var target = planned[index];
+            var original = retry.Sources[target.SourcePath];
+            if (target.SourceIdentity is not { } identity)
+                continue;
+            if (original.Identity != identity)
             {
-                var original = retry.Sources[target.SourcePath];
-                if (original != target.SourceIdentity)
-                    issues.Add(new(BatchConflictKind.TargetConflict, FileOperationErrorCode.VerificationMismatch, target.SourcePath));
+                invalidated.Add(target.SourcePath);
+                issues.Add(new(BatchConflictKind.TargetConflict, FileOperationErrorCode.VerificationMismatch, target.SourcePath));
             }
-            if (issues.Count > 0)
-                validation = validation with { IsValid = false, Issues = issues };
+            else if (original.Remainder?.Verify(token) is { } failure)
+            {
+                if (failure.SourceInvalidated)
+                    invalidated.Add(target.SourcePath);
+                if (failure.RefreshPlan?.InvalidatedMarkPaths is { } changed)
+                    invalidated.UnionWith(changed);
+                issues.Add(new(BatchConflictKind.TargetConflict, failure.ErrorCode, failure.StoppedPath ?? target.SourcePath));
+            }
+            else if (original.Remainder is not null)
+                planned[index] = target with { MoveRemainder = original.Remainder };
         }
 
-        return (FileClipboardStatus.Success, new PastePreview(data, batch, validation));
+        return validation with
+        {
+            IsValid = validation.IsValid && issues.Count == 0,
+            Targets = planned,
+            Issues = issues,
+            InvalidatedSourcePaths = invalidated
+        };
     }
 
     public (FileOperationResult Result, bool UpdateFailed) Execute(PastePreview preview,
@@ -103,14 +150,19 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
 
         // A cancelled or partially moved directory still denotes its remaining tree. Pin the
         // identities from the review so a retry cannot adopt a replacement at the same path.
-        var remaining = new Dictionary<string, FileIdentityToken>(StringComparer.Ordinal);
+        var remaining = new Dictionary<string, CutSource>(StringComparer.Ordinal);
         for (var i = 0; i < batch.Items.Count; i++)
         {
             if (batch.Items[i].Status != BatchItemStatus.Succeeded)
-                remaining.Add(plan.Targets[i].SourcePath, plan.Targets[i].SourceIdentity!.Value);
+            {
+                var target = plan.Targets[i];
+                var remainder = batch.Items[i].Result?.MoveRemainder ?? target.MoveRemainder;
+                remaining.Add(target.SourcePath, new(target.SourceIdentity!.Value, remainder));
+            }
         }
 
-        _retry = new(preview.Clipboard, remaining);
+        var limits = preview.CutMarkLimits ?? plan.Snapshot.Anchor.PaneMarkLimits;
+        _retry = new(preview.Clipboard, remaining, limits);
         if (batch.SucceededCount == 0)
             return (result, false);
 
@@ -121,7 +173,7 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
             if (update.Status == FileClipboardStatus.Changed)
                 _retry = null;
             else if (update.Status == FileClipboardStatus.Success)
-                _retry = update.Snapshot is null ? null : new(update.Snapshot, remaining);
+                _retry = update.Snapshot is null ? null : new(update.Snapshot, remaining, limits);
             else
                 return (result, true);
             return (result, false);
@@ -132,5 +184,7 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
         }
     }
 
-    private sealed record CutRemainder(FileClipboardSnapshot Snapshot, Dictionary<string, FileIdentityToken> Sources);
+    private sealed record CutSource(FileIdentityToken Identity, IMoveRemainder? Remainder);
+    private sealed record CutRemainder(FileClipboardSnapshot Snapshot, Dictionary<string, CutSource> Sources,
+        IReadOnlyDictionary<object, long>? MarkLimits);
 }

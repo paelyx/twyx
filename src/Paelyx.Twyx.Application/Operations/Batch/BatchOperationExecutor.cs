@@ -20,6 +20,8 @@ public static class BatchOperationExecutor
             i => plan.Targets[i].DestinationPath, (i, report) =>
             {
                 var item = plan.Targets[i];
+                if (!copy && item.MoveRemainder is { } remainder)
+                    return remainder.ResumeMove(item.DestinationPath, report, token);
                 return copy
                     ? operations.Copy(item.SourcePath, item.DestinationPath, report, item.IsDirectory, item.SourceIdentity, token)
                     : operations.Move(item.SourcePath, item.DestinationPath, report, item.IsDirectory, item.SourceIdentity, token);
@@ -161,6 +163,8 @@ public static class BatchOperationExecutor
             TransferPrecheckResult precheck;
             try
             {
+                if (item.MoveRemainder?.Verify(token) is { } changed)
+                    return (i, changed);
                 precheck = operations.ValidateTransferTarget(
                     plan.Snapshot.Kind,
                     item.SourcePath,

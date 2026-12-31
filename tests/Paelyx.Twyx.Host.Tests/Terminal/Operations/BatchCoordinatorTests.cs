@@ -1196,7 +1196,11 @@ public class BatchCoordinatorTests
             Confirm(dialog).Text.Should().Be("Cut");
             clipboard.Current.Should().BeNull();
             if (approve)
+            {
+                // Publication is accepted at confirmation, not when hidden marks are first collected.
+                clipboard.Publish([@"D:\external"], FileOperationKind.Copy);
                 Confirm(dialog).SetFocus();
+            }
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
         });
         review!();
@@ -1295,14 +1299,141 @@ public class BatchCoordinatorTests
         clipboard.Current!.Paths.Should().Equal(@"D:\src\report");
     }
 
+    [Theory]
+    [InlineData("replace", false, false, 0)]
+    [InlineData("replace", true, false, 0)]
+    [InlineData("replace", true, true, 1)]
+    [InlineData("missing", true, false, 0)]
+    [InlineData("denied", true, false, 1)]
+    public async Task Clipboard_PreviewReconcilesOnlyConfirmedOldMarks(string fault, bool hide, bool remark, int expected)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(92, 24);
+        using var session = new NavigationSession(@"C:\work", (_, _) => new DirectoryListing([new("item", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        session.Resize(10);
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var callback)) callback();
+        await session.ExecuteAsync(NavigationCommand.MarkAll);
+        await session.ExecuteAsync(NavigationCommand.SwitchPane);
+        await session.ExecuteAsync(NavigationCommand.MarkAll);
+        var ops = new BatchStubOps
+        {
+            ProbeOverride = path => path == @"C:\work" ? PathProbeKind.Directory : fault switch
+            {
+                "denied" => PathProbeKind.Inaccessible,
+                "missing" => PathProbeKind.Missing,
+                _ => PathProbeKind.File
+            },
+            Precheck = fault == "replace" ? TransferPrecheckResult.Valid(new(1, 2)) :
+                TransferPrecheckResult.Invalid(FileOperationErrorCode.AccessDenied)
+        };
+        var clipboard = new MemoryClipboard();
+        using var dispatcher = new ClipboardDispatcher(posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null,
+            posted.Add, footer, clipboard: clipboard, dispatcher: dispatcher);
+
+        coordinator.HandleCommand(FileCommand.CutFiles);
+        posted.TryTake(out var published, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        published!();
+        if (remark)
+        {
+            await session.ExecuteAsync(NavigationCommand.ClearMarks);
+            await session.ExecuteAsync(NavigationCommand.MarkAll);
+        }
+        if (hide)
+            session.AppendFilterText("absent");
+        await session.ExecuteAsync(NavigationCommand.SwitchPane);
+        coordinator.HandleCommand(FileCommand.PasteFiles);
+        posted.TryTake(out var review, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        app.Invoke(() =>
+        {
+            Confirm((BatchReviewDialog)app.TopRunnableView!).Enabled.Should().BeFalse();
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+        review!();
+
+        session.Right.MarkCount.Should().Be(expected);
+        session.Left.MarkCount.Should().Be(fault == "denied" ? 1 : 0);
+    }
+
+    [Fact]
+    public async Task Clipboard_ExternalChangeDuringCutCancelsPublicationAndQueuedPaste()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        using var session = new NavigationSession(@"C:\work", (_, _) => new DirectoryListing([new("item", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var callback)) callback();
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var ops = new BatchStubOps
+        {
+            OnGetIdentity = () =>
+            {
+                started.Set();
+                release.Wait(TimeSpan.FromSeconds(5));
+            }
+        };
+        var clipboard = new MemoryClipboard();
+        using var dispatcher = new ClipboardDispatcher(posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null,
+            posted.Add, footer, clipboard: clipboard, dispatcher: dispatcher);
+
+        coordinator.HandleCommand(FileCommand.CutFiles);
+        started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        clipboard.Publish([@"D:\external"], FileOperationKind.Copy);
+        coordinator.HandleCommand(FileCommand.PasteFiles);
+        release.Set();
+        posted.TryTake(out var published, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        published!();
+        window.FooterText.Should().Contain("Clipboard changed");
+        posted.TryTake(out var pasted, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        pasted!();
+
+        clipboard.Current!.Paths.Should().Equal(@"D:\external");
+        clipboard.ReadCount.Should().Be(0);
+    }
+
+    [Fact]
+    public void Clipboard_ConflictsWithoutMarksExplainHowToChangeClipboardSources()
+    {
+        var nav = new DirectoryNavigation(@"C:\work");
+        var snapshot = new BatchOperationSnapshot(FileOperationKind.Copy, null, null, nav.Active.CaptureAnchor(), [], []);
+        var validation = new BatchTransferValidationResult(false, @"C:\work", [], [
+            new(BatchConflictKind.DuplicateDestination, FileOperationErrorCode.NameAlreadyExists,
+                @"D:\b\a", @"C:\work\a", @"D:\a"),
+            new(BatchConflictKind.TargetConflict, FileOperationErrorCode.UnsupportedReparsePoint, @"D:\link"),
+            new(BatchConflictKind.TargetConflict, FileOperationErrorCode.NotFound, @"D:\lost"),
+            new(BatchConflictKind.TargetConflict, FileOperationErrorCode.VerificationMismatch, @"D:\changed")]);
+
+        var pages = new BatchReviewPages(snapshot, TestSettings.Default.KeyBindings);
+        var messages = pages.Render(0, 200, validation).FullPaths;
+
+        messages.Should().HaveCount(4).And.OnlyContain(message => message.Contains("Copy or Cut") && !message.Contains("mark"));
+    }
+
     private sealed class MemoryClipboard : IFileClipboard
     {
+        public uint Version => Current?.Version ?? 1;
         public FileClipboardSnapshot? Current { get; private set; }
-        public FileClipboardResult Read() => new(FileClipboardStatus.Success, Current);
-        public FileClipboardResult Publish(IReadOnlyList<string> paths, FileOperationKind kind)
+        public int ReadCount { get; private set; }
+        public FileClipboardResult Read()
         {
-            Current = new(paths, kind, 42);
-            return Read();
+            ReadCount++;
+            return new(FileClipboardStatus.Success, Current);
+        }
+        public FileClipboardResult Publish(IReadOnlyList<string> paths, FileOperationKind kind, uint expectedVersion = 1)
+        {
+            if (expectedVersion != Version)
+                return new(FileClipboardStatus.Changed);
+            Current = new(paths, kind, Version + 1);
+            return new(FileClipboardStatus.Success, Current);
         }
         public FileClipboardResult UpdateCut(FileClipboardSnapshot expected, IReadOnlyList<string> remaining) =>
             throw new NotSupportedException();
@@ -1323,7 +1454,12 @@ public class BatchCoordinatorTests
         public FileOperationResult Move(string s, string d, Action<FileOperationProgress> report, bool? isDirectory, FileIdentityToken? identity, CancellationToken token) =>
             Move(s, d, report, token);
 
-        public FileIdentityToken? GetSourceIdentity(string path, bool isDirectory) => new FileIdentityToken(1, 1);
+        public Action? OnGetIdentity { get; init; }
+        public FileIdentityToken? GetSourceIdentity(string path, bool isDirectory)
+        {
+            OnGetIdentity?.Invoke();
+            return new FileIdentityToken(1, 1);
+        }
         public PathProbeKind ProbePath(string path) => ProbeOverride?.Invoke(path) ?? PathProbeKind.Missing;
 
         public TransferPrecheckResult ValidateTransferTarget(FileOperationKind kind, string sourcePath, bool expectedIsDirectory, string destinationPath, CancellationToken token) =>

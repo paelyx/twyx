@@ -16,6 +16,7 @@ internal sealed class DirectoryNavigation
     public DirectoryPane Right => _rightTabs.Active;
     public PaneTabStrip LeftTabs => _leftTabs.Strip;
     public PaneTabStrip RightTabs => _rightTabs.Strip;
+    internal long SideVersion { get; private set; }
     public PaneSide ActiveSide => _activeSide;
     public DirectoryPane Active => PaneFor(_activeSide);
     public DirectoryPane Inactive => PaneFor(_activeSide == PaneSide.Left ? PaneSide.Right : PaneSide.Left);
@@ -73,6 +74,7 @@ internal sealed class DirectoryNavigation
     {
         if (command == NavigationCommand.SwitchPane)
         {
+            SideVersion++;
             _activeSide = _activeSide == PaneSide.Left ? PaneSide.Right : PaneSide.Left;
             Active.ClearInactiveHighlight();
             return new(Changed: true);
@@ -189,6 +191,8 @@ internal sealed class DirectoryNavigation
 
         _driveSelectionSide = null;
         _selectedDriveLetter = null;
+        if (_activeSide != side)
+            SideVersion++;
         _activeSide = side;
         var pane = PaneFor(side);
         pane.ClearInactiveHighlight();

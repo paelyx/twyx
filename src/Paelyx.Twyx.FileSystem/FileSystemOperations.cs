@@ -15,9 +15,9 @@ public sealed class FileSystemOperations : IFileOperations
         var inspection = ReparsePointInspector.Inspect(path);
         if (!inspection.Exists)
         {
-            return inspection.Win32Error is Win32Constants.ErrorAccessDenied
-                ? PathProbeKind.Inaccessible
-                : PathProbeKind.Missing;
+            return Win32ErrorMapper.IsMissing(inspection.Win32Error)
+                ? PathProbeKind.Missing
+                : PathProbeKind.Inaccessible;
         }
 
         if (inspection.IsUnsupportedReparsePoint)

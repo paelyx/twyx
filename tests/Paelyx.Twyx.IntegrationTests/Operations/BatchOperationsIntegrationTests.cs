@@ -1074,8 +1074,13 @@ public class BatchOperationsIntegrationTests : IDisposable
         File.ReadAllText(child).Should().Be("replacement");
     }
 
-    [Fact]
-    public async Task Clipboard_PartialCrossVolumeFolderRetainsOnlyRemainingContentsForRetry()
+    [Theory]
+    [InlineData("unchanged", false)]
+    [InlineData("replace", false)]
+    [InlineData("recreate", false)]
+    [InlineData("replace", true)]
+    [InlineData("recreate", true)]
+    public async Task Clipboard_PartialCrossVolumeFolderRetainsOnlyRemainingContentsForRetry(string change, bool afterReview)
     {
         var src = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "folder")).FullName;
         File.WriteAllText(Path.Combine(src, "first"), "one");
@@ -1102,11 +1107,60 @@ public class BatchOperationsIntegrationTests : IDisposable
         Directory.GetFiles(Path.Combine(dest, "folder")).Should().HaveCount(2);
         using var next = new NavigationSession(other, DirectoryReader.Read);
         await next.StartAsync(action => action(), () => { });
-        var retry = transfers.Prepare(PasteDestination.Capture(next)!, default).Preview!;
+        var destination = PasteDestination.Capture(next)!;
+        var retry = transfers.Prepare(destination, default).Preview!;
+        retry.Validation.IsValid.Should().BeTrue();
+        if (change != "unchanged")
+        {
+            var changed = left;
+            if (change == "replace")
+                File.Move(left, Path.Combine(_temp.RootPath, "saved"));
+            else
+                changed = result.RefreshPlan!.DeletedPaths!.Single();
+            File.WriteAllText(changed, "new");
+
+            if (afterReview)
+                transfers.Execute(retry, _ => { }, default).Result.ErrorCode.Should().Be(FileOperationErrorCode.VerificationMismatch);
+            var blocked = transfers.Prepare(destination, default).Preview!;
+            blocked.Validation.Issues.Should().Contain(issue => issue.ErrorCode == FileOperationErrorCode.VerificationMismatch);
+            Directory.GetFileSystemEntries(other).Should().BeEmpty();
+            File.ReadAllText(changed).Should().Be("new");
+            clipboard.Read().Snapshot!.Paths.Should().Equal(src);
+            return;
+        }
+
         transfers.Execute(retry, _ => { }, default).Result.Succeeded.Should().BeTrue();
         File.ReadAllText(Directory.GetFiles(Path.Combine(other, "folder")).Should().ContainSingle().Which)
             .Should().Be(remainingText);
         Directory.Exists(src).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Clipboard_CrossVolumeRetryRejectsNewChildDiscoveredByTheCopyScan()
+    {
+        var src = Directory.CreateDirectory(Path.Combine(_temp.RootPath, "folder")).FullName;
+        var dest = Path.Combine(_temp.RootPath, "first");
+        var retry = Path.Combine(_temp.RootPath, "retry");
+        var added = Path.Combine(src, "new");
+        File.WriteAllText(Path.Combine(src, "original"), "one");
+        using var cancel = new CancellationTokenSource();
+        var partial = MoveEngine.ExecuteCrossVolumeMove(src, dest, true, progress =>
+        {
+            if (progress is { Phase: FileOperationPhase.RemovingOriginals, ItemsProcessed: 1 })
+                cancel.Cancel();
+        }, cancel.Token);
+        var remainder = partial.MoveRemainder.Should().BeOfType<MoveRemainder>().Which;
+        remainder.Verify(default).Should().BeNull();
+
+        var result = MoveEngine.ExecuteCrossVolumeMove(src, retry, true, progress =>
+        {
+            if (progress.Phase == FileOperationPhase.Scanning && !File.Exists(added))
+                File.WriteAllText(added, "new");
+        }, default, remainder: remainder);
+
+        result.ErrorCode.Should().Be(FileOperationErrorCode.VerificationMismatch);
+        Directory.Exists(retry).Should().BeFalse();
+        File.ReadAllText(added).Should().Be("new");
     }
 
     [Fact]
@@ -1152,7 +1206,7 @@ public class BatchOperationsIntegrationTests : IDisposable
         var clipboard = new TestClipboard(new([], FileOperationKind.Copy, 10));
         var transfers = new ClipboardTransfers(clipboard, _ops);
         var cut = FileOperationWorkflow.PlanClipboard(source, FileOperationKind.Move)!.Prepare();
-        transfers.Publish(cut, default).Status.Should().Be(FileClipboardStatus.Success);
+        transfers.Publish(cut, clipboard.Version, default).Status.Should().Be(FileClipboardStatus.Success);
         File.ReadAllText(path).Should().Be("original");
         File.Move(path, path + ".saved");
         File.WriteAllText(path, "replacement");
@@ -1214,10 +1268,14 @@ public class BatchOperationsIntegrationTests : IDisposable
     private sealed class TestClipboard(FileClipboardSnapshot initial) : IFileClipboard
     {
         private FileClipboardSnapshot? _current = initial;
+        public uint Version => _current?.Version ?? 1;
         public bool Busy { get; set; }
         public FileClipboardResult Read() => _current is null
             ? new(FileClipboardStatus.NoFiles)
             : new(FileClipboardStatus.Success, _current);
+
+        public FileClipboardResult Publish(IReadOnlyList<string> paths, FileOperationKind kind, uint expectedVersion) =>
+            Version == expectedVersion ? Publish(paths, kind) : new(FileClipboardStatus.Changed);
 
         public FileClipboardResult Publish(IReadOnlyList<string> paths, FileOperationKind kind)
         {

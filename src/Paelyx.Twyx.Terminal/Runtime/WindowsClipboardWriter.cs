@@ -2,12 +2,13 @@ using Paelyx.Twyx.Application.Navigation;
 
 namespace Paelyx.Twyx.Terminal.Runtime;
 
-internal sealed class WindowsClipboardWriter(
-    IWindowsClipboardNative? native = null,
-    TimeProvider? timeProvider = null) : IClipboardWriter
+internal sealed class WindowsClipboardWriter(WindowsClipboardAccess access) : IClipboardWriter
 {
     private const uint CfUnicodeText = 13;
-    private readonly WindowsClipboardAccess _access = new(native, timeProvider);
+    private readonly WindowsClipboardAccess _access = access;
+
+    public WindowsClipboardWriter(IWindowsClipboardNative? native = null, TimeProvider? timeProvider = null)
+        : this(new WindowsClipboardAccess(native, timeProvider)) { }
 
     public ClipboardWriteResult WriteText(string text, TimeSpan busyWait)
     {
@@ -30,10 +31,12 @@ internal sealed class WindowsClipboardWriter(
         {
             return _access.WithClipboard(start, busyWait, () =>
             {
+                var previous = _access.Native.GetClipboardSequenceNumber();
                 if (!_access.Native.EmptyClipboard() || _access.Native.SetClipboardData(CfUnicodeText, hGlobal) == IntPtr.Zero)
                     return WindowsClipboardAccess.ClassifyError(_access.Native.GetLastError());
 
                 transferOwnership = true;
+                _access.RecordWrite(previous);
                 return ClipboardWriteResult.Success;
             });
         }

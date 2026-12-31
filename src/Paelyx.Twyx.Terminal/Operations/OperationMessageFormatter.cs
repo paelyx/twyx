@@ -186,8 +186,9 @@ internal static class OperationMessageFormatter
         }
     }
 
-    public static string FormatBatchValidationIssue(BatchValidationIssue issue)
+    public static string FormatBatchValidationIssue(BatchValidationIssue issue, bool paste = false)
     {
+        const string reselect = "Select the sources again and use Copy or Cut.";
         return issue.Kind switch
         {
             BatchConflictKind.InvalidDestination => issue.ErrorCode switch
@@ -198,7 +199,8 @@ internal static class OperationMessageFormatter
                 _ => "Invalid destination folder path. Enter an existing folder path."
             },
             BatchConflictKind.DuplicateDestination =>
-                $"Duplicate destination '{issue.DestinationPath}' for '{issue.ConflictingSourcePath}' and '{issue.SourcePath}'. Rename one item or unmark duplicates.",
+                $"Duplicate destination '{issue.DestinationPath}' for '{issue.ConflictingSourcePath}' and '{issue.SourcePath}'. " +
+                (paste ? reselect : "Rename one item or unmark duplicates."),
             _ => issue.ErrorCode switch
             {
                 FileOperationErrorCode.DestinationInspectionFailed =>
@@ -208,15 +210,19 @@ internal static class OperationMessageFormatter
                 FileOperationErrorCode.SameObject =>
                     $"Source and destination are the same object: '{issue.SourcePath}'. Choose a different destination folder.",
                 FileOperationErrorCode.DestinationInsideSource =>
-                    $"Cannot place folder '{issue.SourcePath}' inside itself ('{issue.DestinationPath}'). Choose a folder outside marked directories.",
+                    $"Cannot place folder '{issue.SourcePath}' inside itself ('{issue.DestinationPath}'). " +
+                    (paste ? "Choose a folder outside the source folders." : "Choose a folder outside marked directories."),
                 FileOperationErrorCode.NotFound =>
-                    $"Source item no longer exists: '{issue.SourcePath}'. Close and review remaining marks.",
+                    $"Source item no longer exists: '{issue.SourcePath}'. " +
+                    (paste ? reselect : "Close and review remaining marks."),
                 FileOperationErrorCode.AccessDenied =>
                     $"Access denied for '{issue.SourcePath}'. Check permissions or close open handles.",
                 FileOperationErrorCode.UnsupportedReparsePoint =>
-                    $"Unsupported link/reparse point: '{issue.SourcePath}'. Unmark this item to continue.",
+                    $"Unsupported link/reparse point: '{issue.SourcePath}'. " +
+                    (paste ? reselect : "Unmark this item to continue."),
                 FileOperationErrorCode.VerificationMismatch =>
-                    $"Cannot verify source or destination: '{issue.SourcePath}'. Review the paths and try again.",
+                    $"Cannot verify source or destination: '{issue.SourcePath}'. " +
+                    (paste ? reselect : "Review the paths and try again."),
                 _ => $"Cannot process '{issue.SourcePath}': {FormatEnglishErrorSummary(FileOperationResult.Failure(FileOperationKind.Copy, issue.ErrorCode))}."
             }
         };

@@ -72,11 +72,12 @@ internal sealed class ClipboardController(
 
     private void Publish(Func<CancellationToken, BatchOperationSnapshot> prepare)
     {
+        var version = transfers.ClipboardVersion;
         dispatcher.Enqueue(token =>
         {
             var snapshot = prepare(token);
             token.ThrowIfCancellationRequested();
-            return transfers.Publish(snapshot, token);
+            return transfers.Publish(snapshot, version, token);
         }, result =>
         {
             if (_disposed)
@@ -107,6 +108,7 @@ internal sealed class ClipboardController(
                 ShowError(result.Status);
                 return;
             }
+            preview.ReconcileInvalidatedMarks(session);
             if (Review(preview.Batch, preview.Validation) && destination.IsCurrent(session))
                 start(preview);
         }, (Status: FileClipboardStatus.Unavailable, Preview: (PastePreview?)null), requiresWrite: true);
@@ -162,6 +164,7 @@ internal sealed class ClipboardController(
             return;
         footer.ShowTransient(status switch
         {
+            FileClipboardStatus.Changed => "Clipboard changed. Select the files and try again.",
             FileClipboardStatus.Busy => "Clipboard is busy. Try again.",
             FileClipboardStatus.SourceUnavailable => "Cannot verify the selected files. Refresh and try again.",
             FileClipboardStatus.InvalidData => "Invalid clipboard file list.",

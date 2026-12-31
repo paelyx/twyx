@@ -22,28 +22,42 @@ public sealed class WindowsFileClipboard : IFileClipboard
             _effect = Native.RegisterClipboardFormat("Preferred DropEffect");
     }
 
-    public FileClipboardResult Read() => Open(ReadOpen);
+    internal IClipboardWriter TextWriter => new WindowsClipboardWriter(_access);
+    public uint Version => _effect == 0 ? 0 : Native.GetClipboardSequenceNumber();
 
-    public FileClipboardResult Publish(IReadOnlyList<string> paths, FileOperationKind kind) =>
-        Write(paths, kind, null);
+    public FileClipboardResult Read()
+    {
+        RawDrop? raw = null;
+        var result = Open(() =>
+        {
+            raw = ReadOpen();
+            return new(FileClipboardStatus.Success);
+        });
+        return raw is null ? result : raw.Decode();
+    }
+
+    public FileClipboardResult Publish(IReadOnlyList<string> paths, FileOperationKind kind, uint expectedVersion) =>
+        Write(paths, kind, expectedVersion, null);
 
     public FileClipboardResult UpdateCut(FileClipboardSnapshot expected, IReadOnlyList<string> remaining) =>
-        expected.Kind != FileOperationKind.Move || expected.Version == 0
+        expected.Kind != FileOperationKind.Move
             ? new(FileClipboardStatus.Unavailable)
-            : Write(remaining, FileOperationKind.Move, expected);
+            : Write(remaining, FileOperationKind.Move, expected.Version, expected);
 
-    private FileClipboardResult Write(IReadOnlyList<string> paths, FileOperationKind kind, FileClipboardSnapshot? expected)
+    private FileClipboardResult Write(IReadOnlyList<string> paths, FileOperationKind kind, uint expectedVersion,
+        FileClipboardSnapshot? expected)
     {
-        if (_effect == 0)
+        if (_effect == 0 || expectedVersion == 0)
             return new(FileClipboardStatus.Unavailable);
 
         nint drop = 0, effect = 0;
+        FileClipboardSnapshot? publication = null;
         try
         {
             if (paths.Count > 0 || expected is null)
             {
-                if (kind is not (FileOperationKind.Copy or FileOperationKind.Move) ||
-                    FileDropFormat.Encode(paths) is not { } bytes)
+                publication = new(paths, kind, 0);
+                if (!publication.IsValid || FileDropFormat.Encode(publication.Paths) is not { } bytes)
                     return new(FileClipboardStatus.InvalidData);
 
                 drop = _access.PrepareHandle(bytes.Length, ptr => Marshal.Copy(bytes, 0, ptr, bytes.Length));
@@ -54,24 +68,32 @@ public sealed class WindowsFileClipboard : IFileClipboard
 
             return Open(() =>
             {
-                if (expected is not null)
+                var version = Version;
+                if (version == 0)
+                    return new(FileClipboardStatus.Unavailable);
+                if (expected is null)
                 {
-                    var version = Native.GetClipboardSequenceNumber();
-                    if (version == 0)
-                        return new(FileClipboardStatus.Unavailable);
+                    if (!_access.CanPublish(expectedVersion, version))
+                        return new(FileClipboardStatus.Changed);
+                }
+                else
+                {
                     if (version != expected.Version)
                         return new(FileClipboardStatus.Changed);
                     var current = ReadOpen();
-                    if (current.Snapshot is null)
-                        return new(FileClipboardStatus.Unavailable);
-                    if (!expected.Matches(current.Snapshot))
+                    if (current.Version != 0 && current.Version != expected.Version)
                         return new(FileClipboardStatus.Changed);
+                    if (current.Decode().Snapshot is not { } snapshot || !expected.Matches(snapshot))
+                        return new(FileClipboardStatus.Unavailable);
                 }
 
                 if (!Native.EmptyClipboard())
                     return new(FileClipboardStatus.Unavailable);
-                if (paths.Count == 0)
+                if (publication is null)
+                {
+                    _access.RecordWrite(version);
                     return new(FileClipboardStatus.Success);
+                }
 
                 if (Native.SetClipboardData(FileDrop, drop) == 0)
                     return new(FileClipboardStatus.Unavailable);
@@ -82,7 +104,7 @@ public sealed class WindowsFileClipboard : IFileClipboard
                     return new(FileClipboardStatus.Unavailable);
                 }
                 effect = 0;
-                return new(FileClipboardStatus.Success, new(paths, kind, Native.GetClipboardSequenceNumber()));
+                return new(FileClipboardStatus.Success, publication with { Version = _access.RecordWrite(version) });
             });
         }
         finally
@@ -94,19 +116,30 @@ public sealed class WindowsFileClipboard : IFileClipboard
         }
     }
 
-    private FileClipboardResult ReadOpen()
+    private RawDrop ReadOpen()
     {
         if (!Native.IsClipboardFormatAvailable(FileDrop))
-            return new(FileClipboardStatus.NoFiles);
+            return new(false, null, null, Version);
 
         var bytes = ReadBlock(FileDrop, FileDropFormat.MaximumSize);
-        if (bytes is null || FileDropFormat.Decode(bytes) is not { } paths)
-            return new(FileClipboardStatus.InvalidData);
-
         var effect = ReadBlock(_effect, sizeof(int));
-        var kind = effect is [2, 0, 0, 0] ? FileOperationKind.Move : FileOperationKind.Copy;
         // Delayed rendering may advance the sequence while reading a format.
-        return new(FileClipboardStatus.Success, new(paths, kind, Native.GetClipboardSequenceNumber()));
+        return new(true, bytes, effect, Version);
+    }
+
+    private sealed record RawDrop(bool Available, byte[]? Bytes, byte[]? Effect, uint Version)
+    {
+        public FileClipboardResult Decode()
+        {
+            if (!Available)
+                return new(FileClipboardStatus.NoFiles);
+            if (Bytes is null || FileDropFormat.Decode(Bytes) is not { } paths)
+                return new(FileClipboardStatus.InvalidData);
+
+            var kind = Effect is [2, 0, 0, 0] ? FileOperationKind.Move : FileOperationKind.Copy;
+            var snapshot = new FileClipboardSnapshot(paths, kind, Version);
+            return snapshot.IsValid ? new(FileClipboardStatus.Success, snapshot) : new(FileClipboardStatus.InvalidData);
+        }
     }
 
     private byte[]? ReadBlock(uint format, int limit)

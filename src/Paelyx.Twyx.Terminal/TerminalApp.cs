@@ -58,7 +58,7 @@ public static class TerminalApp
         availableCommands.Add(FileCommand.CopyFullPath);
         availableCommands.Add(FileCommand.CopyName);
 
-        var clipboardWriter = clipboard ?? new WindowsClipboardWriter();
+        var clipboardWriter = clipboard ?? (fileClipboard as WindowsFileClipboard)?.TextWriter ?? new WindowsClipboardWriter();
         var theme = TerminalTheme.FromPalette(settings.Colors);
         using var wakeup = new UiWakeup();
         var useConsole = OperatingSystem.IsWindows() && !Console.IsInputRedirected;

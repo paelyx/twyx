@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Text;
-using Paelyx.Twyx.Application.Operations.Clipboard;
 
 namespace Paelyx.Twyx.Terminal.Runtime;
 
@@ -18,8 +17,6 @@ internal static class FileDropFormat
         var length = HeaderSize + sizeof(char);
         foreach (var path in paths)
         {
-            if (!FileClipboardSnapshot.IsValidPath(path))
-                return null;
             length += (path.Length + 1) * sizeof(char);
             if (length > MaximumSize)
                 return null;
@@ -46,7 +43,6 @@ internal static class FileDropFormat
 
         var data = MemoryMarshal.Cast<byte, char>(bytes[offset..]);
         var paths = new List<string>();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
         while (!data.IsEmpty)
         {
             var end = data.IndexOf('\0');
@@ -54,11 +50,7 @@ internal static class FileDropFormat
                 return paths.Count > 0 && !data.ContainsAnyExcept('\0') ? paths : null;
             if (end < 0 || end > 32767)
                 return null;
-            var path = data[..end].ToString();
-            if (!FileClipboardSnapshot.IsValidPath(path))
-                return null;
-            if (seen.Add(path))
-                paths.Add(path);
+            paths.Add(data[..end].ToString());
             data = data[(end + 1)..];
         }
 

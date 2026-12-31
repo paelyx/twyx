@@ -16,7 +16,8 @@ internal static class MoveEngine
         Action<FileOperationProgress> reportProgress,
         CancellationToken token,
         bool? expectedDirectory = null,
-        FileObjectId? expectedSource = null)
+        FileObjectId? expectedSource = null,
+        MoveRemainder? remainder = null)
     {
         token.ThrowIfCancellationRequested();
 
@@ -51,6 +52,9 @@ internal static class MoveEngine
             Path.GetFileName(displaySource),
             IsIndeterminate: true,
             CanCancel: false));
+
+        if (remainder?.Verify(token) is { } changed)
+            return changed;
 
         int moveErr;
         using (var source = FileIdentity.OpenForRename(displaySource))
@@ -90,7 +94,7 @@ internal static class MoveEngine
             return Win32ErrorMapper.MapFailure(FileOperationKind.Move, moveErr, displaySource, displayDest, FileOperationPhase.Moving);
 
         // Confirmed cross-volume boundary.
-        return ExecuteCrossVolumeMove(displaySource, displayDest, sourceInspection.IsDirectory, reportProgress, token, expectedSource: sourceId);
+        return ExecuteCrossVolumeMove(displaySource, displayDest, sourceInspection.IsDirectory, reportProgress, token, expectedSource: sourceId, remainder: remainder);
     }
 
     // Keep the confirmed path for I/O. Only use the held directory's spelling for pane reconciliation.
@@ -106,7 +110,8 @@ internal static class MoveEngine
         Action<FileOperationProgress> reportProgress,
         CancellationToken token,
         Action<CopySnapshot>? beforeVerificationHook = null,
-        FileObjectId? expectedSource = null)
+        FileObjectId? expectedSource = null,
+        MoveRemainder? remainder = null)
     {
         token.ThrowIfCancellationRequested();
 
@@ -120,7 +125,8 @@ internal static class MoveEngine
             displayDest,
             reportProgress,
             token,
-            captureSnapshot: true, expectedDirectory: isDirectory, expectedSource: expectedSource);
+            captureSnapshot: true, expectedDirectory: isDirectory, expectedSource: expectedSource,
+            validateScan: remainder is null ? null : remainder.CheckScan);
 
         if (!copyExec.Result.Succeeded || copyExec.Snapshot is null)
             return copyExec.Result;
@@ -362,7 +368,10 @@ internal static class MoveEngine
                 failedPhase: failurePhase,
                 sourceInvalidated: wasCancelled && MoveSnapshotVerifier.IsSourceRootInvalidated(snapshot))
                 .WithInvalidatedSource(invalidatedSource, invalidatedSource == displaySource) with
-            { MoveStopReason = reason };
+            {
+                MoveStopReason = reason,
+                MoveRemainder = snapshot.SourceIsDirectory ? new MoveRemainder(snapshot, removedCount) : null
+            };
         }
 
         return FileOperationResult.Success(
@@ -398,7 +407,10 @@ internal static class MoveEngine
             cancelled: reason is null,
             failedPhase: FileOperationPhase.Verifying)
             .WithInvalidatedSource(invalidatedSource, invalidatedSource == displaySource) with
-        { MoveStopReason = reason };
+        {
+            MoveStopReason = reason,
+            MoveRemainder = snapshot.SourceIsDirectory ? new MoveRemainder(snapshot, 0) : null
+        };
     }
 
     private static void CollectRemaining(

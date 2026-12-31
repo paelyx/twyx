@@ -9,6 +9,7 @@ internal sealed class BatchReviewPages
 {
     private const int PageSize = 64;
     private readonly bool _canPreview;
+    private readonly bool _paste;
     private readonly IReadOnlyList<BatchEffectiveTarget> _targets;
     private readonly List<(int Target, int Mark)> _starts = [];
 
@@ -16,6 +17,7 @@ internal sealed class BatchReviewPages
     {
         _canPreview = bindings.GetGestures(InputContext.DialogList, KeyAction.ShowFullPath).Count > 0;
         _targets = snapshot.EffectiveTargets;
+        _paste = snapshot.SourcePane is null;
         // Each group starts with its root mark. Index page boundaries without formatting off-page paths.
         var offset = 0;
         for (var i = 0; i < _targets.Count; i++)
@@ -62,7 +64,7 @@ internal sealed class BatchReviewPages
             var end = Math.Min(start + PageSize, validation.Issues.Count);
             for (var i = start; i < end; i++)
             {
-                var message = OperationMessageFormatter.FormatBatchValidationIssue(validation.Issues[i]);
+                var message = OperationMessageFormatter.FormatBatchValidationIssue(validation.Issues[i], _paste);
                 Add(message, message);
             }
         }

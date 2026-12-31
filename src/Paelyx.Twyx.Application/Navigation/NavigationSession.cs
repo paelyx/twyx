@@ -41,6 +41,7 @@ public sealed class NavigationSession : IDisposable
     }
 
     public bool SupportsGoToPath => _probe is not null;
+    internal long SideVersion => _navigation.SideVersion;
     public PaneSide ActiveSide => _navigation.ActiveSide;
     public DirectoryPane Left => _navigation.Left;
     public DirectoryPane Right => _navigation.Right;
@@ -246,9 +247,9 @@ public sealed class NavigationSession : IDisposable
 
     public PaneSelectionAnchor CaptureOperationAnchor()
     {
-        var limits = new Dictionary<DirectoryPane, long>(ReferenceEqualityComparer.Instance);
+        var limits = new Dictionary<object, long>(ReferenceEqualityComparer.Instance);
         foreach (var pane in EnumerateOpenPanes())
-            limits[pane] = pane.LastMarkId;
+            limits[pane.MarkScope] = pane.LastMarkId;
 
         return Active.CaptureAnchor() with { PaneMarkLimits = limits };
     }
@@ -256,6 +257,18 @@ public sealed class NavigationSession : IDisposable
     public void ReconcileInvalidatedMarks(BatchOperationSnapshot snapshot, IReadOnlySet<long> ids)
     {
         if (!_disposed && BatchMarkReconciler.ReconcilePreview(this, snapshot, ids))
+            _onChanged?.Invoke();
+    }
+
+    internal void ReconcileInvalidatedMarks(PaneSelectionAnchor anchor, IReadOnlySet<string> paths)
+    {
+        if (_disposed || paths.Count == 0)
+            return;
+
+        var changed = false;
+        foreach (var pane in EnumerateOpenPanes())
+            changed |= pane.ReconcileInvalidatedPaths(paths, anchor.MarkLimitFor(pane));
+        if (changed)
             _onChanged?.Invoke();
     }
 

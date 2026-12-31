@@ -13,9 +13,11 @@ public static class EntryNameValidator
             "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
         }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
-    public static NameValidationError? ValidateSingleName(string? name)
+    public static NameValidationError? ValidateSingleName(string? name) => ValidateSegment(name.AsSpan());
+
+    internal static NameValidationError? ValidateSegment(ReadOnlySpan<char> name)
     {
-        if (string.IsNullOrEmpty(name))
+        if (name.IsEmpty)
             return NameValidationError.Empty;
 
         if (name is "." or "..")
@@ -37,7 +39,7 @@ public static class EntryNameValidator
         // and even with spaces before the first dot (e.g. "CON .txt").
         var dotIndex = name.IndexOf('.');
         var basePart = (dotIndex >= 0 ? name[..dotIndex] : name).TrimEnd(' ');
-        if (ReservedDeviceNames.Contains(basePart))
+        if (ReservedDeviceNames.GetAlternateLookup<ReadOnlySpan<char>>().Contains(basePart))
             return NameValidationError.ReservedDeviceName;
 
         return null;

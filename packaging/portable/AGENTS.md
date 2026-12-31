@@ -202,6 +202,8 @@ F5/F6 target the visible tab on the opposite side. Clipboard commands use only t
 `pasteFiles` reads Windows file lists from Twyx or Explorer and ignores plain text. Review Copy or Move before
 starting. The destination is the open folder, independent of the focused row, marks and filter. Conflicts block
 the batch. A copy can be pasted repeatedly. A move removes completed items from an unchanged cut list.
+Switching panes, tabs or folders while the review loads cancels the pending paste. If items in a partially
+moved folder were added, removed or replaced, review the remaining originals and cut them again.
 After a clipboard update warning, reselect remaining items before pasting in another application or session.
 
 Both tested terminals intercepted `Ctrl+V` without a selection. WezTerm mapped it to clipboard paste and

@@ -2,7 +2,8 @@ namespace Paelyx.Twyx.Application.Operations.Clipboard;
 
 public interface IFileClipboard
 {
+    uint Version { get; }
     FileClipboardResult Read();
-    FileClipboardResult Publish(IReadOnlyList<string> paths, FileOperationKind kind);
+    FileClipboardResult Publish(IReadOnlyList<string> paths, FileOperationKind kind, uint expectedVersion);
     FileClipboardResult UpdateCut(FileClipboardSnapshot expected, IReadOnlyList<string> remaining);
 }

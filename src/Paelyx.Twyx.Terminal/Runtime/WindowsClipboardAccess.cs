@@ -8,6 +8,22 @@ internal sealed class WindowsClipboardAccess(
     TimeProvider? timeProvider = null)
 {
     public IWindowsClipboardNative Native => _native;
+    private uint _firstVersion;
+    private uint _lastVersion;
+
+    // Called only while the clipboard is open. Consecutive writes by this queue can
+    // supersede each other, but a gap in the sequence starts a new chain.
+    public bool CanPublish(uint expected, uint current) =>
+        expected == current || (current == _lastVersion && _firstVersion != 0 &&
+            unchecked(expected - _firstVersion) <= unchecked(current - _firstVersion));
+
+    public uint RecordWrite(uint previous)
+    {
+        if (previous != _lastVersion)
+            _firstVersion = previous;
+        return _lastVersion = Native.GetClipboardSequenceNumber();
+    }
+
     public long Timestamp => _timeProvider.GetTimestamp();
     private const uint GmemMoveable = 0x0002;
     private const int ErrorAccessDenied = 5;

@@ -121,19 +121,23 @@ Each pane maintains an independent set of marked files and folders identified by
 Use `Ctrl+C` (`copyFiles`) or `Ctrl+X` (`cutFiles`) in a pane or filter. Twyx uses the same sources as F5/F6,
 including hidden marks in the active tab. A marked folder covers its entire tree. Review hidden marks before
 sharing the list with Windows. Copying or cutting leaves marks and originals in place. Without marks, selecting
-`[..]` or an empty row leaves the clipboard unchanged.
+`[..]` or an empty row leaves the clipboard unchanged. If another application changes the clipboard while
+Twyx prepares the list, Twyx keeps the newer contents and cancels any paste waiting for that list.
 
 Press `Ctrl+V` (`pasteFiles`) to paste a Windows file list from Twyx or Explorer. The destination is the open
 folder of the active tab, even on a subfolder, inside an expanded branch or with no filter matches. Plain text
 does nothing when Twyx receives this shortcut. Check the paths and select **Copy** or **Move** to proceed.
 Cancel is selected first. Twyx copies unless Windows explicitly requests a move. A conflict blocks the whole
-batch before writing. Twyx never overwrites, merges or renames pasted items.
+batch before writing. Twyx never overwrites, merges or renames pasted items. Switching panes, tabs or folders
+while Twyx prepares the review cancels the pending paste, even if you switch back.
 
 You can paste copies again. After moving, Twyx removes completed items from the cut list only if the clipboard
 is unchanged. After an interruption, check the report for remaining originals and retry in a folder without
-conflicts. If updating the clipboard fails, Twyx remembers completed items for that clipboard version in this
-session. Select the remaining originals again before pasting elsewhere. When you paste in Explorer, Explorer
-performs the operation. Refresh Twyx with `Ctrl+R` to see those changes.
+conflicts. In the same session, Twyx blocks a retry if a partially moved folder contains new, missing or
+replaced items. Review the remaining originals and cut them again. If updating the clipboard fails, Twyx
+remembers completed items for that clipboard version in this session. Select the remaining originals again
+before pasting elsewhere. Explorer handles pastes in its own windows. Refresh Twyx with `Ctrl+R` to see
+those changes.
 
 **Terminal shortcuts.** In the tested WezTerm and Windows Terminal configurations, the terminal captured
 `Ctrl+V` even without a text selection. Windows Terminal could feed the paths into the filter as text.
