@@ -1,5 +1,3 @@
-using Paelyx.Twyx.Application.Navigation.Sorting;
-
 namespace Paelyx.Twyx.Application.Navigation.Loading;
 
 internal sealed class DirectoryReadRequest
@@ -30,17 +28,6 @@ internal sealed class DirectoryReadRequest
     public PaneSort Sort { get; }
     public RootSelectionTarget? SelectionTarget { get; }
     public bool IsCancelled => _lifetime.IsCancelled;
-
-    public bool Complete(DirectoryListing listing)
-    {
-        var sorted = listing.Error is null
-            ? DirectoryEntrySorter.Sort(listing, Sort)
-            : listing;
-        int? selectedIndex = null;
-        if (sorted.Error is null && SelectionTarget is { } target && !target.TryResolve(sorted, out selectedIndex))
-            sorted = DirectoryListing.Failure(DirectoryReadError.ReadFailed);
-        return Complete(sorted, Sort, selectedIndex);
-    }
 
     public bool Complete(DirectoryListing listing, PaneSort sortedWith, int? selectedIndex = null) =>
         _lifetime.TakeCompletion()?.Invoke(this, listing, sortedWith, selectedIndex) ?? false;

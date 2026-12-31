@@ -3,6 +3,7 @@ using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Navigation.Loading;
 using Paelyx.Twyx.Application.Navigation.Refresh;
+using Paelyx.Twyx.Application.Navigation.Sorting;
 using Paelyx.Twyx.Application.Paths;
 using Paelyx.Twyx.Host.Tests.Infrastructure;
 using Xunit;
@@ -202,14 +203,15 @@ public sealed class OpenInOppositePaneTests
         }, fileLauncher: launcher);
         session.Resize(10);
 
-        // Loading root
-        var startTask = session.StartAsync(posted.Enqueue, () => redraws++);
+        // Keep the completed read queued so the pane is still loading.
+        await session.StartAsync(posted.Enqueue, () => redraws++);
+        session.Left.LoadingPath.Should().Be(Root);
         var readsWhileLoading = reads;
         var redrawsWhileLoading = redraws;
         await session.ExecuteAsync(OpenInRightPane);
         reads.Should().Be(readsWhileLoading);
         redraws.Should().Be(redrawsWhileLoading);
-        await startTask;
+        posted.Should().ContainSingle();
         Drain(posted);
 
         // On [..] row
@@ -371,8 +373,185 @@ public sealed class OpenInOppositePaneTests
         session.Right.MarkCount.Should().Be(0);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailedOpenDuringFirstTabRead_RestoresOriginalListingAndAllowsRetry(bool initialReadFirst)
+    {
+        var posted = new Queue<Action>();
+        var denied = true;
+        using var session = new NavigationSession(Root, (path, _) => path == Root
+            ? new DirectoryListing([new("sub", true)])
+            : denied ? DirectoryListing.Failure(DirectoryReadError.AccessDenied) : new DirectoryListing([new("ok.txt", false)]));
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(PinTab);
+        await session.ExecuteAsync(PinTab);
+        var finishInitialRead = posted.Dequeue();
+        await session.ExecuteAsync(SwitchPane);
+        await session.ExecuteAsync(OpenInRightPane);
+        if (initialReadFirst)
+        {
+            finishInitialRead();
+            session.Right.LoadingPath.Should().Be(@"C:\work\sub");
+        }
+
+        Drain(posted);
+        session.Right.Path.Should().Be(Root);
+        session.Right.OpenError.Should().Be(DirectoryReadError.AccessDenied);
+        if (!initialReadFirst)
+        {
+            session.Right.LoadingPath.Should().Be(Root);
+            finishInitialRead();
+        }
+
+        session.Right.LoadingPath.Should().BeNull();
+        session.Right.ReadError.Should().BeNull();
+        session.Right.OpenError.Should().Be(DirectoryReadError.AccessDenied);
+        (session.Right.SelectedEntry?.FullPath).Should().Be(@"C:\work\sub");
+
+        denied = false;
+        await session.ExecuteAsync(OpenInRightPane);
+        Drain(posted);
+        session.Right.OpenError.Should().BeNull();
+        session.Right.Path.Should().Be(@"C:\work\sub");
+        (session.Right.SelectedEntry?.Entry.Name).Should().Be("ok.txt");
+    }
+
     [Fact]
-    public async Task RevealFile_ReverseOrderResponsesAndTabCloseAndFastTabAndResizeWorkCleanly()
+    public void FailedOpenDuringInitialSort_RestoresAndSortsOriginalListing()
+    {
+        var nav = new DirectoryNavigation(Root);
+        nav.InitialRead.Complete(new([new("sub", true)]));
+        nav.Execute(SwitchPane, 10);
+        nav.Execute(PinTab, 10);
+        var initial = nav.Execute(PinTab, 10).ReadRequest!;
+        var listingSorts = new Queue<ListingSortRequest>();
+        var treeSorts = new Queue<TreeSortRequest>();
+        nav.Right.SetBackgroundEnqueuers(_ => { }, treeSorts.Enqueue, listingSorts.Enqueue);
+        nav.Execute(SortByName, 10);
+        initial.Complete(new([new("alpha.cs", false), new("beta.cs", false)]));
+        var sort = listingSorts.Dequeue();
+
+        nav.Execute(SwitchPane, 10);
+        nav.Execute(OpenInRightPane, 10).ReadRequest!.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+        sort.IsCancelled.Should().BeTrue();
+        var restoredSort = treeSorts.Dequeue();
+        restoredSort.Complete(DirectoryEntrySorter.SortTree(restoredSort.Inputs, restoredSort.Sort));
+        nav.Right.Path.Should().Be(Root);
+        nav.Right.OpenError.Should().Be(DirectoryReadError.AccessDenied);
+        nav.Right.EntryAt(0).Entry.Name.Should().Be("beta.cs");
+    }
+
+    [Fact]
+    public void CloseTabDuringOpen_CancelsInitialReadAndReplacement()
+    {
+        var nav = new DirectoryNavigation(Root);
+        nav.InitialRead.Complete(new([new("sub", true)]));
+        nav.Execute(SwitchPane, 10);
+        nav.Execute(PinTab, 10);
+        var initial = nav.Execute(PinTab, 10).ReadRequest!;
+        nav.Execute(SwitchPane, 10);
+        var replacement = nav.Execute(OpenInRightPane, 10).ReadRequest!;
+        nav.Execute(SwitchPane, 10);
+        nav.Execute(CloseTab, 10);
+
+        initial.IsCancelled.Should().BeTrue();
+        replacement.IsCancelled.Should().BeTrue();
+    }
+
+    [Fact]
+    public void SuccessfulOpenDuringFirstTabRead_IgnoresBothOlderResponses()
+    {
+        var nav = new DirectoryNavigation(Root);
+        nav.InitialRead.Complete(new([new("first", true), new("second", true)]));
+        nav.Execute(SwitchPane, 10);
+        nav.Execute(PinTab, 10);
+        var initial = nav.Execute(PinTab, 10).ReadRequest!;
+        nav.Execute(SwitchPane, 10);
+        var first = nav.Execute(OpenInRightPane, 10).ReadRequest!;
+        nav.Execute(Down, 10);
+        nav.Execute(OpenInRightPane, 10).ReadRequest!.Complete(new([new("ok.txt", false)]));
+
+        first.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+        initial.Complete(new([new("old.txt", false)]));
+        nav.Right.Path.Should().Be(@"C:\work\second");
+        (nav.Right.SelectedEntry?.Entry.Name).Should().Be("ok.txt");
+        nav.Right.OpenError.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("deleted", "beta.cs", false)]
+    [InlineData("empty", null, false)]
+    [InlineData("directory", "alpha.cs", false)]
+    [InlineData("reordered", "alpha.cs", true)]
+    [InlineData("renamed", "gamma.cs", true)]
+    public async Task Refresh_HighlightsOnlyTheRevealedFile(string change, string? selectedName, bool highlighted)
+    {
+        var listing = new DirectoryListing([new("alpha.cs", false), new("beta.cs", false)]);
+        var posted = new ConcurrentQueue<Action>();
+        using var session = new NavigationSession(Root, (_, _) => listing);
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+        await session.ExecuteAsync(OpenInRightPane);
+        Drain(posted);
+        session.Right.HighlightWhenInactive.Should().BeTrue();
+
+        listing = change switch
+        {
+            "deleted" => new([new("beta.cs", false)]),
+            "empty" => new([]),
+            "directory" => new([new("alpha.cs", true)]),
+            "reordered" => new([new("a.cs", false), new("alpha.cs", false)]),
+            "renamed" => new([new("beta.cs", false), new("gamma.cs", false)]),
+            _ => throw new ArgumentOutOfRangeException(nameof(change))
+        };
+        const string original = @"C:\work\alpha.cs";
+        await session.RefreshAfterOperationAsync(new([Root],
+            RenamedPath: change == "renamed" ? new PathRename(original, @"C:\work\gamma.cs") : null,
+            DeletedPath: change is "deleted" or "empty" ? original : null));
+        Drain(posted);
+
+        (session.Right.SelectedEntry?.Entry.Name).Should().Be(selectedName);
+        session.Right.HighlightWhenInactive.Should().Be(highlighted);
+    }
+
+    [Theory]
+    [InlineData(PreviousTab)]
+    [InlineData(NextTab)]
+    [InlineData(CloseTab)]
+    public void ActivatingTabAfterHiddenReveal_ClearsHighlight(NavigationCommand activate)
+    {
+        var nav = new DirectoryNavigation(Root);
+        var listing = new DirectoryListing([new("alpha.cs", false), new("beta.cs", false)]);
+        nav.InitialRead.Complete(listing);
+        nav.Execute(SwitchPane, 10);
+        nav.Execute(PinTab, 10);
+        nav.Execute(PinTab, 10).ReadRequest!.Complete(listing);
+        nav.Execute(SwitchPane, 10);
+        nav.Execute(Down, 10);
+        var target = nav.Right;
+        var reveal = nav.Execute(OpenInRightPane, 10).ReadRequest!;
+        nav.Execute(SwitchPane, 10);
+        nav.Execute(PreviousTab, 10);
+        reveal.Complete(listing);
+        target.HighlightWhenInactive.Should().BeTrue();
+
+        nav.Execute(activate, 10);
+        nav.Active.Should().BeSameAs(target);
+        (target.SelectedEntry?.Entry.Name).Should().Be("beta.cs");
+        target.HighlightWhenInactive.Should().BeFalse();
+        nav.Execute(Up, 10);
+        nav.Execute(SwitchPane, 10);
+        (target.SelectedEntry?.Entry.Name).Should().Be("alpha.cs");
+        target.HighlightWhenInactive.Should().BeFalse();
+    }
+
+    [Fact]
+    public void RevealFile_ReverseOrderResponsesAndTabCloseAndFastTabAndResizeWorkCleanly()
     {
         var nav = new DirectoryNavigation(Root);
         nav.InitialRead.Complete(new DirectoryListing([new("src", true), new("tests", true)]));
@@ -463,7 +642,7 @@ public sealed class OpenInOppositePaneTests
             new("m.cs", false, SizeBytes: 500),
             new("z.cs", false, SizeBytes: 100)
         };
-        var posted = new Queue<Action>();
+        var posted = new ConcurrentQueue<Action>();
         using var session = new NavigationSession(Root, (path, _) =>
             path == Root
                 ? new DirectoryListing([new("src", true)])
@@ -612,6 +791,12 @@ public sealed class OpenInOppositePaneTests
         pane.Sort,
         pane.GetMarksSnapshot().Select(m => m.NormalizedPath).ToArray(),
         Enumerable.Range(0, pane.EntryCount).Select(i => (pane.EntryAt(i).FullPath, pane.EntryAt(i).IsExpanded)).ToArray());
+
+    private static void Drain(ConcurrentQueue<Action> posted)
+    {
+        while (posted.TryDequeue(out var complete))
+            complete();
+    }
 
     private static void Drain(Queue<Action> posted)
     {

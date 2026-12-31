@@ -14,7 +14,8 @@ public sealed class DirectoryPane
     private readonly PaneProjection _projection = new();
     private readonly PaneFilterState _filter = new();
     private readonly PaneMarks _marks = new();
-    private readonly DirectoryReadRequest? _initialRead;
+    private readonly DirectoryReadRequest? _sharedInitialRead;
+    private DirectoryReadRequest? _interruptedInitialRead;
     private bool _closed;
     private int? _lastSingleToggledRow;
     private long _lastSingleToggledMarkVersion = -1;
@@ -44,7 +45,7 @@ public sealed class DirectoryPane
 
     internal DirectoryPane(DirectoryReadRequest initialRead)
     {
-        _initialRead = initialRead;
+        _sharedInitialRead = initialRead;
         _pendingRead = initialRead;
         SetPath(initialRead.Path);
     }
@@ -73,6 +74,7 @@ public sealed class DirectoryPane
 
         _closed = true;
         CancelTransition();
+        CancelInterruptedInitialRead();
         CancelPendingSort();
         CancelPendingFallbackRead();
         _tree?.CancelAllPendingReads();
@@ -340,17 +342,26 @@ public sealed class DirectoryPane
         int? selectedIndex,
         Func<bool>? isInactive)
     {
-        if (_closed || _pendingRead != request)
+        if (_closed)
+            return false;
+
+        if (request == _interruptedInitialRead)
+        {
+            // Keep the original listing hidden until the newer transition succeeds or fails.
+            _interruptedInitialRead = null;
+            ReplaceTree(request.Path, listing, sortedWith);
+            return false;
+        }
+
+        if (_pendingRead != request)
             return false;
 
         if (listing.Error is null && sortedWith != Sort)
         {
             if (_enqueueListingSort is null)
             {
-                listing = DirectoryEntrySorter.Sort(listing, Sort);
+                listing = DirectoryEntrySorter.SortAndResolve(listing, Sort, request.SelectionTarget, out selectedIndex);
                 sortedWith = Sort;
-                if (request.SelectionTarget is { } resortTarget && !resortTarget.TryResolve(listing, out selectedIndex))
-                    listing = DirectoryListing.Failure(DirectoryReadError.ReadFailed);
             }
             else
             {
@@ -372,6 +383,15 @@ public sealed class DirectoryPane
         CancelPendingReadSort();
         _pendingReadIsInactive = null;
         _pendingRead = null;
+
+        if (listing.Error is not null && _interruptedInitialRead is { } initial)
+        {
+            OpenError = listing.Error;
+            _pendingRead = initial;
+            _interruptedInitialRead = null;
+            ContentVersion++;
+            return true;
+        }
 
         if (listing.Error is not null && _tree is not null)
         {
@@ -399,7 +419,8 @@ public sealed class DirectoryPane
             return true;
         }
 
-        ReplaceTree(request.Path, listing, listing.Error is null ? sortedWith : Sort, clearOpenError: true);
+        var restoringInitialRead = _tree is null && OpenError is not null;
+        ReplaceTree(request.Path, listing, listing.Error is null ? sortedWith : Sort, clearOpenError: !restoringInitialRead);
 
         if (selectedIndex is int index)
         {
@@ -410,7 +431,7 @@ public sealed class DirectoryPane
         }
 
         ContentVersion++;
-        FlushDeferredRefreshes(restoredTree: false);
+        FlushDeferredRefreshes(restoredTree: restoringInitialRead);
         return true;
     }
 
@@ -419,6 +440,7 @@ public sealed class DirectoryPane
         RootSelectionTarget? selectionTarget = null,
         Func<bool>? isInactive = null)
     {
+        PreserveInitialRead();
         CancelTransition();
         CancelPendingSort();
         OpenError = null;
@@ -452,13 +474,33 @@ public sealed class DirectoryPane
         FlushDeferredRefreshes(restoredTree: false);
     }
 
+    private void PreserveInitialRead()
+    {
+        if (_tree is not null || _interruptedInitialRead is not null || _pendingRead is not { } initial)
+            return;
+
+        // A pending re-sort already holds the initial listing. Otherwise keep its read alive.
+        if (_pendingReadSort is { } sort)
+            ReplaceTree(initial.Path, sort.Listing, initial.Sort);
+        else
+            _interruptedInitialRead = initial;
+        _pendingRead = null;
+    }
+
     private void CancelTransition()
     {
         CancelPendingReadSort();
         _pendingReadIsInactive = null;
-        if (_pendingRead is not null && _pendingRead != _initialRead)
+        if (_pendingRead is not null && _pendingRead != _sharedInitialRead)
             _pendingRead.Cancel();
         _pendingRead = null;
+    }
+
+    private void CancelInterruptedInitialRead()
+    {
+        if (_interruptedInitialRead != _sharedInitialRead)
+            _interruptedInitialRead?.Cancel();
+        _interruptedInitialRead = null;
     }
 
     internal static int EffectiveEntryRows(int contentRows, bool hasParent, bool hasFilterBar = false)
@@ -668,10 +710,7 @@ public sealed class DirectoryPane
                 var redirectedTarget = _pendingRead.SelectionTarget is { Kind: RootSelectionKind.OptionalDirectory } optionalDir
                     ? optionalDir
                     : (RootSelectionTarget?)null;
-                CancelPendingReadSort();
-                _pendingReadIsInactive = null;
-                if (_pendingRead != _initialRead)
-                    _pendingRead.Cancel();
+                CancelTransition();
                 _pendingRead = new DirectoryReadRequest(
                     redirected,
                     Sort,
@@ -901,6 +940,7 @@ public sealed class DirectoryPane
 
     private void ReplaceTree(string path, DirectoryListing listing, PaneSort appliedSort, bool clearOpenError = false)
     {
+        CancelInterruptedInitialRead();
         var hadPreviousTree = _tree is not null;
         var previousPath = Path;
         var previousListing = _tree?.Listing;
@@ -1145,9 +1185,22 @@ public sealed class DirectoryPane
             _appliedSort = node == tree.Root && tree.Root.Children.Count == 0 ? sortedWith : null;
 
         ApplyResolvedSelection(tree, batch, currentEntry, wasParentSelected, oldCursor, oldTop, node.Path);
+        if (HighlightWhenInactive)
+            HighlightWhenInactive = IsSameRevealedFile(currentEntry, batch.Rewrites);
         ContentVersion++;
         EnsureTreeSortScheduled();
         return true;
+    }
+
+    private bool IsSameRevealedFile(PaneEntry? previous, PathRewriteIndex? rewrites)
+    {
+        if (previous is not { } revealed || SelectedEntry is not { Entry.IsDirectory: false } selected)
+            return false;
+
+        var path = revealed.FullPath;
+        if (rewrites is not null && rewrites.TryRewrite(path, out var updated))
+            path = updated;
+        return selected.FullPath == path;
     }
 
     private void ApplyResolvedSelection(

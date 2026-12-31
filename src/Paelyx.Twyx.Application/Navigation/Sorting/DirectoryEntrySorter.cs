@@ -8,6 +8,21 @@ internal static class DirectoryEntrySorter
     private const int CancelCheckMask = 0x3FF;
     private const int CancellableSortThreshold = 1024;
 
+    public static DirectoryListing SortAndResolve(
+        DirectoryListing listing,
+        PaneSort sort,
+        RootSelectionTarget? target,
+        out int? selectedIndex,
+        CancellationToken token = default)
+    {
+        var sorted = Sort(listing, sort, token);
+        selectedIndex = null;
+        if (sorted.Error is null && target is { } selection && !selection.TryResolve(sorted, out selectedIndex))
+            return DirectoryListing.Failure(DirectoryReadError.ReadFailed);
+
+        return sorted;
+    }
+
     public static DirectoryListing Sort(
         DirectoryListing listing,
         PaneSort sort,

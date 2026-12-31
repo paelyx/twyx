@@ -77,12 +77,7 @@ internal sealed class DirectoryLoader(
         {
             token.ThrowIfCancellationRequested();
             listing = read(request.Path, token);
-            if (listing.Error is null)
-            {
-                listing = DirectoryEntrySorter.Sort(listing, request.Sort, token);
-                if (request.SelectionTarget is { } target && !target.TryResolve(listing, out selectedIndex))
-                    listing = DirectoryListing.Failure(DirectoryReadError.ReadFailed);
-            }
+            listing = DirectoryEntrySorter.SortAndResolve(listing, request.Sort, request.SelectionTarget, out selectedIndex, token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -159,9 +154,7 @@ internal sealed class DirectoryLoader(
         try
         {
             token.ThrowIfCancellationRequested();
-            sorted = DirectoryEntrySorter.Sort(request.Listing, request.Sort, token);
-            if (request.SelectionTarget is { } target && !target.TryResolve(sorted, out selectedIndex))
-                sorted = DirectoryListing.Failure(DirectoryReadError.ReadFailed);
+            sorted = DirectoryEntrySorter.SortAndResolve(request.Listing, request.Sort, request.SelectionTarget, out selectedIndex, token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
