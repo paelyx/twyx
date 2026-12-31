@@ -756,7 +756,7 @@ public sealed class DirectoryPane
                 return [StartFallbackAncestorRead(_tree, fallback.Path, enqueueFollowUp)];
         }
 
-        return PrepareRefreshRequests(_tree, scope.Plan, scope);
+        return PrepareRefreshRequests(_tree, new RefreshBatch(scope.Plan, scope.Rewrites), scope);
     }
 
     internal List<DirectoryReadRequest> PrepareFullRefresh()
@@ -765,7 +765,7 @@ public sealed class DirectoryPane
             return [];
 
         OpenError = null;
-        return PrepareRefreshRequests(_tree, new OperationRefreshPlan([Path]), null);
+        return PrepareRefreshRequests(_tree, new RefreshBatch(new([Path])), null);
     }
 
     internal DirectoryReadRequest? Navigate(NavigationCommand command, int rows)
@@ -1021,9 +1021,8 @@ public sealed class DirectoryPane
         public (string Path, bool IsDirectory, long NavigationVersion)? PendingMove { get; set; }
     }
 
-    private List<DirectoryReadRequest> PrepareRefreshRequests(DirectoryTree tree, OperationRefreshPlan plan, RefreshScope? scope)
+    private List<DirectoryReadRequest> PrepareRefreshRequests(DirectoryTree tree, RefreshBatch batch, RefreshScope? scope)
     {
-        var batch = new RefreshBatch(plan, scope?.Rewrites);
         var requests = new List<DirectoryReadRequest>();
         foreach (var node in tree.FindRefreshTargets(scope))
         {
@@ -1070,18 +1069,14 @@ public sealed class DirectoryPane
         for (var i = 0; i < pending.Count; i++)
         {
             var scope = pending[i];
-            // A successful read proves the root exists again after an earlier deletion.
-            if (!restoredTree && i < refreshCountAtStart && scope.FindDeletedAncestor(Path) is not null)
-                continue;
+            if (restoredTree && scope.Rewrites is { } rewrites)
+                ApplyPathRewrites(rewrites, scope.Plan.OriginAnchor?.MarkLimitFor(this) ?? long.MaxValue);
 
-            // A successful transition already read the redirected path.
-            if (restoredTree)
-            {
-                if (scope.Rewrites is { } rewrites)
-                    ApplyPathRewrites(rewrites, scope.Plan.OriginAnchor?.MarkLimitFor(this) ?? long.MaxValue);
-            }
-
-            foreach (var request in PrepareSilentRefresh(scope, _enqueueFollowUp))
+            // Earlier operations still affect retained marks, but the new root and selection already use current paths.
+            var requests = !restoredTree && i < refreshCountAtStart
+                ? PrepareRefreshRequests(_tree, new RefreshBatch(scope.Plan), scope)
+                : PrepareSilentRefresh(scope, _enqueueFollowUp);
+            foreach (var request in requests)
                 _enqueueFollowUp(request);
         }
     }

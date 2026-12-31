@@ -457,6 +457,61 @@ public sealed class OpenInOppositePaneTests
     }
 
     [Fact]
+    public void RevealFile_FailedRetryTracksEarlierRenameOnRestoredTree()
+    {
+        var nav = new DirectoryNavigation(Root);
+        nav.InitialRead.Complete(new([new("a.txt", false)]));
+        nav.Execute(OpenInRightPane, 10);
+        var refreshes = new Queue<DirectoryReadRequest>();
+        var rename = new PathRename(@"C:\work\a.txt", @"C:\work\new.txt");
+        nav.Right.PrepareSilentRefresh(new(new([Root], RenamedPath: rename)), refreshes.Enqueue);
+
+        var retry = nav.Execute(OpenInRightPane, 10).ReadRequest!;
+        retry.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied));
+        refreshes.Dequeue().Complete(new([new("a.txt", false), new("new.txt", false)]));
+
+        refreshes.Should().BeEmpty();
+        nav.Right.OpenError.Should().Be(DirectoryReadError.AccessDenied);
+        (nav.Right.SelectedEntry?.FullPath).Should().Be(rename.NewPath);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RevealFile_RetrySelectsRecreatedFileWhileOriginalMarkFollowsRename(bool activateBeforeRefresh)
+    {
+        var nav = new DirectoryNavigation(Root);
+        nav.InitialRead.Complete(new([new("a.txt", false)]));
+        nav.Execute(SwitchPane, 10);
+        nav.Execute(ToggleMark, 10);
+        nav.Execute(SwitchPane, 10);
+        var original = nav.Execute(OpenInRightPane, 10).ReadRequest!;
+        var refreshes = new Queue<DirectoryReadRequest>();
+        var rename = new PathRename(@"C:\work\a.txt", @"C:\work\new.txt");
+        nav.Right.PrepareSilentRefresh(new(new([Root], RenamedPath: rename)), refreshes.Enqueue);
+
+        var listing = new DirectoryListing([new("a.txt", false), new("new.txt", false)]);
+        nav.Left.ApplyPath(Root, listing, fileIndex: 0);
+        nav.Execute(OpenInRightPane, 10).ReadRequest!.Complete(listing);
+        original.IsCancelled.Should().BeTrue();
+        (nav.Right.SelectedEntry?.FullPath).Should().Be(rename.OldPath);
+        nav.Right.HighlightWhenInactive.Should().BeTrue();
+
+        if (activateBeforeRefresh)
+            nav.Execute(SwitchPane, 10);
+        refreshes.Dequeue().Complete(listing);
+
+        refreshes.Should().BeEmpty();
+        (nav.Right.SelectedEntry?.FullPath).Should().Be(rename.OldPath);
+        nav.Right.HighlightWhenInactive.Should().Be(!activateBeforeRefresh);
+        nav.Right.GetMarksSnapshot().Should().ContainSingle().Which.NormalizedPath.Should().Be(rename.NewPath);
+        if (!activateBeforeRefresh)
+            nav.Execute(SwitchPane, 10);
+        (nav.Active.SelectedEntry?.FullPath).Should().Be(rename.OldPath);
+        nav.Active.HighlightWhenInactive.Should().BeFalse();
+    }
+
+    [Fact]
     public void RevealFile_FailedRetryStillAppliesEarlierDeletionToRestoredTree()
     {
         var nav = new DirectoryNavigation(Root);
