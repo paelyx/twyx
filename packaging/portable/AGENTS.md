@@ -186,7 +186,19 @@ Reusing `Ctrl+N` to create a file in a pane and scroll down in a dialog list wor
 Repeat a sort command to reverse its direction. Copy, move and both deletion commands target **all marks in the active
 pane**, including hidden marks. With no marks they target the focused item. Keep the two deletion actions distinct.
 Opening an executable or script may run it.
-Each side maintains its own session-only pinned folder tabs (not saved to disk and separate from `favorites.json`). `Tab` (`switchPane`) switches between the left and right panes, while `previousTab` and `nextTab` switch tabs within the active side only. Each tab remembers its fixed home directory and label alongside its freely changing working directory, cursor, scroll position, expanded branches, filter, sort order, and marks. `goToTabHome` returns the active tab to its pinned home directory. Marks in hidden tabs do not participate in operations started from the active tab, and Copy/Move target the visible tab of the opposite side.
+
+On normal exit, Twyx saves changed pins in `tabs.json` beside the active `settings.json`. In portable mode,
+keep both files when upgrading. Each side restores its own ordered list of labels and home paths, including duplicates.
+Closing the last tab clears that side's list. Startup selects the first tab on each side and focuses the left pane.
+An unpinned side opens the launch directory. Other tabs load on first selection. Use `goToTabHome` to return home
+or retry an unavailable folder. Working paths, selection, cursor, scrolling, expanded branches, filters, sorting
+and marks last only for the session. Hidden marks in other tabs stay outside the active tab's operations.
+Copy and Move target the visible tab on the opposite side.
+
+If startup warns about an unreadable or invalid `tabs.json`, Twyx skips saving pins for that session. A concurrent
+change to the file blocks a conflicting save and produces a warning on exit. Preserve the file when investigating.
+Neither `--reset-keybindings` nor changes to `favorites.json` affect pinned tabs.
+
 `copyFullPath` and `copyName` copy one plain-text line for the focused item without quotes, escaping, trailing separators, or newlines. They ignore marks and do nothing on `[..]`, status rows, context ancestors, or empty lists.
 Some terminals (including WezTerm by default) intercept `Ctrl+Shift+C` to copy selected terminal text. Twyx keeps its default binding and normal terminal copying intact. When a terminal absorbs the shortcut, open Keyboard Shortcuts (`showKeybindings`, normally `F1`) from a pane or filter and activate `Copy path` or `Copy name`, or remap `copyName` under `keybindings`. Setting `copyFullPath` or `copyName` to `null` disables both the shortcut and its help button.
 

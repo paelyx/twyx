@@ -27,6 +27,97 @@ public sealed class PaneTabsIntegrationTests : IDisposable
     }
 
     [Fact]
+    public async Task Restart_RestoresBothSidesAtHomeThenPersistsEveryClosureIncludingTheLast()
+    {
+        var start = CreateDir("Start");
+        var a = CreateDir("Start", "A");
+        var b = CreateDir("Start", "A", "B");
+        var sub = CreateDir("Start", "A", "B", "sub");
+        var c = CreateDir("Start", "C");
+        CreateFile("mark", "Start", "C", "entry.txt");
+        var file = Path.Combine(_temp.RootPath, "config", JsonTabStore.DefaultFileName);
+        using var posted = new BlockingCollection<Action>();
+
+        async Task Run(string expectedLeft, params NavigationCommand[] commands)
+        {
+            var store = new JsonTabStore(file);
+            var loaded = store.Load();
+            loaded.Error.Should().BeNull();
+            using var session = new NavigationSession(start, DirectoryReader.Read, tabs: loaded.Tabs);
+            session.Resize(8);
+            await session.StartAsync(posted.Add, () => { });
+            Drain(posted);
+            session.Left.Path.Should().Be(loaded.Tabs.Left.FirstOrDefault()?.HomePath ?? start);
+            session.Right.Path.Should().Be(loaded.Tabs.Right.FirstOrDefault()?.HomePath ?? start);
+            session.ActiveSide.Should().Be(PaneSide.Left);
+            session.Left.HasMarks.Should().BeFalse();
+            session.Right.HasMarks.Should().BeFalse();
+            foreach (var command in commands)
+            {
+                await session.ExecuteAsync(command);
+                Drain(posted);
+                if (command == ToggleMark)
+                    session.Active.MarkCount.Should().Be(1);
+            }
+
+            session.Left.Path.Should().Be(expectedLeft);
+            var final = session.CaptureTabs();
+            if (!final.HasSameTabs(loaded.Tabs))
+                store.Save(final, loaded.Version).Should().BeNull();
+        }
+
+        void Check(PaneTab[] left, PaneTab[] right)
+        {
+            var loaded = new JsonTabStore(file).Load();
+            loaded.Error.Should().BeNull();
+            loaded.Tabs.Left.Should().Equal(left);
+            loaded.Tabs.Right.Should().Equal(right);
+        }
+
+        await Run(start);
+        File.Exists(file).Should().BeFalse();
+        await Run(sub, Open, PinTab, Open, PinTab, Open, SwitchPane, Down, Open, PinTab, ToggleMark);
+        Check([new(a, "A"), new(b, "B")], [new(c, "C")]);
+        await Run(b, NextTab, Open, GoToTabHome);
+        await Run(a, NextTab, CloseTab);
+        Check([new(a, "A")], [new(c, "C")]);
+        await Run(a, CloseTab);
+        Check([], [new(c, "C")]);
+        await Run(start, SwitchPane, CloseTab);
+        Check([], []);
+        await Run(start);
+        Check([], []);
+    }
+
+    [Fact]
+    public async Task Restore_FileInsteadOfHomeDoesNotLaunchAndCanBeRetriedAfterRecreation()
+    {
+        CreateFile("file", "missing");
+        var missing = Path.Combine(_temp.RootPath, "missing");
+        var other = CreateDir("other");
+        var tabs = new TabSnapshot([new(missing, "Home"), new(other, "Other")], []);
+        var launcher = new CountingFileLauncher();
+        using var posted = new BlockingCollection<Action>();
+        using var session = new NavigationSession(other, DirectoryReader.Read, fileLauncher: launcher, tabs: tabs);
+        await session.StartAsync(posted.Add, () => { });
+        Drain(posted);
+        session.Left.ReadError.Should().NotBeNull();
+        session.Right.IsReadyForDirectoryOperation.Should().BeTrue();
+        await session.ExecuteAsync(NextTab);
+        Drain(posted);
+        session.Left.IsReadyForDirectoryOperation.Should().BeTrue();
+        await session.ExecuteAsync(PreviousTab);
+        File.Delete(missing);
+        Directory.CreateDirectory(missing);
+        await session.ExecuteAsync(GoToTabHome);
+        Drain(posted);
+        session.Left.Path.Should().Be(missing);
+        session.Left.IsReadyForDirectoryOperation.Should().BeTrue();
+        launcher.LaunchCount.Should().Be(0);
+        session.CaptureTabs().HasSameTabs(tabs).Should().BeTrue();
+    }
+
+    [Fact]
     public async Task EndToEnd_AcceptanceScenario_BothSidesIndependentWithRealFilesystem()
     {
         // Build isolated directory tree: A (with expanded branch + nested file), B (with many files for scroll + branch), C, and Right folders R1/R2.

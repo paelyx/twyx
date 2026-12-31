@@ -5,34 +5,44 @@ namespace Paelyx.Twyx.Application.Navigation;
 
 internal sealed class PaneTabs
 {
-    private static readonly IReadOnlyList<PaneTab> EmptyTabs = [];
-
-    private readonly List<TabSlot> _slots = [];
+    // A restored tab has no pane until it is first shown.
+    private readonly List<DirectoryPane?> _panes = [];
     private readonly List<PaneTab> _tabInfos = [];
-    private DirectoryPane? _unpinnedPane;
     private int _activeIndex = -1;
     private long _version;
 
-    private readonly record struct TabSlot(PaneTab Info, DirectoryPane Pane);
-
     public PaneTabs(DirectoryPane initialPane)
     {
-        _unpinnedPane = initialPane;
+        Active = initialPane;
     }
 
-    public DirectoryPane Active => _unpinnedPane ?? _slots[_activeIndex].Pane;
-    public PaneTabStrip Strip => new(_slots.Count == 0 ? EmptyTabs : _tabInfos, _activeIndex, _version);
+    public PaneTabs(string path, IReadOnlyList<PaneTab> tabs, out DirectoryReadRequest read)
+    {
+        Active = DirectoryPane.CreateForTab(tabs.Count == 0 ? path : tabs[0].HomePath, PaneSort.Default, 0, out read);
+        if (tabs.Count == 0)
+            return;
+
+        _tabInfos.AddRange(tabs);
+        _panes.Add(Active);
+        for (var i = 1; i < tabs.Count; i++)
+            _panes.Add(null);
+        _activeIndex = 0;
+    }
+
+    public DirectoryPane Active { get; private set; }
+    public PaneTabStrip Strip => new(_tabInfos, _activeIndex, _version);
 
     public IEnumerable<DirectoryPane> EnumeratePanes()
     {
-        if (_unpinnedPane is not null)
+        if (_panes.Count == 0)
         {
-            yield return _unpinnedPane;
+            yield return Active;
             yield break;
         }
 
-        foreach (var slot in _slots)
-            yield return slot.Pane;
+        foreach (var pane in _panes)
+            if (pane is not null)
+                yield return pane;
     }
 
     public TabCommandResult PinCurrent(int rows)
@@ -44,45 +54,44 @@ internal sealed class PaneTabs
         var homePath = current.Path;
         var tab = new PaneTab(homePath, FolderDisplayName.FromPath(homePath));
 
-        if (_unpinnedPane is not null)
+        if (_panes.Count == 0)
         {
-            _slots.Add(new(tab, _unpinnedPane));
+            _panes.Add(current);
             _tabInfos.Add(tab);
-            _unpinnedPane = null;
             _activeIndex = 0;
             _version++;
             return new(Changed: true);
         }
 
         var newPane = DirectoryPane.CreateForTab(homePath, current.Sort, rows, out var readRequest);
-        _slots.Add(new(tab, newPane));
+        Active = newPane;
+        _panes.Add(newPane);
         _tabInfos.Add(tab);
-        _activeIndex = _slots.Count - 1;
+        _activeIndex = _panes.Count - 1;
         _version++;
         return new(Changed: true, ReadRequest: readRequest, NewPane: newPane);
     }
 
     public TabCommandResult Switch(int delta, int rows)
     {
-        if (_slots.Count <= 1)
+        if (_panes.Count <= 1)
             return default;
 
-        _activeIndex = (_activeIndex + delta + _slots.Count) % _slots.Count;
+        _activeIndex = (_activeIndex + delta + _panes.Count) % _panes.Count;
         _version++;
-        ActivateCurrent(rows);
-        return new(Changed: true);
+        return ActivateCurrent(rows);
     }
 
     public TabCommandResult GoToHome(int rows)
     {
-        if (_slots.Count == 0)
+        if (_panes.Count == 0)
             return default;
 
-        var slot = _slots[_activeIndex];
-        var pane = slot.Pane;
+        var homePath = _tabInfos[_activeIndex].HomePath;
+        var pane = Active;
         var isAtHome = string.Equals(
             PathComparison.Normalize(pane.Path),
-            PathComparison.Normalize(slot.Info.HomePath),
+            PathComparison.Normalize(homePath),
             StringComparison.Ordinal);
         var isHealthyWithoutTransition =
             pane.LoadingPath is null &&
@@ -95,41 +104,39 @@ internal sealed class PaneTabs
         if (rows > 0)
             pane.EnsureVisibleAfterTabShow(rows);
 
-        var request = pane.OpenPath(slot.Info.HomePath);
+        var request = pane.OpenPath(homePath);
         return new(Changed: true, ReadRequest: request);
     }
 
     public TabCommandResult CloseActive(int rows)
     {
-        if (_slots.Count == 0)
+        if (_panes.Count == 0)
             return default;
 
-        if (_slots.Count == 1)
-        {
-            _unpinnedPane = _slots[0].Pane;
-            _slots.Clear();
-            _tabInfos.Clear();
-            _activeIndex = -1;
-            _version++;
-            return new(Changed: true);
-        }
-
-        var closedPane = _slots[_activeIndex].Pane;
-        _slots.RemoveAt(_activeIndex);
+        _panes.RemoveAt(_activeIndex);
         _tabInfos.RemoveAt(_activeIndex);
-        if (_activeIndex >= _slots.Count)
-            _activeIndex = _slots.Count - 1;
-
+        _activeIndex = Math.Min(_activeIndex, _panes.Count - 1);
         _version++;
-        closedPane.Close();
-        ActivateCurrent(rows);
-        return new(Changed: true);
+        if (_panes.Count == 0)
+            return new(Changed: true);
+
+        Active.Close();
+        return ActivateCurrent(rows);
     }
 
-    private void ActivateCurrent(int rows)
+    private TabCommandResult ActivateCurrent(int rows)
     {
+        if (_panes[_activeIndex] is not { } pane)
+        {
+            Active = DirectoryPane.CreateForTab(_tabInfos[_activeIndex].HomePath, PaneSort.Default, rows, out var read);
+            _panes[_activeIndex] = Active;
+            return new(Changed: true, ReadRequest: read, NewPane: Active);
+        }
+
+        Active = pane;
         Active.ClearInactiveHighlight();
         Active.EnsureVisibleAfterTabShow(rows);
+        return new(Changed: true);
     }
 
     public void Resize(int rows)

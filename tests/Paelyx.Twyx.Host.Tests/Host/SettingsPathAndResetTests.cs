@@ -57,9 +57,10 @@ public class SettingsPathAndResetTests : IDisposable
         File.Exists(PortableSettingsPath).Should().BeTrue();
 
         // Startup loads portable settings.json
-        var loaded = SettingsLoader.LoadWithConfigDirectory(env).Settings;
-        loaded.Warning.Should().BeNull();
-        loaded.ShowKeyHints.Should().BeTrue();
+        var loaded = SettingsLoader.LoadWithConfigDirectory(env);
+        loaded.ConfigDirectory.Should().Be(_appDir);
+        loaded.Settings.Warning.Should().BeNull();
+        loaded.Settings.ShowKeyHints.Should().BeTrue();
 
         // Unselected locations are byte-for-byte unchanged
         File.ReadAllBytes(OverrideSettingsPath).Should().Equal(overrideOriginal);
@@ -110,8 +111,9 @@ public class SettingsPathAndResetTests : IDisposable
         File.Exists(PortableSettingsPath).Should().BeFalse();
         File.Exists(OverrideSettingsPath).Should().BeFalse();
 
-        var loaded = SettingsLoader.LoadWithConfigDirectory(env).Settings;
-        loaded.Warning.Should().BeNull();
+        var loaded = SettingsLoader.LoadWithConfigDirectory(env);
+        loaded.ConfigDirectory.Should().Be(Path.GetDirectoryName(ProfileSettingsPath));
+        loaded.Settings.Warning.Should().BeNull();
     }
 
     [Fact]
@@ -126,6 +128,11 @@ public class SettingsPathAndResetTests : IDisposable
         reset.Succeeded.Should().BeTrue(reset.Error);
         reset.SettingsPath.Should().Be(OverrideSettingsPath);
         File.Exists(OverrideSettingsPath).Should().BeTrue();
+
+        File.WriteAllText(OverrideSettingsPath, "{ broken settings");
+        var loaded = SettingsLoader.LoadWithConfigDirectory(env);
+        loaded.Settings.Warning.Should().NotBeNull();
+        loaded.ConfigDirectory.Should().Be(_overrideDir);
         File.Exists(PortableSettingsPath).Should().BeFalse();
         File.Exists(ProfileSettingsPath).Should().BeFalse();
     }
@@ -145,9 +152,10 @@ public class SettingsPathAndResetTests : IDisposable
         reset.Succeeded.Should().BeFalse();
         reset.Error.Should().Contain(SettingsPathResolver.ConfigDirEnvironmentVariable);
 
-        var loaded = SettingsLoader.LoadWithConfigDirectory(env).Settings;
-        loaded.Warning.Should().NotBeNull();
-        loaded.Warning!.UsedDefaults.Should().BeTrue();
+        var loaded = SettingsLoader.LoadWithConfigDirectory(env);
+        loaded.ConfigDirectory.Should().BeNull();
+        loaded.Settings.Warning.Should().NotBeNull();
+        loaded.Settings.Warning!.UsedDefaults.Should().BeTrue();
 
         File.Exists(ProfileSettingsPath).Should().BeFalse();
         File.Exists(PortableSettingsPath).Should().BeFalse();

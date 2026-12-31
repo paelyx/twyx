@@ -4,6 +4,9 @@ public static class PathComparison
 {
     private static readonly char[] InvalidNameChars = Path.GetInvalidFileNameChars();
 
+    public static bool IsValidAbsolutePath(string? path) =>
+        !string.IsNullOrWhiteSpace(path) && ResolveSegments(path.Replace('/', '\\')) is not null;
+
     // GetFullPath trims significant dots and spaces in existing Windows directory names.
     internal static string? ResolveSegments(string path)
     {

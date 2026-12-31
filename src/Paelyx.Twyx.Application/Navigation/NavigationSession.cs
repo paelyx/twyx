@@ -27,13 +27,14 @@ public sealed class NavigationSession : IDisposable
         ReadDirectory read,
         ReadDrives? readDrives = null,
         ProbePath? probe = null,
-        IFileLauncher? fileLauncher = null)
+        IFileLauncher? fileLauncher = null,
+        TabSnapshot? tabs = null)
     {
         _read = read;
         _probe = probe;
         _readDrives = readDrives;
         _fileLauncher = fileLauncher;
-        _navigation = new DirectoryNavigation(path);
+        _navigation = new DirectoryNavigation(path, tabs);
         if (readDrives is null)
             _navigation.ApplyDriveListing(DriveListing.Empty);
     }
@@ -47,6 +48,8 @@ public sealed class NavigationSession : IDisposable
     public DirectoryPane Active => _navigation.Active;
     public DirectoryPane Inactive => _navigation.Inactive;
     public DriveBarState DriveBar => _navigation.DriveBar;
+
+    public TabSnapshot CaptureTabs() => new(LeftTabs.Tabs, RightTabs.Tabs);
 
     private int ActiveRows => ActiveSide == PaneSide.Left ? _leftRows : _rightRows;
 
@@ -68,6 +71,8 @@ public sealed class NavigationSession : IDisposable
             AttachBackgroundEnqueuers(pane);
 
         var initialRead = _loader.LoadAsync(_navigation.InitialRead);
+        if (_navigation.RightInitialRead is { } rightRead)
+            initialRead = Task.WhenAll(initialRead, _loader.LoadAsync(rightRead));
         if (_readDrives is not null)
         {
             _driveLoader = new DriveLoader(_readDrives, post, ApplyDriveListing);

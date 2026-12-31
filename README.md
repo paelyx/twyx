@@ -116,10 +116,22 @@ Each pane maintains an independent set of marked files and folders identified by
 
 ### Pinned folder tabs
 
-Each pane maintains its own independent set of session-only pinned folder tabs displayed inline on the top bar beside the drive selector (above the pane path header), keeping full vertical space for file lists. Tabs are kept in memory for the current Twyx session and are separate from `favorites.json`.
+Each pane shows its pinned folders beside the drive selector. On normal exit, Twyx saves changes to both panes in
+`tabs.json` beside [`settings.json`](#settings-location-and---reset-keybindings). The file appears only after you
+keep a pin. Closing the last tab clears that side's saved list. A crash leaves the last successful save in place.
+
+On startup, each pane opens its first pinned folder or the launch directory if it has no pins. Focus starts on the
+left. Twyx restores the order, labels, home paths and intentional duplicates. Other folders load when you first
+select their tabs. If a folder is unavailable, you can switch tabs, close it or retry with `Alt+Home`. A file that
+has replaced a folder will never launch during restoration. Working directories, active tab, cursor, scroll position,
+expanded branches, filter, sort order and marks last only for the current session.
+
+If Twyx cannot read or validate `tabs.json`, it warns you and skips saving tabs for that session. If another
+instance changes the file, Twyx keeps that version and reports the conflict on exit. A settings parse error
+does not hide saved tabs. Favorites and `--reset-keybindings` leave `tabs.json` alone.
 
 - **Pinning (`Alt+P` / `keybindings.pinTab`):** Pins the active pane's currently open root directory (ignoring cursor position inside expanded branches, empty lists, `[..]`, filter matches, or background branch loads; waits while a root directory read is in flight). The first pin turns the existing view into a single tab without re-reading disk; each additional pin appends a new tab at the end inheriting the active tab's sort order with a clean selection, filter, and mark set. Duplicate paths and labels are allowed.
-- **Switching (`Ctrl+Alt+Left` / `Ctrl+Alt+Right`):** Cycles through tabs on the active side only (wrapping around) without touching the opposite pane or re-reading disk. `Tab` continues to switch between the left and right panes while preserving each side's selected tab. Each tab retains its own working directory, cursor, scroll position, expanded branches, filter, sort order, and marks.
+- **Switching (`Ctrl+Alt+Left` / `Ctrl+Alt+Right`)** cycles through tabs on the active side only, wrapping around and reusing previously opened views. `Tab` switches panes while preserving each side's selected tab.
 - **Home (`Alt+Home` / `keybindings.goToTabHome`):** A tab's home path and label are fixed when pinned (`C:\temp` keeps the label `temp`, `C:\` uses `C:\`, `\\server\share\` uses `share`). Navigating into subfolders, parents, drives, Go to path, or favorites freely changes the tab's working directory; `Alt+Home` returns the selected tab to its pinned home directory (and does nothing if the tab is already healthy at home with no transition in flight).
 - **Closing (`Alt+W` / `keybindings.closeTab`):** Closes the selected tab and selects the neighbor to the right (or left when closing the last tab), cancelling any in-flight reads or sorts belonging to the closed tab. Closing the only remaining tab hides that side's tab bar and stays in the current directory without re-reading disk. Marks in hidden tabs never participate in operations started from the active tab, and Copy/Move (`F5`/`F6`) always target the visible tab of the opposite pane.
 
