@@ -225,7 +225,7 @@ public class ClipboardCopyTerminalTests
         var native = new FakeWindowsClipboardNative();
         var writer = new WindowsClipboardWriter(native);
 
-        writer.WriteText(@"C:\Мои отчёты\Итог.v2.XLSX", TimeSpan.FromMilliseconds(100))
+        writer.WriteText(@"C:\Мои отчёты\Итог.v2.XLSX", TimeSpan.FromMilliseconds(100), 1)
             .Should().Be(ClipboardWriteResult.Success);
 
         native.Calls.Should().Equal(
@@ -252,7 +252,7 @@ public class ClipboardCopyTerminalTests
         var native = new FakeWindowsClipboardNative { FailAt = failAt };
         var writer = new WindowsClipboardWriter(native);
 
-        writer.WriteText("report.txt", TimeSpan.FromMilliseconds(100))
+        writer.WriteText("report.txt", TimeSpan.FromMilliseconds(100), 1)
             .Should().Be(ClipboardWriteResult.Unavailable);
 
         native.Calls.Should().NotContain("EmptyClipboard");
@@ -269,7 +269,7 @@ public class ClipboardCopyTerminalTests
         var native = new FakeWindowsClipboardNative { FailAt = "SetClipboardData", LastError = win32Error };
         var writer = new WindowsClipboardWriter(native);
 
-        writer.WriteText("report.txt", TimeSpan.FromMilliseconds(100))
+        writer.WriteText("report.txt", TimeSpan.FromMilliseconds(100), 1)
             .Should().Be(expected);
 
         native.FreedHandles.Should().ContainSingle();
@@ -288,7 +288,7 @@ public class ClipboardCopyTerminalTests
         };
         var busyWriter = new WindowsClipboardWriter(busyNative, time);
 
-        busyWriter.WriteText("report.txt", TimeSpan.FromMilliseconds(50))
+        busyWriter.WriteText("report.txt", TimeSpan.FromMilliseconds(50), 1)
             .Should().Be(ClipboardWriteResult.Busy);
 
         busyNative.Calls.Should().NotContain("EmptyClipboard");
@@ -298,7 +298,7 @@ public class ClipboardCopyTerminalTests
         var errorNative = new FakeWindowsClipboardNative { FailAt = "OpenClipboard", LastError = 87 };
         var errorWriter = new WindowsClipboardWriter(errorNative, time);
 
-        errorWriter.WriteText("report.txt", TimeSpan.FromMilliseconds(50))
+        errorWriter.WriteText("report.txt", TimeSpan.FromMilliseconds(50), 1)
             .Should().Be(ClipboardWriteResult.Unavailable);
 
         errorNative.TotalSlept.Should().Be(TimeSpan.Zero);
@@ -322,7 +322,7 @@ public class ClipboardCopyTerminalTests
         };
 
         var writer = new WindowsClipboardWriter(native, time);
-        writer.WriteText("report.txt", TimeSpan.FromMilliseconds(10))
+        writer.WriteText("report.txt", TimeSpan.FromMilliseconds(10), 1)
             .Should().Be(ClipboardWriteResult.Busy);
 
         native.Calls.Count(static call => call == "OpenClipboard:owner").Should().Be(1);
@@ -656,7 +656,7 @@ public class ClipboardCopyTerminalTests
         native.FailDrop = native.FailEffect = false;
         switch (change)
         {
-            case "text": clipboard.TextWriter.WriteText("external", TimeSpan.FromSeconds(1)); break;
+            case "text": clipboard.TextWriter.WriteText("external", TimeSpan.FromSeconds(1), clipboard.Version); break;
             case "sameVersion": native.Blocks[13] = [1, 0, 0, 0]; break;
             case "emptiedAgain": native.EmptyClipboard(); break;
         }
@@ -820,7 +820,7 @@ public class ClipboardCopyTerminalTests
             case "version": native.Version++; break;
             case "path": native.Blocks[15] = FileDropFormat.Encode([@"D:\external"])!; break;
             case "effect": native.Blocks[FileNative.Effect][0] = 2; break;
-            case "text": clipboard.TextWriter.WriteText("new", TimeSpan.FromSeconds(1)); break;
+            case "text": clipboard.TextWriter.WriteText("new", TimeSpan.FromSeconds(1), clipboard.Version); break;
         }
         using var session = new NavigationSession(@"C:\work", (_, _) => new DirectoryListing([]));
         await session.StartAsync(action => action(), () => { });
@@ -896,7 +896,7 @@ public class ClipboardCopyTerminalTests
         native.EffectUnreadable = true;
         transfers.Execute(preview, _ => { }, default).UpdateFailed.Should().BeTrue();
         native.EffectUnreadable = false;
-        clipboard.TextWriter.WriteText("text", TimeSpan.FromSeconds(1));
+        clipboard.TextWriter.WriteText("text", TimeSpan.FromSeconds(1), clipboard.Version);
         if (!known)
             native.Version = 0;
         (await transfers.PrepareAsync(destination, default)).Status.Should().Be(FileClipboardStatus.NoFiles);
@@ -915,7 +915,7 @@ public class ClipboardCopyTerminalTests
         using var native = new FileNative();
         var clipboard = new WindowsFileClipboard(native);
         var version = clipboard.Version;
-        clipboard.TextWriter.WriteText("name", TimeSpan.FromSeconds(1)).Should().Be(ClipboardWriteResult.Success);
+        clipboard.TextWriter.WriteText("name", TimeSpan.FromSeconds(1), version).Should().Be(ClipboardWriteResult.Success);
         clipboard.Publish([@"C:\one"], FileOperationKind.Copy, version).Status.Should().Be(FileClipboardStatus.Success);
         clipboard.Publish([@"C:\two"], FileOperationKind.Move, version).Status.Should().Be(FileClipboardStatus.Success);
         native.Version++;
@@ -1014,6 +1014,57 @@ public class ClipboardCopyTerminalTests
         (clock.GetElapsedTime(0) - before).Should().BeLessThanOrEqualTo(TimeSpan.FromMilliseconds(240));
     }
 
+    [Theory]
+    [InlineData(1u, FileClipboardStatus.Changed, ClipboardWriteResult.Changed)]
+    [InlineData(0u, FileClipboardStatus.Unavailable, ClipboardWriteResult.Unavailable)]
+    public async Task WindowsFiles_DelayedTextCopyDoesNotOverwriteExternalClipboardChange(
+        uint initialVersion, FileClipboardStatus expectedCut, ClipboardWriteResult expectedText)
+    {
+        var clock = new ManualTimeProvider();
+        using var native = new FileNative { Version = initialVersion };
+        var clipboard = new WindowsFileClipboard(native, clock);
+        using var session = new NavigationSession(@"C:\work", (_, _) => new DirectoryListing([new("file", false)]));
+        await session.StartAsync(action => action(), () => { });
+        var selection = FileOperationWorkflow.PlanClipboard(session, FileOperationKind.Move)!.Prepare();
+        using var prepStarted = new ManualResetEventSlim();
+        using var releasePrep = new ManualResetEventSlim();
+        var ops = new GatedCopyOperations(prepStarted, releasePrep)
+        {
+            OnGetIdentity = () =>
+            {
+                prepStarted.Set();
+                releasePrep.Wait(TimeSpan.FromSeconds(5));
+                clock.Advance(TimeSpan.FromMilliseconds(320));
+            }
+        };
+        var transfers = new ClipboardTransfers(clipboard, ops);
+        var outcome = new TaskCompletionSource<ClipboardCopyOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var runner = new ClipboardCopyRunner(clipboard.TextWriter, action => action(), outcome.SetResult,
+            timeProvider: clock, busyTimeout: TimeSpan.FromMilliseconds(240));
+        var cutVersion = clipboard.Version;
+        var cutDone = new TaskCompletionSource<FileClipboardResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.Queue.Enqueue(
+            token => transfers.Publish(selection, cutVersion, token, runner.Queue.RunClipboard),
+            cutDone.SetResult,
+            new(FileClipboardStatus.Unavailable),
+            result => result.Snapshot);
+
+        prepStarted.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        runner.Enqueue(new(ClipboardCopyKind.FullPath, @"C:\work\file"));
+        // External application writes new text after both Twyx commands were queued.
+        native.Version++;
+        var externalBytes = System.Text.Encoding.Unicode.GetBytes("external\0");
+        native.Blocks.Clear();
+        native.Blocks[13u] = externalBytes;
+        var emptiesBefore = native.Empties;
+        releasePrep.Set();
+
+        (await cutDone.Task.WaitAsync(TimeSpan.FromSeconds(5))).Status.Should().Be(expectedCut);
+        (await outcome.Task.WaitAsync(TimeSpan.FromSeconds(5))).Result.Should().Be(expectedText);
+        native.Empties.Should().Be(emptiesBefore);
+        native.Blocks[13u].Should().Equal(externalBytes);
+    }
+
     private sealed class FileNative : IWindowsClipboardNative, IDisposable
     {
         public const uint Effect = 0xc123;
@@ -1028,6 +1079,7 @@ public class ClipboardCopyTerminalTests
         public Action<TimeSpan>? Delay { get; init; }
         public uint Version { get; set; } = 1;
         public int Opens { get; private set; }
+        public int Empties { get; private set; }
         public int Closes { get; private set; }
         public bool IsSupported => true;
         public uint RegisterClipboardFormat(string format) => format == "Preferred DropEffect" ? Effect : 0;
@@ -1049,7 +1101,7 @@ public class ClipboardCopyTerminalTests
         public bool DestroyOwnerWindow(nint hwnd) => true;
         public bool OpenClipboard(nint hwndOwner) { Opens++; return Delay is null; }
         public bool CloseClipboard() { Closes++; return true; }
-        public bool EmptyClipboard() { Version++; Blocks.Clear(); return true; }
+        public bool EmptyClipboard() { Empties++; Version++; Blocks.Clear(); return true; }
         public bool IsClipboardEmpty() => Blocks.Count == 0;
         public nint SetClipboardData(uint format, nint handle)
         {

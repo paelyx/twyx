@@ -37,13 +37,14 @@ public static class BatchMarkReconciler
         IReadOnlySet<long> clearedIds, IReadOnlySet<string> invalidated)
     {
         var source = snapshot.SourcePane;
+        var keys = invalidated.Count == 0 ? invalidated : PaneMarks.BuildInvalidationKeys(invalidated);
         var changed = false;
         foreach (var pane in session.EnumerateOpenPanes())
         {
             if (ReferenceEquals(pane, source))
                 changed |= pane.ClearMarksByIds(clearedIds);
             else
-                changed |= pane.ReconcileInvalidatedPaths(invalidated, snapshot.Anchor.MarkLimitFor(pane));
+                changed |= pane.ReconcileInvalidatedPaths(keys, snapshot.Anchor.MarkLimitFor(pane));
         }
 
         return changed;

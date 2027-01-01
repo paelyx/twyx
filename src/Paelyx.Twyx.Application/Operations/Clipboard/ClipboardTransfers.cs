@@ -1,5 +1,6 @@
 using Paelyx.Twyx.Application.Navigation.Refresh;
 using Paelyx.Twyx.Application.Operations.Batch;
+using Paelyx.Twyx.Application.Paths;
 
 namespace Paelyx.Twyx.Application.Operations.Clipboard;
 
@@ -86,6 +87,7 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
         var sources = new BatchEffectiveTarget[paths.Count];
         var issues = new List<BatchValidationIssue>();
         var invalidated = new HashSet<string>(StringComparer.Ordinal);
+        var failedPaths = new HashSet<string>(StringComparer.Ordinal);
         for (var index = 0; index < paths.Count; index++)
         {
             token.ThrowIfCancellationRequested();
@@ -101,18 +103,21 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
                 };
                 if (type == PathProbeKind.Missing)
                     invalidated.Add(path);
+                failedPaths.Add(path);
                 issues.Add(new(BatchConflictKind.TargetConflict, error, path));
             }
             else if (retry is not null && retry.Sources[path].IsDirectory != (type == PathProbeKind.Directory))
             {
                 invalidated.Add(path);
+                failedPaths.Add(path);
                 issues.Add(new(BatchConflictKind.TargetConflict, FileOperationErrorCode.VerificationMismatch, path));
             }
             sources[index] = new(path, type == PathProbeKind.Directory, []);
         }
 
         BatchOperationPlanner.Sort(sources, item => item.SourcePath, token);
-        var targets = BatchOperationPlanner.DeduplicateTargets(sources, token);
+        var targets = CollapseCaseVariantDescendants(
+            BatchOperationPlanner.DeduplicateTargets(sources, token), failedPaths, issues, token);
         var batch = new BatchOperationSnapshot(data.Kind, null, null, destination.Anchor, [], targets, destination.Path);
         var validation = issues.Count == 0
             ? BatchTransferValidator.Validate(batch, destination.Path, operations, token)
@@ -124,6 +129,122 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
         {
             CutMarkLimits = retry?.MarkLimits
         };
+    }
+
+    private IReadOnlyList<BatchEffectiveTarget> CollapseCaseVariantDescendants(
+        IReadOnlyList<BatchEffectiveTarget> targets,
+        HashSet<string> failedPaths,
+        List<BatchValidationIssue> issues,
+        CancellationToken token)
+    {
+        if (targets.Count <= 1)
+            return targets;
+
+        Dictionary<string, List<int>>? folded = null;
+        for (var i = 0; i < targets.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var target = targets[i];
+            if (!target.IsDirectory || failedPaths.Contains(target.SourcePath))
+                continue;
+
+            var key = PathComparison.NormalizeDriveKey(target.SourcePath);
+            folded ??= new(StringComparer.OrdinalIgnoreCase);
+            if (!folded.TryGetValue(key, out var list))
+                folded[key] = list = [];
+            list.Add(i);
+        }
+
+        if (folded is null)
+            return targets;
+
+        var lookup = folded.GetAlternateLookup<ReadOnlySpan<char>>();
+        Dictionary<string, FileIdentityToken?>? identities = null;
+        HashSet<int>? dropped = null;
+
+        FileIdentityToken? GetIdentity(string dirPath)
+        {
+            identities ??= new(StringComparer.Ordinal);
+            if (identities.TryGetValue(dirPath, out var cached))
+                return cached;
+            var id = operations.GetSourceIdentity(dirPath, isDirectory: true);
+            identities[dirPath] = id;
+            return id;
+        }
+
+        for (var i = 0; i < targets.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var path = targets[i].SourcePath;
+            if (failedPaths.Contains(path))
+                continue;
+
+            var key = PathComparison.NormalizeDriveKey(path);
+            for (var parent = Path.GetDirectoryName(key.AsSpan()); !parent.IsEmpty; parent = Path.GetDirectoryName(parent))
+            {
+                if (!lookup.TryGetValue(parent, out var candidates))
+                    continue;
+
+                var parentKey = parent.ToString();
+                var hasNonExact = false;
+                foreach (var idx in candidates)
+                {
+                    if (idx == i)
+                        continue;
+                    if (!string.Equals(PathComparison.NormalizeDriveKey(targets[idx].SourcePath), parentKey, StringComparison.Ordinal))
+                    {
+                        hasNonExact = true;
+                        break;
+                    }
+                }
+
+                if (!hasNonExact)
+                    continue;
+
+                var parentId = GetIdentity(path[..parent.Length]);
+                if (parentId is null)
+                {
+                    issues.Add(new(BatchConflictKind.TargetConflict, FileOperationErrorCode.AccessDenied, path));
+                    break;
+                }
+
+                var inconclusive = false;
+                foreach (var idx in candidates)
+                {
+                    if (idx == i)
+                        continue;
+                    var dirPath = targets[idx].SourcePath;
+                    if (string.Equals(PathComparison.NormalizeDriveKey(dirPath), parentKey, StringComparison.Ordinal))
+                        continue;
+
+                    var dirId = GetIdentity(dirPath);
+                    if (dirId is null)
+                    {
+                        issues.Add(new(BatchConflictKind.TargetConflict, FileOperationErrorCode.AccessDenied, dirPath));
+                        inconclusive = true;
+                        break;
+                    }
+
+                    if (dirId == parentId)
+                    {
+                        (dropped ??= []).Add(i);
+                        break;
+                    }
+                }
+
+                if (inconclusive || dropped?.Contains(i) == true)
+                    break;
+            }
+        }
+
+        if (dropped is null)
+            return targets;
+
+        var result = new List<BatchEffectiveTarget>(targets.Count - dropped.Count);
+        for (var i = 0; i < targets.Count; i++)
+            if (!dropped.Contains(i))
+                result.Add(targets[i]);
+        return result;
     }
 
     private BatchTransferValidationResult VerifyCut(BatchTransferValidationResult validation,
@@ -187,12 +308,13 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
 
         // A cancelled or partially moved directory still denotes its remaining tree. Pin the
         // identities from the review so a retry cannot adopt a replacement at the same path.
+        var hasChanges = batch.SucceededCount > 0 || batch.PartialCount > 0;
         var remaining = new Dictionary<string, CutSource>(StringComparer.Ordinal);
         for (var i = 0; i < batch.Items.Count; i++)
         {
             var item = batch.Items[i];
             if (item.Status == BatchItemStatus.Succeeded ||
-                (batch.SucceededCount > 0 && item.Result?.SourceInvalidated == true))
+                (hasChanges && item.Result?.SourceInvalidated == true))
                 continue;
 
             var target = plan.Targets[i];
@@ -202,7 +324,7 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
 
         var limits = preview.CutMarkLimits ?? plan.Snapshot.Anchor.PaneMarkLimits;
         _retry = new(preview.Clipboard, remaining, limits);
-        if (batch.SucceededCount == 0)
+        if (!hasChanges)
             return (result, false);
 
         // Cancellation must not interrupt this bookkeeping after the filesystem has changed.

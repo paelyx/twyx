@@ -265,9 +265,10 @@ public sealed class NavigationSession : IDisposable
         if (_disposed || paths.Count == 0)
             return;
 
+        var keys = PaneMarks.BuildInvalidationKeys(paths);
         var changed = false;
         foreach (var pane in EnumerateOpenPanes())
-            changed |= pane.ReconcileInvalidatedPaths(paths, anchor.MarkLimitFor(pane));
+            changed |= pane.ReconcileInvalidatedPaths(keys, anchor.MarkLimitFor(pane));
         if (changed)
             _onChanged?.Invoke();
     }

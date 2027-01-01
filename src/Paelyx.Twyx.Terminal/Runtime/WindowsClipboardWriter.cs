@@ -10,10 +10,12 @@ internal sealed class WindowsClipboardWriter(WindowsClipboardAccess access) : IC
     public WindowsClipboardWriter(IWindowsClipboardNative? native = null, TimeProvider? timeProvider = null)
         : this(new WindowsClipboardAccess(native, timeProvider)) { }
 
-    public ClipboardWriteResult WriteText(string text, TimeSpan busyWait)
+    public uint Version => _access.Native.IsSupported ? _access.Native.GetClipboardSequenceNumber() : 0;
+
+    public ClipboardWriteResult WriteText(string text, TimeSpan busyWait, uint expectedVersion)
     {
         ArgumentNullException.ThrowIfNull(text);
-        if (!_access.Native.IsSupported)
+        if (!_access.Native.IsSupported || expectedVersion == 0)
             return ClipboardWriteResult.Unavailable;
 
         if (busyWait <= TimeSpan.Zero)
@@ -32,6 +34,11 @@ internal sealed class WindowsClipboardWriter(WindowsClipboardAccess access) : IC
             return _access.WithClipboard(start, busyWait, () =>
             {
                 var previous = _access.Native.GetClipboardSequenceNumber();
+                if (previous == 0)
+                    return ClipboardWriteResult.Unavailable;
+                if (!_access.CanPublish(expectedVersion, previous))
+                    return ClipboardWriteResult.Changed;
+
                 if (!_access.Native.EmptyClipboard() || _access.Native.SetClipboardData(CfUnicodeText, hGlobal) == IntPtr.Zero)
                     return WindowsClipboardAccess.ClassifyError(_access.Native.GetLastError());
 

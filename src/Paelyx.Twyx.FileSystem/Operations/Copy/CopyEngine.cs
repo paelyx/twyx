@@ -69,7 +69,6 @@ internal static class CopyEngine
         var copiedDirs = captureSnapshot ? new List<CopiedDirectoryRecord>(scan.Directories.Count) : null;
         var state = new CopyTransferState(
             kind,
-            displaySource,
             displayDest,
             stagingPath,
             scan.TotalBytes,
@@ -434,7 +433,6 @@ internal static class CopyEngine
 
     private sealed class CopyTransferState(
         FileOperationKind kind,
-        string displaySource,
         string displayDest,
         string stagingPath,
         long totalBytes,
@@ -446,7 +444,6 @@ internal static class CopyEngine
         List<CopiedDirectoryRecord>? copiedDirs)
     {
         public FileOperationKind Kind { get; } = kind;
-        public string DisplaySource { get; } = displaySource;
         public string DisplayDest { get; } = displayDest;
         public string StagingPath { get; } = stagingPath;
         public long TotalBytes { get; } = totalBytes;

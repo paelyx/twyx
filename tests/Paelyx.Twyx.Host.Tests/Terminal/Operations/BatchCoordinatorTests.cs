@@ -1845,6 +1845,43 @@ public class BatchCoordinatorTests
         window.IsRunning.Should().BeFalse();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Clipboard_CaseVariantFolderAndChildStaySeparateOrBlockWhenUnreadable(bool unreadable)
+    {
+        using var session = new NavigationSession(@"C:\dest", (_, _) => new DirectoryListing([]));
+        await session.StartAsync(action => action(), () => { });
+        const string folder = @"C:\src\Folder";
+        const string child = @"C:\src\folder\sample.txt";
+        var ops = new BatchStubOps
+        {
+            ProbeOverride = path => path == child ? PathProbeKind.File : PathProbeKind.Directory,
+            IdentityForSource = path => unreadable
+                ? null
+                : path == folder
+                    ? new FileIdentityToken(1, 10)
+                    : new FileIdentityToken(1, 20)
+        };
+        var clipboard = new MemoryClipboard();
+        clipboard.Publish([folder, child], FileOperationKind.Copy);
+        var transfers = new ClipboardTransfers(clipboard, ops);
+
+        var (status, preview) = await transfers.PrepareAsync(PasteDestination.Capture(session)!, default);
+
+        status.Should().Be(FileClipboardStatus.Success);
+        if (unreadable)
+        {
+            preview!.Validation.IsValid.Should().BeFalse();
+            preview.Validation.Issues.Should().Contain(issue => issue.ErrorCode == FileOperationErrorCode.AccessDenied);
+        }
+        else
+        {
+            preview!.Validation.IsValid.Should().BeTrue();
+            preview.Validation.Targets.Select(target => target.SourcePath).Should().BeEquivalentTo(folder, child);
+        }
+    }
+
     private sealed class MemoryClipboard : IFileClipboard
     {
         public uint Version => Current?.Version ?? 1;

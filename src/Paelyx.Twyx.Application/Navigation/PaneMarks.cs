@@ -112,9 +112,32 @@ internal sealed class PaneMarks
         return removed > 0;
     }
 
-    public bool RemoveInvalidatedSubtrees(IReadOnlySet<string> paths, long lastId)
+    internal static IReadOnlySet<string> BuildInvalidationKeys(IReadOnlySet<string> paths)
     {
-        if (_byExactPath.Count == 0 || paths.Count == 0)
+        if (paths.Count == 0)
+            return paths;
+
+        foreach (var path in paths)
+        {
+            var normalized = PathComparison.Normalize(path);
+            if (!ReferenceEquals(normalized, path) || !ReferenceEquals(PathComparison.NormalizeDriveKey(normalized), normalized))
+                return BuildNormalizedKeys(paths);
+        }
+
+        return paths;
+    }
+
+    internal static HashSet<string> BuildNormalizedKeys(IEnumerable<string> paths)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var path in paths)
+            keys.Add(PathComparison.NormalizeDriveKey(PathComparison.Normalize(path)));
+        return keys;
+    }
+
+    public bool RemoveInvalidatedSubtrees(IReadOnlySet<string> normalizedKeys, long lastId)
+    {
+        if (_byExactPath.Count == 0 || normalizedKeys.Count == 0)
             return false;
 
         var removed = _order.RemoveAll(path =>
@@ -122,9 +145,11 @@ internal sealed class PaneMarks
             if (_byExactPath[path].Id > lastId)
                 return false;
 
-            for (var current = path; current is not null; current = PathComparison.GetParentPath(current))
+            for (var current = PathComparison.NormalizeDriveKey(path);
+                 current is not null;
+                 current = PathComparison.GetParentPath(current))
             {
-                if (paths.Contains(current))
+                if (normalizedKeys.Contains(current))
                     return _byExactPath.Remove(path);
             }
 

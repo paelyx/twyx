@@ -460,13 +460,14 @@ public class EntryClipboardCopyTests
 
     private sealed class FakeClipboardWriter(string initial) : IClipboardWriter
     {
+        public uint Version { get; set; } = 1;
         public string CurrentText { get; private set; } = initial;
         public int WriteCount { get; private set; }
         public List<string> Writes { get; } = [];
         public List<TimeSpan> BusyWaits { get; } = [];
         public Func<string, ClipboardWriteResult>? OnWrite { get; set; }
 
-        public ClipboardWriteResult WriteText(string text, TimeSpan busyWait)
+        public ClipboardWriteResult WriteText(string text, TimeSpan busyWait, uint expectedVersion)
         {
             WriteCount++;
             Writes.Add(text);

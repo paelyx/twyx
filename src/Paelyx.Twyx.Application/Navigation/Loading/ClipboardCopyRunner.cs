@@ -16,12 +16,13 @@ public sealed class ClipboardCopyRunner(
     public bool Enqueue(ClipboardCopyRequest request)
     {
         var enqueued = Queue.CurrentClipboardTime;
+        var expectedVersion = writer.Version;
         return Queue.Enqueue(_ =>
         {
             var remaining = _timeout - (Queue.CurrentClipboardTime - enqueued);
             return remaining <= TimeSpan.Zero
                 ? ClipboardWriteResult.Busy
-                : Queue.RunClipboard(() => writer.WriteText(request.Text, remaining));
+                : Queue.RunClipboard(() => writer.WriteText(request.Text, remaining, expectedVersion));
         }, result => onCompleted(new ClipboardCopyOutcome(request.Kind, result)),
             ClipboardWriteResult.Unavailable, publication: _ => null);
     }
