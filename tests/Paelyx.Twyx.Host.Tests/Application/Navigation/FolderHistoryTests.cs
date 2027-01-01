@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Favorites;
 using Paelyx.Twyx.Application.Navigation;
@@ -29,7 +30,7 @@ public sealed class FolderHistoryTests
         history.Reset(RootA);
         history.RecordVisit(new FolderHistoryEntry(RootA, "B", true, false, 1, 0), RootB);
         history.RecordVisit(new FolderHistoryEntry(RootB, "C", true, false, 2, 1), RootC);
-        history.Count.Should().Be(3);
+        CountBackSteps(history).Should().Be(2);
 
         // Back -> Back -> Forward => B
         history.TryStep(-1, null, out var bId, out var bEntry).Should().BeTrue();
@@ -63,12 +64,12 @@ public sealed class FolderHistoryTests
 
         // Exact folder casing distinguishes different roots.
         history.RecordVisit(FolderHistoryEntry.ForPath(RootB), @"C:\a\B");
-        history.Count.Should().Be(3);
+        CountBackSteps(history).Should().Be(2);
         history.TryStep(1, null, out _, out _).Should().BeFalse();
 
         // Capacity eviction drops oldest entries when pushing past limit.
         history.RecordVisit(FolderHistoryEntry.ForPath(@"C:\a\B"), @"C:\E");
-        history.Count.Should().Be(3);
+        CountBackSteps(history).Should().Be(2);
         history.TryStep(-1, null, out var prev1, out var prev1Entry).Should().BeTrue();
         prev1Entry.Path.Should().Be(@"C:\a\B");
         history.CompleteStep(prev1, FolderHistoryEntry.ForPath(@"C:\E")).Should().BeTrue();
@@ -315,7 +316,8 @@ public sealed class FolderHistoryTests
         };
         var drives = new DriveListing([new('C', @"C:\"), new('D', @"D:\")]);
         var launcher = new FakeFileLauncher();
-        var posted = new Queue<Action>();
+        var posted = new ConcurrentQueue<Action>();
+        var drivesPublished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var session = new NavigationSession(
             RootA,
             (path, _) => fs[path],
@@ -323,7 +325,11 @@ public sealed class FolderHistoryTests
             probe: (path, _) => new(fs.ContainsKey(path) ? PathTarget.Directory : PathTarget.File),
             fileLauncher: launcher);
         session.Resize(10);
-        await session.StartAsync(posted.Enqueue, () => { });
+        await session.StartAsync(posted.Enqueue, () =>
+        {
+            if (session.DriveBar.HasLoaded)
+                drivesPublished.TrySetResult();
+        });
         Drain(posted);
 
         // Pin A so GoToTabHome can be tested later.
@@ -356,8 +362,15 @@ public sealed class FolderHistoryTests
         Drain(posted);
         session.Left.Path.Should().Be(RootA);
 
-        // Drive: A -> D:\
+        // Drive: A -> D:\ (wait for drive loader publication before confirming).
         await session.BeginDriveSelectionAsync(PaneSide.Left);
+        while (!session.DriveBar.HasLoaded)
+        {
+            if (posted.TryDequeue(out var action))
+                action();
+            else
+                await Task.Delay(5);
+        }
         Drain(posted);
         await session.ConfirmDriveLetterAsync('D');
         Drain(posted);
@@ -821,6 +834,285 @@ public sealed class FolderHistoryTests
         pending2.Complete(DirectoryListing.Failure(DirectoryReadError.AccessDenied)).Should().BeFalse();
         nav.Active.Path.Should().Be(RootC);
         nav.Execute(HistoryBack, 10).ReadRequest!.Path.Should().Be(RootA);
+    }
+
+    [Theory]
+    [InlineData(@"c:\A", @"C:\A", true)]
+    [InlineData(@"c:\A\sub", @"C:\A", true)]
+    [InlineData(@"C:\a\sub", @"C:\A", false)]
+    public void History_InvalidatesTargetAndAncestorDeletionRegardlessOfDriveCaseAndKeepsFolderCase(
+        string visitPath, string deletedPath, bool shouldInvalidate)
+    {
+        var nav = new DirectoryNavigation(visitPath);
+        nav.InitialRead.Complete(new([new("next", true)]));
+        var nextPath = Path.Combine(visitPath, "next");
+        nav.Execute(Open, 10).ReadRequest!.Complete(new([new("file.txt", false)]));
+
+        var backReq = nav.Execute(HistoryBack, 10).ReadRequest!;
+        backReq.Path.Should().Be(visitPath);
+
+        var deleteScope = new RefreshScope(new OperationRefreshPlan([@"C:\"], DeletedPath: deletedPath));
+        nav.Active.PrepareSilentRefresh(deleteScope, _ => { });
+        backReq.Complete(new([new("stale.txt", false)])).Should().BeTrue();
+
+        if (shouldInvalidate)
+        {
+            nav.Active.Path.Should().Be(nextPath);
+            nav.Active.OpenError.Should().Be(DirectoryReadError.ReadFailed);
+            nav.Execute(HistoryBack, 10).ReadRequest.Should().BeNull();
+        }
+        else
+        {
+            nav.Active.Path.Should().Be(visitPath);
+            nav.Active.OpenError.Should().BeNull();
+        }
+    }
+
+    [Fact]
+    public void History_RenameOfLeavingFolderOrSharedAncestorDuringReadUpdatesHistory()
+    {
+        // 1. Renaming leaving folder B -> NewB while Back to A is pending updates forward entry to NewB.
+        var nav = new DirectoryNavigation(RootA);
+        nav.InitialRead.Complete(new([new("B", true)]));
+        nav.Execute(Open, 10).ReadRequest!.Complete(new([new("b.txt", false)]));
+        var backA = nav.Execute(HistoryBack, 10).ReadRequest!;
+        var renameB = new RefreshScope(new OperationRefreshPlan([RootA], RenamedPath: new PathRename(RootB, @"C:\A\NewB")));
+        nav.Active.PrepareSilentRefresh(renameB, _ => { });
+        backA.Complete(new([new("NewB", true)])).Should().BeTrue();
+        nav.Active.Path.Should().Be(RootA);
+        nav.Execute(HistoryForward, 10).ReadRequest!.Path.Should().Be(@"C:\A\NewB");
+
+        // 2. Renaming shared ancestor C:\P -> C:\P2 while moving from C:\P\B to C:\P\A updates leaving entry to C:\P2\B.
+        var navShared = new DirectoryNavigation(@"C:\P\B");
+        navShared.InitialRead.Complete(new([new("b.txt", false)]));
+        var openA = navShared.Active.OpenPath(@"C:\P\A");
+        var renameParent = new RefreshScope(new OperationRefreshPlan([@"C:\"], RenamedPath: new PathRename(@"C:\P", @"C:\P2")));
+        var redirectedA = navShared.Active.PrepareSilentRefresh(renameParent, _ => { }).Should().ContainSingle().Subject;
+        redirectedA.Path.Should().Be(@"C:\P2\A");
+        redirectedA.Complete(new([new("a.txt", false)])).Should().BeTrue();
+        navShared.Active.Path.Should().Be(@"C:\P2\A");
+        navShared.Execute(HistoryBack, 10).ReadRequest!.Path.Should().Be(@"C:\P2\B");
+    }
+
+    [Fact]
+    public async Task History_RefreshAfterStartupErrorCreatesAnchorAndNormalRefreshPreservesForward()
+    {
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.Ordinal)
+        {
+            [RootA] = new([new("B", true)]),
+            [RootB] = new([new("C", true)]),
+            [RootC] = new([new("c.txt", false)])
+        };
+        var failA = true;
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(RootA, (path, _) =>
+            failA && path == RootA ? DirectoryListing.Failure(DirectoryReadError.AccessDenied) : fs[path]);
+        session.Resize(10);
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        session.Left.ReadError.Should().Be(DirectoryReadError.AccessDenied);
+        failA = false;
+        await session.RefreshPaneAsync(session.Left);
+        Drain(posted);
+        session.Left.ReadError.Should().BeNull();
+        await session.ExecuteAsync(Down); // select child B after recovery from [..]
+
+        await session.ExecuteAsync(Open); // A -> B
+        Drain(posted);
+        session.Left.Path.Should().Be(RootB);
+        await session.ExecuteAsync(Open); // B -> C
+        Drain(posted);
+        session.Left.Path.Should().Be(RootC);
+
+        // Back goes C -> B, refresh on B preserves Forward to C, Back again reaches A!
+        await session.ExecuteAsync(HistoryBack);
+        Drain(posted);
+        session.Left.Path.Should().Be(RootB);
+        await session.RefreshPaneAsync(session.Left);
+        Drain(posted);
+        await session.ExecuteAsync(HistoryForward);
+        Drain(posted);
+        session.Left.Path.Should().Be(RootC);
+
+        await session.ExecuteAsync(HistoryBack);
+        Drain(posted);
+        await session.ExecuteAsync(HistoryBack);
+        Drain(posted);
+        session.Left.Path.Should().Be(RootA);
+    }
+
+    [Fact]
+    public async Task History_QueuedResortAfterCloseTabOrDriveChangeDoesNotMutateHistory()
+    {
+        var listA = new DirectoryListing([
+            new("alpha.txt", false, SizeBytes: 10),
+            new("mid.txt", false, SizeBytes: 50),
+            new("zeta.txt", false, SizeBytes: 30)
+        ]);
+        var listB = new DirectoryListing([new("b.txt", false)]);
+        var listD = new DirectoryListing([new("d.txt", false)]);
+        var posted = new ConcurrentQueue<Action>();
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.OrdinalIgnoreCase)
+        {
+            [RootA] = listA,
+            [RootB] = listB,
+            [@"D:\"] = listD
+        };
+        var drives = new DriveListing([new('C', @"C:\"), new('D', @"D:\")]);
+
+        // 1. Control case without cancellation: re-sort resolves selected item at new sorted index.
+        using (var control = new NavigationSession(RootA, (path, _) => fs[path], probe: (_, _) => new(PathTarget.Directory)))
+        {
+            control.Resize(10);
+            await control.StartAsync(posted.Enqueue, () => { });
+            Drain(posted);
+            await control.ExecuteAsync(Down); // mid.txt (index 1 under Name Asc)
+            using (var go = control.TryBeginGoToPath()!)
+            {
+                await go.SubmitAsync(RootB, err => err.Should().BeNull());
+                Drain(posted);
+            }
+            var backTask = control.ExecuteAsync(HistoryBack);
+            // Queue finished read, then change sort to Size Desc before applying read!
+            while (posted.IsEmpty)
+                await Task.Delay(5);
+            await backTask;
+            await control.ExecuteAsync(SortBySize);
+            // Drain queued read (schedules re-sort) and then re-sort result.
+            Drain(posted);
+            await Task.Delay(50);
+            Drain(posted);
+            control.Left.Path.Should().Be(RootA);
+            control.Left.SelectedEntry!.Value.Entry.Name.Should().Be("mid.txt");
+            control.Left.Cursor.Should().Be(0); // Largest file (50 bytes) is index 0 under Size Desc!
+        }
+
+        // 2. Close tab with sibling open after re-sort is queued -> closed tab's history result is discarded.
+        using (var session = new NavigationSession(RootA, (path, _) => fs[path], readDrives: _ => drives, probe: (_, _) => new(PathTarget.Directory)))
+        {
+            session.Resize(10);
+            await session.StartAsync(posted.Enqueue, () => { });
+            Drain(posted);
+            await session.ExecuteAsync(PinTab); // Tab 1 at A
+            using (var go = session.TryBeginGoToPath()!)
+            {
+                await go.SubmitAsync(RootB, err => err.Should().BeNull());
+                Drain(posted);
+            }
+            await session.ExecuteAsync(PinTab); // Tab 2 at B
+            Drain(posted);
+            await session.ExecuteAsync(PreviousTab); // Back on Tab 1 (currently B)
+            var backTask = session.ExecuteAsync(HistoryBack);
+            await backTask;
+            await session.ExecuteAsync(SortBySize);
+            // Close Tab 1 while its HistoryBack read/re-sort is still queued; Tab 2 stays active on B.
+            await session.ExecuteAsync(CloseTab);
+            Drain(posted);
+            session.Left.Path.Should().Be(RootB);
+            await session.ExecuteAsync(HistoryBack);
+            posted.Should().BeEmpty();
+        }
+
+        // 3. Open drive while HistoryBack re-sort is queued -> drive wins and stale re-sort is discarded.
+        using (var session = new NavigationSession(RootA, (path, _) => fs[path], readDrives: _ => drives, probe: (_, _) => new(PathTarget.Directory)))
+        {
+            session.Resize(10);
+            await session.StartAsync(posted.Enqueue, () => { });
+            while (!session.DriveBar.HasLoaded)
+            {
+                if (posted.TryDequeue(out var a)) a();
+                else await Task.Delay(5);
+            }
+            Drain(posted);
+            using (var go = session.TryBeginGoToPath()!)
+            {
+                await go.SubmitAsync(RootB, err => err.Should().BeNull());
+                Drain(posted);
+            }
+            await session.ExecuteAsync(HistoryBack);
+            await session.ExecuteAsync(SortBySize);
+            await session.BeginDriveSelectionAsync(PaneSide.Left);
+            Drain(posted);
+            await session.ConfirmDriveLetterAsync('D');
+            Drain(posted);
+            session.Left.Path.Should().Be(@"D:\");
+            await session.ExecuteAsync(HistoryBack);
+            Drain(posted);
+            session.Left.Path.Should().Be(RootB);
+        }
+    }
+
+    [Fact]
+    public async Task History_UnchangedLongListRestoresExactTopInBothDirections()
+    {
+        var entries = Enumerable.Range(0, 50)
+            .Select(i => new DirectoryEntry($"item-{i:00}.txt", false))
+            .ToArray();
+        var otherEntries = Enumerable.Range(0, 50)
+            .Select(i => new DirectoryEntry($"other-{i:00}.txt", false))
+            .ToArray();
+        var fs = new Dictionary<string, DirectoryListing>(StringComparer.Ordinal)
+        {
+            [RootA] = new([.. entries]),
+            [RootB] = new([.. otherEntries])
+        };
+        var posted = new Queue<Action>();
+        using var session = new NavigationSession(RootA, (path, _) => fs[path], probe: (_, _) => new(PathTarget.Directory));
+        session.Resize(6); // [..] + 5 visible entries
+        await session.StartAsync(posted.Enqueue, () => { });
+        Drain(posted);
+
+        // Position in A at item-25 with an exact non-boundary Top.
+        for (var i = 0; i <= 25; i++)
+            await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(Up); // scroll stays pinned while moving inside viewport
+        var expectedACursor = session.Left.Cursor;
+        var expectedATop = session.Left.Top;
+        expectedATop.Should().BePositive();
+
+        using (var go = session.TryBeginGoToPath()!)
+        {
+            await go.SubmitAsync(RootB, err => err.Should().BeNull());
+            Drain(posted);
+        }
+
+        // Position in B at other-30 with an exact non-boundary Top.
+        for (var i = 0; i <= 30; i++)
+            await session.ExecuteAsync(Down);
+        await session.ExecuteAsync(Up);
+        await session.ExecuteAsync(Up);
+        var expectedBCursor = session.Left.Cursor;
+        var expectedBTop = session.Left.Top;
+        expectedBTop.Should().BePositive();
+
+        await session.ExecuteAsync(HistoryBack);
+        Drain(posted);
+        session.Left.Cursor.Should().Be(expectedACursor);
+        session.Left.Top.Should().Be(expectedATop);
+
+        await session.ExecuteAsync(HistoryForward);
+        Drain(posted);
+        session.Left.Cursor.Should().Be(expectedBCursor);
+        session.Left.Top.Should().Be(expectedBTop);
+    }
+
+    private static int CountBackSteps(FolderHistory history)
+    {
+        var steps = 0;
+        var fromId = history.CurrentVisitId;
+        while (history.TryStep(-1, fromId, out var nextId, out _))
+        {
+            steps++;
+            fromId = nextId;
+        }
+        return steps;
+    }
+
+    private static void Drain(ConcurrentQueue<Action> posted)
+    {
+        while (posted.TryDequeue(out var action))
+            action();
     }
 
     private static void Drain(Queue<Action> posted)

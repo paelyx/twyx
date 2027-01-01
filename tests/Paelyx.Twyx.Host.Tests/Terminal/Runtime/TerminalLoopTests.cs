@@ -108,7 +108,7 @@ public class TerminalLoopTests
         var bindings = TestSettings.WithKeybindings($$"""{ "historyBack": null, "historyForward": null, "clearMarks": "{{shortcut}}" }""", out var warning);
         warning.Should().BeNull();
 
-        var key = ProcessKey(KeyDown(vk, character, modifiers));
+        var key = ProcessKeyThroughPump(KeyDown(vk, character, modifiers));
 
         key.BaseLayoutKeyCode.Should().Be((KeyCode)(vk == VK.OEM_4 ? '[' : ']'));
         Resolve(key, bindings).Navigation.Should().Be(NavigationCommand.ClearMarks);
@@ -136,6 +136,28 @@ public class TerminalLoopTests
         Resolve(key, bindings).Kind.Should().Be(MainWindowResolutionKind.Unhandled);
     }
 
+    [Theory]
+    [InlineData(VK.OEM_4, '\u001b', WindowsConsole.ControlKeyState.LeftControlPressed, "Ctrl+[")]
+    [InlineData(VK.OEM_4, 'х', WindowsConsole.ControlKeyState.LeftControlPressed, "Ctrl+[")]
+    [InlineData(VK.OEM_4, '\0', WindowsConsole.ControlKeyState.LeftControlPressed, "Ctrl+[")]
+    [InlineData(VK.OEM_4, '\u001b', WindowsConsole.ControlKeyState.LeftControlPressed | WindowsConsole.ControlKeyState.ShiftPressed, "Ctrl+Shift+[")]
+    [InlineData(VK.OEM_6, '\u001d', WindowsConsole.ControlKeyState.LeftControlPressed, "Ctrl+]")]
+    [InlineData(VK.OEM_6, 'ъ', WindowsConsole.ControlKeyState.LeftControlPressed, "Ctrl+]")]
+    [InlineData(VK.OEM_6, '\0', WindowsConsole.ControlKeyState.LeftControlPressed, "Ctrl+]")]
+    [InlineData(VK.OEM_6, 'Ъ', WindowsConsole.ControlKeyState.LeftControlPressed | WindowsConsole.ControlKeyState.ShiftPressed, "Ctrl+Shift+]")]
+    public void ConsoleInput_MatchesCtrlBracketsAcrossLayoutsAndWhenCtrlLeftBracketSendsEsc(
+        VK vk, char character, WindowsConsole.ControlKeyState modifiers, string shortcut)
+    {
+        var bindings = TestSettings.WithKeybindings($$"""{ "historyBack": "{{shortcut}}", "historyForward": null }""", out var warning);
+        warning.Should().BeNull();
+
+        var key = ProcessKeyThroughPump(KeyDown(vk, character, modifiers));
+
+        key.BaseLayoutKeyCode.Should().Be((KeyCode)(vk == VK.OEM_4 ? '[' : ']'));
+        Resolve(key, bindings).Navigation.Should().Be(NavigationCommand.HistoryBack);
+        MainWindowInputResolver.TryExtractFilterText(key, out _).Should().BeFalse();
+    }
+
     [Fact]
     public void ConsoleInput_DoesNotMisinterpretAnsiOrOscPrefixesAsAltBrackets()
     {
@@ -155,6 +177,30 @@ public class TerminalLoopTests
 
         keys.Should().NotContain(k => Resolve(k, bindings).Navigation == NavigationCommand.HistoryBack);
         keys.Should().Contain(k => Resolve(k, bindings).Navigation == NavigationCommand.Up);
+    }
+
+    [Fact]
+    public void ConsoleInput_DoesNotMisinterpretOscSequenceAsAltRightBracketAndPreservesFollowingKeys()
+    {
+        var bindings = TestSettings.DefaultBindings;
+        using var cancel = new CancellationTokenSource();
+        using var ready = new AutoResetEvent(true);
+        var factory = CreateConsoleFactory(() => { });
+        using var output = factory.CreateOutput();
+        var queue = new ConcurrentQueue<InputRecord>();
+        var processor = factory.CreateInputProcessor(queue, new SystemTimeProvider());
+        var keys = new List<Key>();
+        processor.KeyDown += (_, key) => keys.Add(key);
+
+        // Complete OSC sequence: ESC ] 0 ; title BEL, followed by Down arrow and standalone physical Esc.
+        InputRecord[] batch = [.. "\e]0;title\a".Select(ch => KeyDown((VK)0, ch)), KeyDown(VK.DOWN, '\0'), KeyDown(VK.ESCAPE, '\e')];
+        ConsoleInput.Pump(ready, () => batch, () => { }, queue, cancel.Cancel, cancel.Token);
+        processor.ProcessQueue();
+
+        keys.Should().NotContain(k => Resolve(k, bindings).Navigation == NavigationCommand.HistoryBack);
+        keys.Should().NotContain(k => Resolve(k, bindings).Navigation == NavigationCommand.HistoryForward);
+        keys.Should().Contain(k => Resolve(k, bindings).Navigation == NavigationCommand.Down);
+        keys.Should().Contain(k => k.KeyCode == KeyCode.Esc);
     }
 
     [Theory]
@@ -198,6 +244,24 @@ public class TerminalLoopTests
 
     private static ConsoleComponentFactory CreateConsoleFactory(Action wake) =>
         HeadlessTerminal.Create(() => new ConsoleComponentFactory(wake, new PaneOutput(HighlightStyle.Plain)));
+
+    private static Key ProcessKeyThroughPump(InputRecord record)
+    {
+        using var cancel = new CancellationTokenSource();
+        using var ready = new AutoResetEvent(true);
+        var factory = CreateConsoleFactory(() => { });
+        using var output = factory.CreateOutput();
+        var queue = new ConcurrentQueue<InputRecord>();
+        var processor = factory.CreateInputProcessor(queue, new SystemTimeProvider());
+        var keys = new List<Key>();
+        processor.KeyDown += (_, key) => keys.Add(key);
+
+        InputRecord[] batch = [record];
+        ConsoleInput.Pump(ready, () => batch, () => { }, queue, cancel.Cancel, cancel.Token);
+        processor.ProcessQueue();
+
+        return keys.Should().ContainSingle().Which;
+    }
 
     private static Key ProcessKey(InputRecord record)
     {

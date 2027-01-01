@@ -61,10 +61,10 @@ internal sealed class ConsoleInput(IInput<InputRecord> input, Action wake) : IIn
                 foreach (var inputRecord in read().Span)
                 {
                     var record = inputRecord;
-                    // A physical Esc already has a virtual key. Let only raw ANSI
+                    // A physical Esc (or Ctrl+[ generating ESC) already has a virtual key. Let only raw ANSI
                     // sequences start the parser's escape timeout and consume more input.
                     if (record.EventType == WindowsConsole.EventType.Key &&
-                        record.KeyEvent is { bKeyDown: true, wVirtualKeyCode: VK.ESCAPE, UnicodeChar: '\e' })
+                        record.KeyEvent is { bKeyDown: true, wVirtualKeyCode: VK.ESCAPE or VK.OEM_4, UnicodeChar: '\e' })
                         record.KeyEvent.UnicodeChar = '\0';
 
                     // Windows can combine auto-repeats. Terminal.Gui dispatches once per record.

@@ -17,7 +17,6 @@ public sealed class DirectoryPane
     private readonly FolderHistory _history = new();
     private readonly DirectoryReadRequest? _sharedInitialRead;
     private DirectoryReadRequest? _interruptedInitialRead;
-    private long? _pendingHistoryVisitId;
     private bool _closed;
     private int? _lastSingleToggledRow;
     private long _lastSingleToggledMarkVersion = -1;
@@ -395,7 +394,6 @@ public sealed class DirectoryPane
 
         CancelPendingReadSort();
         _pendingReadIsInactive = null;
-        _pendingHistoryVisitId = null;
         _pendingRead = null;
 
         if (listing.Error is not null && _interruptedInitialRead is { } initial)
@@ -500,6 +498,15 @@ public sealed class DirectoryPane
         var hadHistory = _history.HasEntries;
         var previousPath = Path;
         var leavingEntry = hadHistory && listing.Error is null ? CaptureHistoryEntry() : default;
+        if (hadHistory && listing.Error is null)
+        {
+            var effectivePreviousPath = RewriteDeferredPath(previousPath);
+            if (!string.Equals(effectivePreviousPath, previousPath, StringComparison.Ordinal))
+            {
+                previousPath = effectivePreviousPath;
+                leavingEntry = leavingEntry with { Path = effectivePreviousPath };
+            }
+        }
 
         ReplaceTree(path, listing, appliedSort, clearOpenError);
 
@@ -519,6 +526,10 @@ public sealed class DirectoryPane
             {
                 _history.RecordVisit(leavingEntry, path);
             }
+            else
+            {
+                _history.SyncCurrentPath(previousPath);
+            }
         }
 
         if (restoredHistoryEntry is { } targetHistory)
@@ -537,6 +548,18 @@ public sealed class DirectoryPane
         if (incrementUserNavigationVersion)
             UserNavigationVersion++;
         FlushDeferredRefreshes(restoredTree, refreshCountAtStart);
+    }
+
+    private string RewriteDeferredPath(string path)
+    {
+        var current = path;
+        for (var i = 0; i < _deferredRefreshes.Count; i++)
+        {
+            if (_deferredRefreshes[i].Rewrites is { } rewrites && rewrites.TryRewrite(current, out var rewritten))
+                current = rewritten;
+        }
+
+        return current;
     }
 
     private void EnsureRestoredSelectionInView()
@@ -643,7 +666,6 @@ public sealed class DirectoryPane
     {
         CancelPendingReadSort();
         _pendingReadIsInactive = null;
-        _pendingHistoryVisitId = null;
         if (_pendingRead is not null && _pendingRead != _sharedInitialRead)
             _pendingRead.Cancel();
         _pendingRead = null;
@@ -875,7 +897,6 @@ public sealed class DirectoryPane
                 if (historyVisitId is long visitId)
                     _history.SyncVisitPath(visitId, redirected);
                 CancelTransition();
-                _pendingHistoryVisitId = historyVisitId;
                 _pendingRead = new DirectoryReadRequest(
                     redirected,
                     Sort,
@@ -945,9 +966,9 @@ public sealed class DirectoryPane
         }
 
         if (command == NavigationCommand.HistoryBack)
-            return NavigateHistory(-1, rows);
+            return NavigateHistory(-1);
         if (command == NavigationCommand.HistoryForward)
-            return NavigateHistory(1, rows);
+            return NavigateHistory(1);
 
         if (LoadingPath is not null)
             return null;
@@ -1359,7 +1380,11 @@ public sealed class DirectoryPane
             _lastSingleToggledRow = null;
 
         if (node == tree.Root)
+        {
             RefreshError = null;
+            if (listing.Error is null && !_history.HasEntries)
+                _history.Reset(Path);
+        }
 
         if (listing.Error is null && sortedWith != _appliedSort)
             _appliedSort = node == tree.Root && tree.Root.Children.Count == 0 ? sortedWith : null;
@@ -1704,12 +1729,13 @@ public sealed class DirectoryPane
         return OpenTarget.File(new FileLaunchRequest(selected.FullPath, selected.Entry.Name));
     }
 
-    private DirectoryReadRequest? NavigateHistory(int delta, int rows)
+    private DirectoryReadRequest? NavigateHistory(int delta)
     {
-        if (_closed || (_pendingRead is not null && _pendingHistoryVisitId is null))
+        var pendingVisitId = _pendingRead?.HistoryVisitId;
+        if (_closed || (_pendingRead is not null && pendingVisitId is null))
             return null;
 
-        if (!_history.TryStep(delta, _pendingHistoryVisitId, out var targetId, out var targetEntry))
+        if (!_history.TryStep(delta, pendingVisitId, out var targetId, out var targetEntry))
             return null;
 
         if (targetId == _history.CurrentVisitId)
@@ -1744,7 +1770,6 @@ public sealed class DirectoryPane
             HistoryVisitId = targetId
         };
         _pendingRead = request;
-        _pendingHistoryVisitId = targetId;
         ContentVersion++;
         UserNavigationVersion++;
         return request;

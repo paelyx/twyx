@@ -13,11 +13,11 @@ internal sealed class RefreshScope
         if (plan.RenamedPath is not null || plan.RenamedPaths is { Count: > 0 })
             Rewrites = new PathRewriteIndex(plan.GetAllRenames().ToArray());
         if (plan.DeletedPath is not null)
-            _deleted.Add(PathComparison.Normalize(plan.DeletedPath));
+            _deleted.Add(NormalizeKey(plan.DeletedPath));
         if (plan.DeletedPaths is not null)
         {
             foreach (var path in plan.DeletedPaths)
-                _deleted.Add(PathComparison.Normalize(path));
+                _deleted.Add(NormalizeKey(path));
         }
 
         // Index only the highest removed paths and their surviving parents.
@@ -55,7 +55,7 @@ internal sealed class RefreshScope
         if (_deleted.Count == 0)
             return null;
 
-        for (var current = PathComparison.Normalize(path); current is not null; current = PathComparison.GetParentPath(current))
+        for (var current = NormalizeKey(path); current is not null; current = PathComparison.GetParentPath(current))
         {
             if (_deleted.Contains(current))
                 return current;
@@ -63,4 +63,7 @@ internal sealed class RefreshScope
 
         return null;
     }
+
+    private static string NormalizeKey(string path) =>
+        PathComparison.NormalizeDriveKey(PathComparison.Normalize(path));
 }

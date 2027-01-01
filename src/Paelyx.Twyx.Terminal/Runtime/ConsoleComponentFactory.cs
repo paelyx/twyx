@@ -55,26 +55,20 @@ internal sealed class ConsoleComponentFactory(Action wake, PaneOutput output) : 
             var isPrintable = !char.IsControl(input.UnicodeChar) && !char.IsSurrogate(input.UnicodeChar);
             var modifiers = input.dwControlKeyState & CtrlOrAlt;
             var hasBracketBase = TryGetBracketBaseKey(input.wVirtualKeyCode, out var bracketKey);
-            if (!isPrintable)
+            if (hasBracketBase && modifiers != AltGr && (modifiers != 0 || isPrintable))
             {
-                if (hasBracketBase && modifiers != AltGr &&
-                    (modifiers & (ControlKeyState.LeftAltPressed | ControlKeyState.RightAltPressed)) != 0)
-                {
-                    return CreateBracketKey(bracketKey, input.dwControlKeyState, associatedText: "");
-                }
-
-                return windows.ToKey(record);
+                return CreateBracketKey(
+                    bracketKey,
+                    input.dwControlKeyState,
+                    isPrintable ? input.UnicodeChar.ToString() : "");
             }
+
+            if (!isPrintable)
+                return windows.ToKey(record);
 
             // Windows reports AltGr as left Ctrl + right Alt. Its character is text, not a shortcut.
             if (modifiers == AltGr)
                 return new AltGrKey(input.UnicodeChar);
-
-            if (hasBracketBase &&
-                (modifiers == 0 || (modifiers & (ControlKeyState.LeftAltPressed | ControlKeyState.RightAltPressed)) != 0))
-            {
-                return CreateBracketKey(bracketKey, input.dwControlKeyState, input.UnicodeChar.ToString());
-            }
 
             var physical = (KeyCode)input.wVirtualKeyCode;
             if (modifiers != 0)

@@ -18,7 +18,6 @@ internal sealed class FolderHistory
     }
 
     public bool HasEntries => _index >= 0;
-    public int Count => _entries.Count;
     public long? CurrentVisitId => _index >= 0 ? _entries[_index].Id : null;
     public FolderHistoryEntry? Current => _index >= 0 ? _entries[_index].Entry : null;
 
