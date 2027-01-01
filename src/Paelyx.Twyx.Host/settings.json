@@ -13,6 +13,8 @@
         "open": "Enter",
         "openInRightPane": "Ctrl+Right",
         "openInLeftPane": "Ctrl+Left",
+        "historyBack": "Alt+[",
+        "historyForward": "Alt+]",
         "parent": "Backspace",
         "expand": "Right",
         "collapse": "Left",

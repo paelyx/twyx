@@ -76,11 +76,12 @@ public static class KeyActionCatalog
 
     public static bool IsReservedForTextEditing(KeyGesture gesture)
     {
-        // Printable ASCII letters, digits, and space (unmodified or Shift-only) are text input.
+        // Printable ASCII letters, digits, brackets, and space (unmodified or Shift-only) are text input.
         if (!gesture.Ctrl && !gesture.Alt)
         {
             var code = (uint)gesture.Key;
-            if (code is >= 'A' and <= 'Z' or >= '0' and <= '9' || gesture.Key == KeyCode.Space)
+            if (code is >= 'A' and <= 'Z' or >= '0' and <= '9' ||
+                gesture.Key is (KeyCode)'[' or (KeyCode)']' or KeyCode.Space)
                 return true;
         }
 
@@ -111,7 +112,7 @@ public static class KeyActionCatalog
     {
         const InputContext PaneOrFilter = InputContext.Pane | InputContext.Filter;
 
-        var list = new List<KeyActionDescriptor>(99)
+        var list = new List<KeyActionDescriptor>(101)
         {
             // General
             new(KeyAction.ShowKeybindings, "showKeybindings", "Show keyboard shortcuts", InputContext.All, KeyHelpGroup.General, HintLabel: "Help", HintCompactLabel: "Help", HintShortLabel: "Help"),
@@ -128,6 +129,8 @@ public static class KeyActionCatalog
             new(KeyAction.Open, "open", "Open file or folder", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Open),
             new(KeyAction.OpenInRightPane, "openInRightPane", "Open folder or reveal file in right pane", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.OpenInRightPane, HintLabel: "Open right", HintCompactLabel: "→Pane", HintShortLabel: "→P"),
             new(KeyAction.OpenInLeftPane, "openInLeftPane", "Open folder or reveal file in left pane", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.OpenInLeftPane, HintLabel: "Open left", HintCompactLabel: "←Pane", HintShortLabel: "←P"),
+            new(KeyAction.HistoryBack, "historyBack", "Go back in folder history", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.HistoryBack, HintLabel: "Back", HintCompactLabel: "Back", HintShortLabel: "Bk"),
+            new(KeyAction.HistoryForward, "historyForward", "Go forward in folder history", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.HistoryForward, HintLabel: "Forward", HintCompactLabel: "Fwd", HintShortLabel: "Fw"),
             new(KeyAction.Parent, "parent", "Go to parent folder", InputContext.Pane, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Parent),
             new(KeyAction.Expand, "expand", "Expand folder branch", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Expand),
             new(KeyAction.Collapse, "collapse", "Collapse folder branch", PaneOrFilter, KeyHelpGroup.Navigation, NavigationCommand: NavigationCommand.Collapse),

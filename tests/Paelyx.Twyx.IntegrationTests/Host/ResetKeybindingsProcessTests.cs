@@ -93,6 +93,8 @@ public class ResetKeybindingsProcessTests
             kb.GetProperty("collapseAll").GetString().Should().Be("Shift+Left");
             kb.GetProperty("openInRightPane").GetString().Should().Be("Ctrl+Right");
             kb.GetProperty("openInLeftPane").GetString().Should().Be("Ctrl+Left");
+            kb.GetProperty("historyBack").GetString().Should().Be("Alt+[");
+            kb.GetProperty("historyForward").GetString().Should().Be("Alt+]");
             kb.GetProperty("newFile").GetString().Should().Be("Ctrl+N");
         }
 

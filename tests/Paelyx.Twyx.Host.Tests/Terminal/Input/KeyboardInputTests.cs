@@ -154,6 +154,30 @@ public class KeyboardInputTests
     }
 
     [Theory]
+    [InlineData((KeyCode)'[', (KeyCode)'х', NavigationCommand.HistoryBack)]
+    [InlineData((KeyCode)']', (KeyCode)'ъ', NavigationCommand.HistoryForward)]
+    public void DefaultBindings_MapAltBracketsToHistoryAcrossLayoutsAndRejectOtherModifiersAndAltGr(
+        KeyCode enKey, KeyCode ruChar, NavigationCommand expected)
+    {
+        var bindings = TestSettings.DefaultBindings;
+
+        ResolveNavigation(bindings, new Key(enKey | KeyCode.AltMask)).Should().Be(expected);
+        ResolveNavigation(bindings, new Key(ruChar | KeyCode.AltMask) { BaseLayoutKeyCode = enKey }).Should().Be(expected);
+
+        MainWindowInputResolver.Resolve(new Key(enKey | KeyCode.AltMask), bindings, EmptyCommands, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true, isFilterActive: true)
+            .Navigation.Should().Be(expected);
+        MainWindowInputResolver.Resolve(new Key(enKey | KeyCode.AltMask), bindings, EmptyCommands, hasCoordinator: true, isSelectingDrive: true, canSelectDrive: true)
+            .Navigation.Should().BeNull();
+
+        ResolveNavigation(bindings, new AltGrKey((char)enKey)).Should().BeNull();
+        ResolveNavigation(bindings, new Key(enKey)).Should().BeNull();
+        ResolveNavigation(bindings, new Key(enKey | KeyCode.ShiftMask)).Should().BeNull();
+        ResolveNavigation(bindings, new Key(enKey | KeyCode.CtrlMask)).Should().BeNull();
+        ResolveNavigation(bindings, new Key(enKey | KeyCode.CtrlMask | KeyCode.AltMask)).Should().BeNull();
+        ResolveNavigation(bindings, new Key(enKey | KeyCode.AltMask | KeyCode.ShiftMask)).Should().BeNull();
+    }
+
+    [Theory]
     [InlineData(KeyCode.D1 | KeyCode.AltMask, KeyCode.Null, PaneSide.Left)]
     [InlineData(KeyCode.D2 | KeyCode.AltMask, KeyCode.Null, PaneSide.Right)]
     [InlineData((KeyCode)'!' | KeyCode.AltMask, KeyCode.D1, PaneSide.Left)]

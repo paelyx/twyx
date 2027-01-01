@@ -67,6 +67,97 @@ public class TerminalLoopTests
     }
 
     [Theory]
+    [InlineData(ConsoleKey.Oem4, '[', WindowsConsole.ControlKeyState.NoControlKeyPressed, "[")]
+    [InlineData(ConsoleKey.Oem4, '{', WindowsConsole.ControlKeyState.ShiftPressed, "Shift+[")]
+    [InlineData(ConsoleKey.Oem4, 'х', WindowsConsole.ControlKeyState.NoControlKeyPressed, "[")]
+    [InlineData(ConsoleKey.Oem4, 'Х', WindowsConsole.ControlKeyState.ShiftPressed, "Shift+[")]
+    [InlineData(ConsoleKey.Oem6, ']', WindowsConsole.ControlKeyState.NoControlKeyPressed, "]")]
+    [InlineData(ConsoleKey.Oem6, '}', WindowsConsole.ControlKeyState.ShiftPressed, "Shift+]")]
+    [InlineData(ConsoleKey.Oem6, 'ъ', WindowsConsole.ControlKeyState.NoControlKeyPressed, "]")]
+    [InlineData(ConsoleKey.Oem6, 'Ъ', WindowsConsole.ControlKeyState.ShiftPressed, "Shift+]")]
+    public void ConsoleInput_ResolvesPhysicalBracketsAndPreservesTypedCharacter(
+        ConsoleKey physical, char character, WindowsConsole.ControlKeyState modifiers, string shortcut)
+    {
+        var bindings = TestSettings.WithKeybindings($$"""{ "historyBack": null, "historyForward": null, "clearMarks": "{{shortcut}}" }""", out var warning);
+        warning.Should().BeNull();
+        using var field = new TextField();
+
+        var key = ProcessKey(KeyDown((VK)physical, character, modifiers));
+
+        Resolve(key, bindings).Navigation.Should().Be(NavigationCommand.ClearMarks);
+        MainWindowInputResolver.TryExtractFilterText(key, out var filterText).Should().BeTrue();
+        filterText.Should().Be(character.ToString());
+        field.NewKeyDownEvent(key);
+        field.Text.Should().Be(character.ToString());
+    }
+
+    [Theory]
+    [InlineData(VK.OEM_4, '[', WindowsConsole.ControlKeyState.LeftAltPressed, "Alt+[")]
+    [InlineData(VK.OEM_4, 'х', WindowsConsole.ControlKeyState.LeftAltPressed, "Alt+[")]
+    [InlineData(VK.OEM_4, '\0', WindowsConsole.ControlKeyState.LeftAltPressed, "Alt+[")]
+    [InlineData(VK.OEM_4, '\0', WindowsConsole.ControlKeyState.RightAltPressed, "Alt+[")]
+    [InlineData(VK.OEM_4, 'Х', WindowsConsole.ControlKeyState.LeftAltPressed | WindowsConsole.ControlKeyState.ShiftPressed, "Alt+Shift+[")]
+    [InlineData(VK.OEM_6, ']', WindowsConsole.ControlKeyState.LeftAltPressed, "Alt+]")]
+    [InlineData(VK.OEM_6, 'ъ', WindowsConsole.ControlKeyState.LeftAltPressed, "Alt+]")]
+    [InlineData(VK.OEM_6, '\0', WindowsConsole.ControlKeyState.LeftAltPressed, "Alt+]")]
+    [InlineData(VK.OEM_6, '\0', WindowsConsole.ControlKeyState.RightAltPressed, "Alt+]")]
+    [InlineData(VK.OEM_6, 'Ъ', WindowsConsole.ControlKeyState.LeftAltPressed | WindowsConsole.ControlKeyState.ShiftPressed, "Alt+Shift+]")]
+    public void ConsoleInput_MatchesAltBracketsAcrossLayoutsAndEmptyUnicodeChar(
+        VK vk, char character, WindowsConsole.ControlKeyState modifiers, string shortcut)
+    {
+        var bindings = TestSettings.WithKeybindings($$"""{ "historyBack": null, "historyForward": null, "clearMarks": "{{shortcut}}" }""", out var warning);
+        warning.Should().BeNull();
+
+        var key = ProcessKey(KeyDown(vk, character, modifiers));
+
+        key.BaseLayoutKeyCode.Should().Be((KeyCode)(vk == VK.OEM_4 ? '[' : ']'));
+        Resolve(key, bindings).Navigation.Should().Be(NavigationCommand.ClearMarks);
+        MainWindowInputResolver.TryExtractFilterText(key, out _).Should().BeFalse();
+        if (character != '\0')
+            key.AssociatedText.Should().Be(character.ToString());
+    }
+
+    [Theory]
+    [InlineData(ConsoleKey.Oem4, '[')]
+    [InlineData(ConsoleKey.Oem6, ']')]
+    public void ConsoleInput_AltGrBracketTypesTextWithoutTriggeringShortcuts(ConsoleKey physical, char character)
+    {
+        const WindowsConsole.ControlKeyState altGr =
+            WindowsConsole.ControlKeyState.LeftControlPressed | WindowsConsole.ControlKeyState.RightAltPressed;
+        var bindings = TestSettings.WithKeybindings("""{ "clearMarks": ["[", "]", "Alt+[", "Alt+]", "Ctrl+Alt+[", "Ctrl+Alt+]"] }""", out _);
+        using var field = new TextField();
+
+        var key = ProcessKey(KeyDown((VK)physical, character, altGr));
+        field.NewKeyDownEvent(key);
+
+        field.Text.Should().Be(character.ToString());
+        MainWindowInputResolver.TryExtractFilterText(key, out var filterText).Should().BeTrue();
+        filterText.Should().Be(character.ToString());
+        Resolve(key, bindings).Kind.Should().Be(MainWindowResolutionKind.Unhandled);
+    }
+
+    [Fact]
+    public void ConsoleInput_DoesNotMisinterpretAnsiOrOscPrefixesAsAltBrackets()
+    {
+        var bindings = TestSettings.DefaultBindings;
+        var factory = CreateConsoleFactory(() => { });
+        using var output = factory.CreateOutput();
+        var queue = new ConcurrentQueue<InputRecord>();
+        var processor = factory.CreateInputProcessor(queue, new SystemTimeProvider());
+        var keys = new List<Key>();
+        processor.KeyDown += (_, key) => keys.Add(key);
+
+        // Raw VT ESC [ A sequence (no virtual key) should be parsed as Up arrow, not Alt+[.
+        queue.Enqueue(KeyDown((VK)0, '\e'));
+        queue.Enqueue(KeyDown((VK)0, '['));
+        queue.Enqueue(KeyDown((VK)0, 'A'));
+        processor.ProcessQueue();
+
+        keys.Should().NotContain(k => Resolve(k, bindings).Navigation == NavigationCommand.HistoryBack);
+        keys.Should().Contain(k => Resolve(k, bindings).Navigation == NavigationCommand.Up);
+    }
+
+    [Theory]
     [InlineData(ConsoleKey.Q, '@', WindowsConsole.ControlKeyState.NoControlKeyPressed)]
     [InlineData(ConsoleKey.E, '€', WindowsConsole.ControlKeyState.NumlockOn)]
     [InlineData(ConsoleKey.A, 'Ą', WindowsConsole.ControlKeyState.ShiftPressed)]

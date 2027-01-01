@@ -151,7 +151,7 @@ public readonly record struct KeyGesture(KeyCode Key, bool Ctrl = false, bool Al
         if (token.Length == 1)
         {
             var ch = char.ToUpperInvariant(token[0]);
-            if (ch is >= 'A' and <= 'Z' or >= '0' and <= '9')
+            if (ch is >= 'A' and <= 'Z' or >= '0' and <= '9' or '[' or ']')
             {
                 key = (KeyCode)ch;
                 return true;
@@ -222,7 +222,7 @@ public readonly record struct KeyGesture(KeyCode Key, bool Ctrl = false, bool Al
         KeyCode.CursorDown => "Down",
         KeyCode.CursorLeft => "Left",
         KeyCode.CursorRight => "Right",
-        _ when (uint)key is >= 'A' and <= 'Z' or >= '0' and <= '9' => ((char)(uint)key).ToString(),
+        _ when (uint)key is >= 'A' and <= 'Z' or >= '0' and <= '9' or '[' or ']' => ((char)(uint)key).ToString(),
         _ => key.ToString()
     };
 }

@@ -50,6 +50,18 @@ internal sealed class DirectoryTree
         return (owner, owner.Listing!.Entries[entryIndex].Name);
     }
 
+    public (int RootEntryIndex, DirectoryEntry Entry) LocateTopLevelEntry(int row)
+    {
+        var (owner, entryIndex) = _index.Locate(row, _root);
+        while (owner.Parent is not null)
+        {
+            entryIndex = owner.IndexInParent;
+            owner = owner.Parent;
+        }
+
+        return (entryIndex, _root.Listing!.Entries[entryIndex]);
+    }
+
     public int? FindRow(string parentPath, string entryName) =>
         _index.FindRow(_root, parentPath, entryName);
 

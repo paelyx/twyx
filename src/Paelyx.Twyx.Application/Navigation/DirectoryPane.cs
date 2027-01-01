@@ -14,8 +14,10 @@ public sealed class DirectoryPane
     private readonly PaneProjection _projection = new();
     private readonly PaneFilterState _filter = new();
     private readonly PaneMarks _marks = new();
+    private readonly FolderHistory _history = new();
     private readonly DirectoryReadRequest? _sharedInitialRead;
     private DirectoryReadRequest? _interruptedInitialRead;
+    private long? _pendingHistoryVisitId;
     private bool _closed;
     private int? _lastSingleToggledRow;
     private long _lastSingleToggledMarkVersion = -1;
@@ -388,8 +390,12 @@ public sealed class DirectoryPane
             listing = DirectoryListing.Failure(DirectoryReadError.ReadFailed);
         }
 
+        if (listing.Error is null && request.HistoryTargetInvalidated)
+            listing = DirectoryListing.Failure(DirectoryReadError.ReadFailed);
+
         CancelPendingReadSort();
         _pendingReadIsInactive = null;
+        _pendingHistoryVisitId = null;
         _pendingRead = null;
 
         if (listing.Error is not null && _interruptedInitialRead is { } initial)
@@ -404,42 +410,33 @@ public sealed class DirectoryPane
         if (listing.Error is not null && _tree is not null)
         {
             OpenError = listing.Error;
+            if (request.HistoryVisitId is long failedVisitId)
+                _history.RemoveVisit(failedVisitId);
+            else if (!_history.HasEntries && _tree.Listing.Error is null)
+                _history.Reset(Path);
             // Redirect pending reads before accepting any queued results from the old paths.
             FlushDeferredRefreshes(restoredTree: true);
             foreach (var complete in _deferredCompletions.ToArray())
                 complete();
             _deferredCompletions.Clear();
-            if (_filter.IsActive)
-            {
-                var entryRows = CurrentEntryRows();
-                if (_viewport.Cursor is int matchIndex &&
-                    !(_projection.MatchCount > 0 && _projection.IsEligible(matchIndex) && IsValidVisibleWindow(matchIndex, _projection.Count, entryRows)))
-                {
-                    _viewport.EnsureVisibleWithContext(matchIndex, _projection.Count, entryRows, _projection);
-                }
-            }
-            else if (_viewport.ParentSelected && HasParent)
-                _viewport.EnsureParentSelected();
-            else
-                _viewport.EnsureCursorInView(EffectiveEntryRows(_viewport.ContentRows, HasParent));
+            EnsureRestoredSelectionInView();
             ContentVersion++;
             EnsureTreeSortScheduled();
             return true;
         }
 
         var restoringInitialRead = _tree is null && OpenError is not null;
-        ReplaceTree(request.Path, listing, listing.Error is null ? sortedWith : Sort, clearOpenError: !restoringInitialRead);
-
-        if (selectedIndex is int index)
-        {
-            var effectiveRows = EffectiveEntryRows(_viewport.ContentRows, HasParent);
-            _viewport.MoveToAndEnsureVisible(index, EntryCount, effectiveRows);
-            if (request.SelectionTarget is { Kind: RootSelectionKind.RequiredFile })
-                HighlightWhenInactive = isInactive?.Invoke() == true;
-        }
-
-        ContentVersion++;
-        FlushDeferredRefreshes(restoredTree: restoringInitialRead, request.DeferredRefreshCountAtStart);
+        ApplyRootTransition(
+            request.Path,
+            listing,
+            listing.Error is null ? sortedWith : Sort,
+            clearOpenError: !restoringInitialRead,
+            selectedIndex,
+            shouldHighlightInactive: request.SelectionTarget is { Kind: RootSelectionKind.RequiredFile } ? isInactive : null,
+            incrementUserNavigationVersion: false,
+            restoredTree: restoringInitialRead,
+            refreshCountAtStart: request.DeferredRefreshCountAtStart,
+            historyVisitId: request.HistoryVisitId);
         return true;
     }
 
@@ -476,13 +473,157 @@ public sealed class DirectoryPane
             return;
 
         CancelTransition();
-        ReplaceTree(path, listing, Sort, clearOpenError: true);
-        if (fileIndex is int index)
-            _viewport.MoveToAndEnsureVisible(index, EntryCount, EffectiveEntryRows(_viewport.ContentRows, HasParent));
+        ApplyRootTransition(
+            path,
+            listing,
+            Sort,
+            clearOpenError: true,
+            selectedIndex: fileIndex,
+            shouldHighlightInactive: null,
+            incrementUserNavigationVersion: true,
+            restoredTree: false,
+            refreshCountAtStart: _deferredRefreshes.Count);
+    }
+
+    private void ApplyRootTransition(
+        string path,
+        DirectoryListing listing,
+        PaneSort appliedSort,
+        bool clearOpenError,
+        int? selectedIndex,
+        Func<bool>? shouldHighlightInactive,
+        bool incrementUserNavigationVersion,
+        bool restoredTree,
+        int refreshCountAtStart,
+        long? historyVisitId = null)
+    {
+        var hadHistory = _history.HasEntries;
+        var previousPath = Path;
+        var leavingEntry = hadHistory && listing.Error is null ? CaptureHistoryEntry() : default;
+
+        ReplaceTree(path, listing, appliedSort, clearOpenError);
+
+        FolderHistoryEntry? restoredHistoryEntry = null;
+        if (listing.Error is null)
+        {
+            if (historyVisitId is long visitId)
+            {
+                if (_history.CompleteStep(visitId, leavingEntry))
+                    restoredHistoryEntry = _history.Current;
+            }
+            else if (!hadHistory)
+            {
+                _history.Reset(path);
+            }
+            else if (!FolderHistory.AreSameRoot(previousPath, path))
+            {
+                _history.RecordVisit(leavingEntry, path);
+            }
+        }
+
+        if (restoredHistoryEntry is { } targetHistory)
+        {
+            RestoreHistorySelection(targetHistory, selectedIndex);
+        }
+        else if (selectedIndex is int index)
+        {
+            var effectiveRows = EffectiveEntryRows(_viewport.ContentRows, HasParent);
+            _viewport.MoveToAndEnsureVisible(index, EntryCount, effectiveRows);
+            if (shouldHighlightInactive?.Invoke() == true)
+                HighlightWhenInactive = true;
+        }
 
         ContentVersion++;
-        UserNavigationVersion++;
-        FlushDeferredRefreshes(restoredTree: false, _deferredRefreshes.Count);
+        if (incrementUserNavigationVersion)
+            UserNavigationVersion++;
+        FlushDeferredRefreshes(restoredTree, refreshCountAtStart);
+    }
+
+    private void EnsureRestoredSelectionInView()
+    {
+        if (_filter.IsActive)
+        {
+            var entryRows = CurrentEntryRows();
+            if (_viewport.Cursor is int matchIndex &&
+                !(_projection.MatchCount > 0 && _projection.IsEligible(matchIndex) && IsValidVisibleWindow(matchIndex, _projection.Count, entryRows)))
+            {
+                _viewport.EnsureVisibleWithContext(matchIndex, _projection.Count, entryRows, _projection);
+            }
+        }
+        else if (_viewport.ParentSelected && HasParent)
+        {
+            _viewport.EnsureParentSelected();
+        }
+        else
+        {
+            _viewport.EnsureCursorInView(EffectiveEntryRows(_viewport.ContentRows, HasParent));
+        }
+    }
+
+    private FolderHistoryEntry CaptureHistoryEntry()
+    {
+        if (_tree is null)
+            return FolderHistoryEntry.ForPath(Path);
+
+        if (_filter.IsActive)
+        {
+            if (_viewport.Cursor is int filteredIdx && _projection.IsEligible(filteredIdx))
+            {
+                var treeRow = _projection.ToTreeRow(filteredIdx);
+                var (rootIndex, entry) = _tree.LocateTopLevelEntry(treeRow);
+                return new FolderHistoryEntry(Path, entry.Name, entry.IsDirectory, ParentSelected: false, rootIndex, _viewport.Top);
+            }
+
+            var origin = _filter.Origin;
+            if (origin.HasValue)
+            {
+                var hasParent = !string.IsNullOrEmpty(_parentPath);
+                if (origin.ParentSelected && hasParent)
+                    return new FolderHistoryEntry(Path, null, false, ParentSelected: true, null, 0);
+
+                if (origin.FullPath is { Length: > 0 } fullPath &&
+                    _tree.FindRowByPath(fullPath, origin.IsDirectory) is int savedRow)
+                {
+                    var (rootIndex, entry) = _tree.LocateTopLevelEntry(savedRow);
+                    return new FolderHistoryEntry(Path, entry.Name, entry.IsDirectory, ParentSelected: false, rootIndex, origin.Top);
+                }
+
+                return new FolderHistoryEntry(Path, null, false, ParentSelected: false, origin.FallbackIndex, origin.Top);
+            }
+
+            return new FolderHistoryEntry(Path, null, false, ParentSelected: false, null, 0);
+        }
+
+        if (_viewport.ParentSelected)
+            return new FolderHistoryEntry(Path, null, false, ParentSelected: true, null, 0);
+
+        if (_viewport.Cursor is int row && row >= 0 && row < _tree.Count)
+        {
+            var (rootIndex, entry) = _tree.LocateTopLevelEntry(row);
+            return new FolderHistoryEntry(Path, entry.Name, entry.IsDirectory, ParentSelected: false, rootIndex, _viewport.Top);
+        }
+
+        return new FolderHistoryEntry(Path, null, false, ParentSelected: false, null, _viewport.Top);
+    }
+
+    private void RestoreHistorySelection(FolderHistoryEntry entry, int? resolvedIndex)
+    {
+        var hasParent = !string.IsNullOrEmpty(_parentPath);
+        if (EntryCount == 0)
+        {
+            _viewport.Reset(hasEntries: false, hasParent);
+            return;
+        }
+
+        if (entry.ParentSelected && hasParent)
+        {
+            _viewport.EnsureParentSelected();
+            return;
+        }
+
+        var targetIndex = resolvedIndex ?? Math.Clamp(entry.Cursor ?? 0, 0, EntryCount - 1);
+        _viewport.SetSelection(targetIndex, Math.Max(0, entry.Top));
+        _viewport.EnsureVisible(EntryCount, EffectiveEntryRows(_viewport.ContentRows, hasParent));
     }
 
     private void PreserveInitialRead()
@@ -502,6 +643,7 @@ public sealed class DirectoryPane
     {
         CancelPendingReadSort();
         _pendingReadIsInactive = null;
+        _pendingHistoryVisitId = null;
         if (_pendingRead is not null && _pendingRead != _sharedInitialRead)
             _pendingRead.Cancel();
         _pendingRead = null;
@@ -681,7 +823,11 @@ public sealed class DirectoryPane
         var oldTop = Top;
         var renames = index.Renames;
         if (index.TryRewrite(Path, out var updatedRoot))
+        {
             SetPath(updatedRoot);
+            if (_history.HasEntries)
+                _history.SyncCurrentPath(updatedRoot);
+        }
 
         _filter.RewritePaths(index);
         var changed = _tree.ApplyPathRewrites(index);
@@ -717,22 +863,27 @@ public sealed class DirectoryPane
         {
             _deferredRefreshes.Add(scope);
             _pendingRead.ObserveRefresh(scope);
-            if (_pendingRead.RequiredFileInvalidated)
+            if (_pendingRead.RequiredFileInvalidated || _pendingRead.HistoryTargetInvalidated)
                 return [];
 
             if (scope.Rewrites is { } rewrites && rewrites.TryRewrite(_pendingRead.Path, out var redirected))
             {
-                var redirectedTarget = _pendingRead.SelectionTarget is { Kind: RootSelectionKind.OptionalDirectory } optionalDir
-                    ? optionalDir
+                var redirectedTarget = _pendingRead.SelectionTarget is { Kind: RootSelectionKind.OptionalDirectory or RootSelectionKind.HistoryEntry } preservedTarget
+                    ? preservedTarget
                     : (RootSelectionTarget?)null;
+                var historyVisitId = _pendingRead.HistoryVisitId;
+                if (historyVisitId is long visitId)
+                    _history.SyncVisitPath(visitId, redirected);
                 CancelTransition();
+                _pendingHistoryVisitId = historyVisitId;
                 _pendingRead = new DirectoryReadRequest(
                     redirected,
                     Sort,
                     (req, listing, sortedWith, selectedIndex) => CompleteCore(req, listing, sortedWith, selectedIndex, isInactive: null),
                     redirectedTarget)
                 {
-                    DeferredRefreshCountAtStart = _deferredRefreshes.Count
+                    DeferredRefreshCountAtStart = _deferredRefreshes.Count,
+                    HistoryVisitId = historyVisitId
                 };
                 ContentVersion++;
                 return [_pendingRead];
@@ -792,6 +943,11 @@ public sealed class DirectoryPane
                 ChangeSort(PaneSortColumn.Size);
                 return null;
         }
+
+        if (command == NavigationCommand.HistoryBack)
+            return NavigateHistory(-1, rows);
+        if (command == NavigationCommand.HistoryForward)
+            return NavigateHistory(1, rows);
 
         if (LoadingPath is not null)
             return null;
@@ -1148,6 +1304,7 @@ public sealed class DirectoryPane
         }
 
         ReplaceTree(request.Path, listing, sortedWith, clearOpenError: true);
+        _history.SyncCurrentPath(request.Path);
         ContentVersion++;
         return true;
     }
@@ -1545,6 +1702,52 @@ public sealed class DirectoryPane
 
         OpenError = null;
         return OpenTarget.File(new FileLaunchRequest(selected.FullPath, selected.Entry.Name));
+    }
+
+    private DirectoryReadRequest? NavigateHistory(int delta, int rows)
+    {
+        if (_closed || (_pendingRead is not null && _pendingHistoryVisitId is null))
+            return null;
+
+        if (!_history.TryStep(delta, _pendingHistoryVisitId, out var targetId, out var targetEntry))
+            return null;
+
+        if (targetId == _history.CurrentVisitId)
+        {
+            CancelTransition();
+            OpenError = null;
+            FlushDeferredRefreshes(restoredTree: true);
+            foreach (var complete in _deferredCompletions.ToArray())
+                complete();
+            _deferredCompletions.Clear();
+            EnsureRestoredSelectionInView();
+            ContentVersion++;
+            UserNavigationVersion++;
+            EnsureTreeSortScheduled();
+            return null;
+        }
+
+        CancelTransition();
+        CancelPendingSort();
+        OpenError = null;
+
+        var selectionTarget = !targetEntry.ParentSelected && targetEntry.SelectedName is { Length: > 0 } name
+            ? RootSelectionTarget.HistoryEntry(name, targetEntry.SelectedIsDirectory)
+            : (RootSelectionTarget?)null;
+        var request = new DirectoryReadRequest(
+            targetEntry.Path,
+            Sort,
+            (req, listing, sortedWith, selectedIndex) => CompleteCore(req, listing, sortedWith, selectedIndex, isInactive: null),
+            selectionTarget)
+        {
+            DeferredRefreshCountAtStart = _deferredRefreshes.Count,
+            HistoryVisitId = targetId
+        };
+        _pendingRead = request;
+        _pendingHistoryVisitId = targetId;
+        ContentVersion++;
+        UserNavigationVersion++;
+        return request;
     }
 
     private DirectoryReadRequest OpenDirectory(string fullPath)

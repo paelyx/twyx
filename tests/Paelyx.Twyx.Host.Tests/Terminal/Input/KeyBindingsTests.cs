@@ -156,6 +156,71 @@ public class KeyBindingsTests
         ResolveNavigation(conflict, new Key(KeyCode.CursorLeft | KeyCode.CtrlMask)).Should().Be(NavigationCommand.OpenInLeftPane);
     }
 
+    [Fact]
+    public void FolderHistory_SupportsRemappingArraysDisableConflictsContextIsolationAndFreeAltArrows()
+    {
+        var defaults = TestSettings.DefaultBindings;
+        defaults.GetPrimaryGesture(InputContext.Pane, KeyAction.HistoryBack)!.Value.Format().Should().Be("Alt+[");
+        defaults.GetPrimaryGesture(InputContext.Pane, KeyAction.HistoryForward)!.Value.Format().Should().Be("Alt+]");
+        defaults.GetPrimaryGesture(InputContext.Filter, KeyAction.HistoryBack)!.Value.Format().Should().Be("Alt+[");
+        defaults.GetPrimaryGesture(InputContext.Filter, KeyAction.HistoryForward)!.Value.Format().Should().Be("Alt+]");
+
+        // Alt+Left and Alt+Right stay free (not bound by default and not fallbacks).
+        defaults.TryGetAction(InputContext.Pane, new Key(KeyCode.CursorLeft | KeyCode.AltMask), out _).Should().BeFalse();
+        defaults.TryGetAction(InputContext.Pane, new Key(KeyCode.CursorRight | KeyCode.AltMask), out _).Should().BeFalse();
+
+        // Context isolation: Alt+[ / Alt+] are NOT bound in DriveSelector, DialogTextField, GoToPath, or FavoritesList.
+        foreach (var context in new[] { InputContext.DriveSelector, InputContext.DialogTextField, InputContext.GoToPath, InputContext.FavoritesList })
+        {
+            defaults.TryGetAction(context, new Key((KeyCode)'[' | KeyCode.AltMask), out _).Should().BeFalse();
+            defaults.TryGetAction(context, new Key((KeyCode)']' | KeyCode.AltMask), out _).Should().BeFalse();
+        }
+
+        // Array remapping + single remap removes old triggers.
+        var remapped = TestSettings.WithKeybindings("""
+            {
+              "historyBack": ["F8", "Alt+B"],
+              "historyForward": "F9"
+            }
+            """, out var remapWarning);
+        remapWarning.Should().BeNull();
+        ResolveNavigation(remapped, new Key((KeyCode)'[' | KeyCode.AltMask)).Should().BeNull();
+        ResolveNavigation(remapped, new Key((KeyCode)']' | KeyCode.AltMask)).Should().BeNull();
+        ResolveNavigation(remapped, new Key(KeyCode.F8)).Should().Be(NavigationCommand.HistoryBack);
+        ResolveNavigation(remapped, new Key(KeyCode.B | KeyCode.AltMask)).Should().Be(NavigationCommand.HistoryBack);
+        ResolveNavigation(remapped, new Key(KeyCode.F9)).Should().Be(NavigationCommand.HistoryForward);
+
+        // Disable individually with null.
+        var backDisabled = TestSettings.WithKeybindings("""{ "historyBack": null }""", out var backWarn);
+        backWarn.Should().BeNull();
+        backDisabled.GetGestures(InputContext.Pane, KeyAction.HistoryBack).Should().BeEmpty();
+        backDisabled.GetPrimaryGesture(InputContext.Pane, KeyAction.HistoryForward)!.Value.Format().Should().Be("Alt+]");
+
+        var fwdDisabled = TestSettings.WithKeybindings("""{ "historyForward": null }""", out var fwdWarn);
+        fwdWarn.Should().BeNull();
+        fwdDisabled.GetGestures(InputContext.Pane, KeyAction.HistoryForward).Should().BeEmpty();
+        fwdDisabled.GetPrimaryGesture(InputContext.Pane, KeyAction.HistoryBack)!.Value.Format().Should().Be("Alt+[");
+
+        // Explicit binding wins over inherited default with warning.
+        var inheritedConflict = TestSettings.WithKeybindings("""{ "refresh": "Alt+[" }""", out var inhWarn);
+        inhWarn.Should().NotBeNull();
+        inhWarn!.Reason.Should().Contain("historyBack").And.Contain("refresh");
+        ResolveNavigation(inheritedConflict, new Key((KeyCode)'[' | KeyCode.AltMask)).Should().Be(NavigationCommand.Refresh);
+
+        // Two explicit bindings on same key disable that key in overlapping contexts.
+        var explicitConflict = TestSettings.WithKeybindings("""{ "historyBack": "F8", "historyForward": "F8" }""", out var expWarn);
+        expWarn.Should().NotBeNull();
+        expWarn!.Reason.Should().Contain("historyBack").And.Contain("historyForward");
+        explicitConflict.GetGestures(InputContext.Pane, KeyAction.HistoryBack).Should().BeEmpty();
+        explicitConflict.GetGestures(InputContext.Pane, KeyAction.HistoryForward).Should().BeEmpty();
+
+        // Duplicate literal bracket entries in array are rejected.
+        var dup = TestSettings.WithKeybindings("""{ "historyBack": ["Alt+[", "alt+["] }""", out var dupWarn);
+        dupWarn.Should().NotBeNull();
+        dupWarn!.Reason.Should().Contain("Duplicate");
+        dup.GetGestures(InputContext.Pane, KeyAction.HistoryBack).Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData(KeyCode.L, KeyCode.Null, false, false)]
     [InlineData((KeyCode)'д', (KeyCode)'l', true, false)]
@@ -187,10 +252,30 @@ public class KeyBindingsTests
     [InlineData("return", "Enter")]
     [InlineData("pgup", "PageUp")]
     [InlineData("pgdn", "PageDown")]
+    [InlineData("[", "[")]
+    [InlineData("]", "]")]
+    [InlineData("alt+[", "Alt+[")]
+    [InlineData("ALT+]", "Alt+]")]
+    [InlineData("shift+alt+[", "Alt+Shift+[")]
     public void TryParse_NormalizesCaseModifierOrderAndSynonyms(string input, string expectedFormatted)
     {
         KeyGesture.TryParse(input, out var gesture, out var error).Should().BeTrue(error);
-        gesture.Format().Should().Be(expectedFormatted);
+        var formatted = gesture.Format();
+        formatted.Should().Be(expectedFormatted);
+        KeyGesture.TryParse(formatted, out var roundTripped, out var roundTripError).Should().BeTrue(roundTripError);
+        roundTripped.Should().Be(gesture);
+    }
+
+    [Fact]
+    public void IsReservedForTextEditing_ProtectsUnmodifiedAndShiftBracketsButAllowsAltBrackets()
+    {
+        KeyActionCatalog.IsReservedForTextEditing(new KeyGesture((KeyCode)'[')).Should().BeTrue();
+        KeyActionCatalog.IsReservedForTextEditing(new KeyGesture((KeyCode)']')).Should().BeTrue();
+        KeyActionCatalog.IsReservedForTextEditing(new KeyGesture((KeyCode)'[', Shift: true)).Should().BeTrue();
+        KeyActionCatalog.IsReservedForTextEditing(new KeyGesture((KeyCode)']', Shift: true)).Should().BeTrue();
+        KeyActionCatalog.IsReservedForTextEditing(new KeyGesture((KeyCode)'[', Alt: true)).Should().BeFalse();
+        KeyActionCatalog.IsReservedForTextEditing(new KeyGesture((KeyCode)']', Alt: true)).Should().BeFalse();
+        KeyActionCatalog.IsReservedForTextEditing(new KeyGesture((KeyCode)'[', Ctrl: true)).Should().BeFalse();
     }
 
     [Fact]

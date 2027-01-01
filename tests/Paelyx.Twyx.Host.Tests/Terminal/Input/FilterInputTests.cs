@@ -295,4 +295,41 @@ public sealed class FilterInputTests
             isFilterActive: true, typeToFilter: true);
         selectorZero.Kind.Should().Be(MainWindowResolutionKind.Swallowed);
     }
+
+    [Fact]
+    public void Resolve_BracketsTypeInFilterWhileAltBracketsDispatchHistory()
+    {
+        var bindings = TestSettings.DefaultBindings;
+
+        foreach (var (vk, ch, shift) in new[]
+        {
+            ((KeyCode)'[', "[", false),
+            ((KeyCode)']', "]", false),
+            ((KeyCode)'[', "{", true),
+            ((KeyCode)']', "}", true),
+            ((KeyCode)'[', "х", false),
+            ((KeyCode)']', "ъ", false),
+            ((KeyCode)'[', "Х", true),
+            ((KeyCode)']', "Ъ", true)
+        })
+        {
+            var key = new Key(vk | (shift ? KeyCode.ShiftMask : KeyCode.Null))
+            {
+                BaseLayoutKeyCode = vk,
+                AssociatedText = ch
+            };
+            var res = MainWindowInputResolver.Resolve(
+                key, bindings, AllCommands, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true,
+                isFilterActive: true, typeToFilter: true);
+            res.Kind.Should().Be(MainWindowResolutionKind.FilterText);
+            res.FilterText.Should().Be(ch);
+        }
+
+        var altBack = new Key((KeyCode)'[' | KeyCode.AltMask) { BaseLayoutKeyCode = (KeyCode)'[', AssociatedText = "х" };
+        var altFwd = new Key((KeyCode)']' | KeyCode.AltMask) { BaseLayoutKeyCode = (KeyCode)']', AssociatedText = "ъ" };
+        MainWindowInputResolver.Resolve(altBack, bindings, AllCommands, true, false, true, isFilterActive: true, typeToFilter: true)
+            .Navigation.Should().Be(NavigationCommand.HistoryBack);
+        MainWindowInputResolver.Resolve(altFwd, bindings, AllCommands, true, false, true, isFilterActive: true, typeToFilter: true)
+            .Navigation.Should().Be(NavigationCommand.HistoryForward);
+    }
 }

@@ -1181,9 +1181,10 @@ public sealed class PaneFilterTests
         {
             var pane = nav.Left;
             var uniqueName = $"marked-{Guid.NewGuid():N}.txt";
-            pane.OpenPath(Path.Combine(RootPath, "sub")).Complete(new([new(uniqueName, false)]));
+            // Put another entry first so folder history remembers the cursor row, not the cached mark name under test.
+            pane.OpenPath(Path.Combine(RootPath, "sub")).Complete(new([new("anchor.txt", false), new(uniqueName, false)]));
             nav.Execute(MarkAll, 10);
-            pane.MarkCount.Should().Be(1);
+            pane.MarkCount.Should().Be(2);
             pane.HiddenMarkCount.Should().Be(0);
 
             pane.OpenPath(RootPath).Complete(new([new("other.txt", false)]));
