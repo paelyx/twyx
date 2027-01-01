@@ -34,7 +34,7 @@ public static class BatchMarkReconciler
     }
 
     private static bool ClearInvalidated(NavigationSession session, BatchOperationSnapshot snapshot,
-        IReadOnlySet<long> clearedIds, IReadOnlySet<string> invalidated)
+        IReadOnlySet<long> clearedIds, HashSet<string> invalidated)
     {
         var source = snapshot.SourcePane;
         var keys = invalidated.Count == 0 ? invalidated : PaneMarks.BuildInvalidationKeys(invalidated);
