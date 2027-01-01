@@ -111,7 +111,7 @@ Each property under `keybindings` replaces that action's complete binding across
   Short hints use the first active shortcut. Help lists active shortcuts. There are no multi-step sequences.
 - Join one key and optional modifiers `Ctrl` (or `Control`), `Alt`, `Shift` with `+`, as in `Ctrl+Shift+A`.
   Tokens ignore case. Each modifier may appear once. Duplicate equivalents such as `Del` and `Delete` invalidate an array.
-- Keys are `A`–`Z`, `0`–`9`, `F1`–`F12`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp` (`PgUp`),
+- Keys are `A`–`Z`, `0`–`9`, `[`, `]`, `F1`–`F12`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PageUp` (`PgUp`),
   `PageDown` (`PgDn`), `Insert` (`Ins`), `Del` (`Delete`), `Backspace`, `Enter` (`Return`), `Tab`, `Space` and `Esc` (`Escape`).
 - Commands use physical keys across keyboard layouts. Typed text follows the current layout. AltGr text stays text.
   In text fields and Go to path, Twyx skips bindings reserved for typing or native editing and warns.
@@ -151,6 +151,8 @@ Reusing `Ctrl+N` to create a file in a pane and scroll down in a dialog list wor
 | `Enter` | `open` | Enter a folder, follow [..] or run the Windows default action for a file |
 | `Ctrl+Right` | `openInRightPane` | From the left pane, open the focused folder or reveal the focused file (without launching) in the right pane, keeping focus |
 | `Ctrl+Left` | `openInLeftPane` | From the right pane, open the focused folder or reveal the focused file (without launching) in the left pane, keeping focus |
+| `Alt+[` | `historyBack` | Go back in the active tab's session folder history |
+| `Alt+]` | `historyForward` | Go forward in the active tab's session folder history |
 | `Right` | `expand` | Expand a folder inline. On a matching folder this clears the filter. |
 | `Left` | `collapse` | Collapse a branch. Bound but inactive while filtering. |
 | `Shift+Left` | `collapseAll` | Collapse all expanded branches and clear the filter if any collapse |
@@ -189,6 +191,22 @@ Reusing `Ctrl+N` to create a file in a pane and scroll down in a dialog list wor
 Repeat a sort command to reverse its direction. Copy, move and both deletion commands target **all marks in the active
 pane**, including hidden marks. With no marks they target the focused item. Keep the two deletion actions distinct.
 Opening an executable or script may run it.
+
+Each pane tab keeps its own session-only folder history (up to 100 visits including the current folder,
+not saved to `tabs.json`). Going back or forward restores the saved selection and scroll position. An unavailable
+visit shows the pane error, leaves the current view intact, and removes only that failed entry so the next
+press skips past it. To remap history without resetting other settings, add or edit only `historyBack` and
+`historyForward` inside `keybindings` and restart Twyx:
+
+```json
+{
+    "schemaVersion": 1,
+    "keybindings": {
+        "historyBack": ["F8", "Alt+B"],
+        "historyForward": "F9"
+    }
+}
+```
 
 On normal exit, Twyx saves changed pins in `tabs.json` beside the active `settings.json`. In portable mode,
 keep both files when upgrading. Each side restores its own ordered list of labels and home paths, including duplicates.

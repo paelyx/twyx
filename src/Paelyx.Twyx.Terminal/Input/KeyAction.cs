@@ -17,6 +17,8 @@ public enum KeyAction
     Open,
     OpenInRightPane,
     OpenInLeftPane,
+    HistoryBack,
+    HistoryForward,
     Parent,
     Expand,
     Collapse,

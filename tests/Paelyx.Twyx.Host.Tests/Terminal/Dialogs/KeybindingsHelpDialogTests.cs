@@ -621,6 +621,53 @@ public class KeybindingsHelpDialogTests
         openRightLine.Should().Contain("Ctrl+Right").And.Contain("Open folder or reveal file in right pane");
         var openLeftLine = entries.Where(e => e.Action == KeyAction.OpenInLeftPane).Should().ContainSingle().Which.Text;
         openLeftLine.Should().Contain("Ctrl+Left").And.Contain("Open folder or reveal file in left pane");
+        var backLine = entries.Where(e => e.Action == KeyAction.HistoryBack).Should().ContainSingle().Which.Text;
+        backLine.Should().Contain("Alt+[").And.Contain("Go back in folder history");
+        var fwdLine = entries.Where(e => e.Action == KeyAction.HistoryForward).Should().ContainSingle().Which.Text;
+        fwdLine.Should().Contain("Alt+]").And.Contain("Go forward in folder history");
+
+        // External file remapping shows all active variants in F1 and omits individually disabled actions
+        var temp = Directory.CreateTempSubdirectory("twyx-history-cfg-");
+        try
+        {
+            var settingsPath = Path.Combine(temp.FullName, "settings.json");
+            var env = SettingsPathEnvironment.ForTest(temp.FullName, temp.FullName, temp.FullName);
+
+            File.WriteAllText(settingsPath, """
+                {
+                  "schemaVersion": 1,
+                  "keybindings": {
+                    "historyBack": ["F8", "Alt+B"],
+                    "historyForward": "F9"
+                  }
+                }
+                """);
+            var remapped = SettingsLoader.LoadWithConfigDirectory(env).Settings;
+            remapped.Warning.Should().BeNull();
+            var remappedEntries = KeybindingsHelpFormatter.BuildEntries(remapped.KeyBindings, AllCommands, innerWidth: 90);
+            remappedEntries.Where(e => e.Action == KeyAction.HistoryBack).Should().ContainSingle().Which.Text
+                .Should().Contain("F8, Alt+B").And.NotContain("Alt+[");
+            remappedEntries.Where(e => e.Action == KeyAction.HistoryForward).Should().ContainSingle().Which.Text
+                .Should().Contain("F9").And.NotContain("Alt+]");
+
+            File.WriteAllText(settingsPath, """{ "schemaVersion": 1, "keybindings": { "historyBack": null } }""");
+            var noBack = SettingsLoader.LoadWithConfigDirectory(env).Settings;
+            noBack.Warning.Should().BeNull();
+            var noBackEntries = KeybindingsHelpFormatter.BuildEntries(noBack.KeyBindings, AllCommands, innerWidth: 90);
+            noBackEntries.Should().NotContain(e => e.Action == KeyAction.HistoryBack);
+            noBackEntries.Should().ContainSingle(e => e.Action == KeyAction.HistoryForward);
+
+            File.WriteAllText(settingsPath, """{ "schemaVersion": 1, "keybindings": { "historyForward": null } }""");
+            var noFwd = SettingsLoader.LoadWithConfigDirectory(env).Settings;
+            noFwd.Warning.Should().BeNull();
+            var noFwdEntries = KeybindingsHelpFormatter.BuildEntries(noFwd.KeyBindings, AllCommands, innerWidth: 90);
+            noFwdEntries.Should().ContainSingle(e => e.Action == KeyAction.HistoryBack);
+            noFwdEntries.Should().NotContain(e => e.Action == KeyAction.HistoryForward);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
 
         // Legacy explicit Insert binding appears on ToggleMarkAndAdvance while ToggleMarkAndRetreat inherits Shift+Up
         var legacySettings = SettingsLoader.Parse("""

@@ -33,10 +33,15 @@ internal sealed class DirectoryReadRequest
 
     // The pane can defer refreshes across several requests, including a retry after recreation.
     public int DeferredRefreshCountAtStart { get; init; }
+    public long? HistoryVisitId { get; init; }
     public bool RequiredFileInvalidated { get; private set; }
+    public bool HistoryTargetInvalidated { get; private set; }
 
     public void ObserveRefresh(RefreshScope scope)
     {
+        if (HistoryVisitId is not null && !HistoryTargetInvalidated)
+            HistoryTargetInvalidated = scope.FindDeletedAncestor(Path) is not null;
+
         if (RequiredFileInvalidated || SelectionTarget is not { Kind: RootSelectionKind.RequiredFile } file)
             return;
 

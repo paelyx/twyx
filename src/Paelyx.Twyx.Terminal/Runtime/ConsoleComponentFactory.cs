@@ -52,11 +52,21 @@ internal sealed class ConsoleComponentFactory(Action wake, PaneOutput output) : 
                 record.KeyEvent.UnicodeChar = '\e';
 
             var input = record.KeyEvent;
-            if (char.IsControl(input.UnicodeChar) || char.IsSurrogate(input.UnicodeChar))
+            var isPrintable = !char.IsControl(input.UnicodeChar) && !char.IsSurrogate(input.UnicodeChar);
+            var modifiers = input.dwControlKeyState & CtrlOrAlt;
+            var hasBracketBase = TryGetBracketBaseKey(input.wVirtualKeyCode, out var bracketKey);
+            if (hasBracketBase && modifiers != AltGr && (modifiers != 0 || isPrintable))
+            {
+                return CreateBracketKey(
+                    bracketKey,
+                    input.dwControlKeyState,
+                    isPrintable ? input.UnicodeChar.ToString() : "");
+            }
+
+            if (!isPrintable)
                 return windows.ToKey(record);
 
             // Windows reports AltGr as left Ctrl + right Alt. Its character is text, not a shortcut.
-            var modifiers = input.dwControlKeyState & CtrlOrAlt;
             if (modifiers == AltGr)
                 return new AltGrKey(input.UnicodeChar);
 
@@ -86,6 +96,29 @@ internal sealed class ConsoleComponentFactory(Action wake, PaneOutput output) : 
             }
 
             return converted;
+        }
+
+        private static bool TryGetBracketBaseKey(VK virtualKey, out KeyCode key)
+        {
+            key = virtualKey switch
+            {
+                VK.OEM_4 => (KeyCode)'[',
+                VK.OEM_6 => (KeyCode)']',
+                _ => KeyCode.Null
+            };
+            return key != KeyCode.Null;
+        }
+
+        private static Key CreateBracketKey(KeyCode bracketKey, ControlKeyState state, string associatedText)
+        {
+            var ctrl = (state & (ControlKeyState.LeftControlPressed | ControlKeyState.RightControlPressed)) != 0 ? KeyCode.CtrlMask : KeyCode.Null;
+            var alt = (state & (ControlKeyState.LeftAltPressed | ControlKeyState.RightAltPressed)) != 0 ? KeyCode.AltMask : KeyCode.Null;
+            var shift = (state & ControlKeyState.ShiftPressed) != 0 ? KeyCode.ShiftMask : KeyCode.Null;
+            return new Key(bracketKey | ctrl | alt | shift)
+            {
+                BaseLayoutKeyCode = bracketKey,
+                AssociatedText = associatedText
+            };
         }
 
         private static bool IsOemKey(VK virtualKey) =>

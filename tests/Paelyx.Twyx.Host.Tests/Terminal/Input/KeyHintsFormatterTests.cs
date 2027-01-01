@@ -33,7 +33,7 @@ public class KeyHintsFormatterTests
     [Fact]
     public void Format_ShowsHelpMarkAndSortOnWideWindowAndPrioritizesOperationsOn80Columns()
     {
-        var fullWide = Format(TestSettings.DefaultBindings, AllBarCommands, 420);
+        var fullWide = Format(TestSettings.DefaultBindings, AllBarCommands, 440);
         fullWide.Should().Contain("Ctrl+N New file");
         fullWide.Should().Contain("Space Mark");
         fullWide.Should().Contain("F1 Help");
@@ -50,9 +50,11 @@ public class KeyHintsFormatterTests
         fullWide.Should().Contain("Alt+W Close tab");
         fullWide.Should().Contain("Ctrl+Right Open right");
         fullWide.Should().Contain("Ctrl+Left Open left");
-        TerminalText.MeasureColumns(fullWide).Should().BeLessThanOrEqualTo(420);
+        fullWide.Should().Contain("Alt+[ Back");
+        fullWide.Should().Contain("Alt+] Forward");
+        TerminalText.MeasureColumns(fullWide).Should().BeLessThanOrEqualTo(440);
 
-        var medium = Format(TestSettings.DefaultBindings, AllBarCommands, 340);
+        var medium = Format(TestSettings.DefaultBindings, AllBarCommands, 360);
         medium.Should().Contain("Ctrl+N File");
         medium.Should().Contain("Space Mark");
         medium.Should().Contain("F1 Help");
@@ -61,7 +63,9 @@ public class KeyHintsFormatterTests
         medium.Should().Contain("Alt+N Name");
         medium.Should().Contain("Ctrl+Right →Pane");
         medium.Should().Contain("Ctrl+Left ←Pane");
-        TerminalText.MeasureColumns(medium).Should().BeLessThanOrEqualTo(340);
+        medium.Should().Contain("Alt+[ Back");
+        medium.Should().Contain("Alt+] Fwd");
+        TerminalText.MeasureColumns(medium).Should().BeLessThanOrEqualTo(360);
 
         var compact80 = Format(TestSettings.DefaultBindings, AllBarCommands, 80);
         compact80.Should().Be(" F2 Ren F5 Cp F6 Mv F7 Folder Del Rec Shift+Del Del Ctrl+N File Ctrl+L Path");
@@ -69,15 +73,15 @@ public class KeyHintsFormatterTests
     }
 
     [Theory]
-    [InlineData("\"F9\"", " F9 Go to path   Space Mark   F1 Help   Shift+Down Mark down   Shift+Up Mark up   Alt+N Sort name   Alt+T Sort type   Alt+D Sort date   Alt+S Sort size   Alt+P Pin tab   Ctrl+Alt+Left Prev tab   Ctrl+Alt+Right Next tab   Alt+Home Tab home   Alt+W Close tab   Ctrl+Right Open right   Ctrl+Left Open left")]
-    [InlineData("null", " Space Mark   F1 Help   Shift+Down Mark down   Shift+Up Mark up   Alt+N Sort name   Alt+T Sort type   Alt+D Sort date   Alt+S Sort size   Alt+P Pin tab   Ctrl+Alt+Left Prev tab   Ctrl+Alt+Right Next tab   Alt+Home Tab home   Alt+W Close tab   Ctrl+Right Open right   Ctrl+Left Open left")]
+    [InlineData("\"F9\"", " F9 Go to path   Space Mark   F1 Help   Shift+Down Mark down   Shift+Up Mark up   Alt+N Sort name   Alt+T Sort type   Alt+D Sort date   Alt+S Sort size   Alt+P Pin tab   Ctrl+Alt+Left Prev tab   Ctrl+Alt+Right Next tab   Alt+Home Tab home   Alt+W Close tab   Ctrl+Right Open right   Ctrl+Left Open left   Alt+[ Back   Alt+] Forward")]
+    [InlineData("null", " Space Mark   F1 Help   Shift+Down Mark down   Shift+Up Mark up   Alt+N Sort name   Alt+T Sort type   Alt+D Sort date   Alt+S Sort size   Alt+P Pin tab   Ctrl+Alt+Left Prev tab   Ctrl+Alt+Right Next tab   Alt+Home Tab home   Alt+W Close tab   Ctrl+Right Open right   Ctrl+Left Open left   Alt+[ Back   Alt+] Forward")]
     public void GoToPath_BindingControlsBothKeyHandlingAndHint(string jsonValue, string expected)
     {
         var bindings = TestSettings.WithKeybindings($$"""{ "goToPath": {{jsonValue}} }""", out var warning);
         warning.Should().BeNull();
         var available = new HashSet<FileCommand> { FileCommand.GoToPath };
 
-        Format(bindings, available, 340).Should().Be(expected);
+        Format(bindings, available, 380).Should().Be(expected);
         MainWindowInputResolver.Resolve(new Key(KeyCode.L | KeyCode.CtrlMask), bindings, available, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true)
             .FileCommand.Should().BeNull();
         var f9 = MainWindowInputResolver.Resolve(new Key(KeyCode.F9), bindings, available, hasCoordinator: true, isSelectingDrive: false, canSelectDrive: true);
@@ -103,10 +107,14 @@ public class KeyHintsFormatterTests
             .And.NotContain("Delete char")
             .And.NotContain("Space Mark");
 
-        var openCustom = TestSettings.WithKeybindings("""{ "openInRightPane": "F8", "openInLeftPane": null }""", out var openWarning);
+        var openCustom = TestSettings.WithKeybindings("""{ "openInRightPane": "F8", "openInLeftPane": null, "historyBack": ["F9", "Alt+B"], "historyForward": null }""", out var openWarning);
         openWarning.Should().BeNull();
         var openLine = Format(openCustom, AllBarCommands, 460, InputContext.Pane);
         openLine.Should().Contain("F8 Open right")
+            .And.Contain("F9 Back")
+            .And.NotContain("Alt+B")
+            .And.NotContain("Alt+[")
+            .And.NotContain("Forward")
             .And.NotContain("Ctrl+Right")
             .And.NotContain("Open left");
     }
@@ -117,7 +125,7 @@ public class KeyHintsFormatterTests
         // Disabling toggleMark keeps both Shift+Down and Shift+Up hints visible
         var noSpace = TestSettings.WithKeybindings("""{ "toggleMark": null }""", out var w1);
         w1.Should().BeNull();
-        var noSpaceLine = Format(noSpace, AllBarCommands, 360);
+        var noSpaceLine = Format(noSpace, AllBarCommands, 380);
         noSpaceLine.Should().NotContain("Space Mark")
             .And.Contain("Shift+Down Mark down")
             .And.Contain("Shift+Up Mark up");
@@ -130,7 +138,7 @@ public class KeyHintsFormatterTests
             }
             """, out var w2);
         w2.Should().BeNull();
-        var remappedLine = Format(remapped, AllBarCommands, 360);
+        var remappedLine = Format(remapped, AllBarCommands, 380);
         remappedLine.Should().Contain("Ins Mark down")
             .And.NotContain("Shift+Down")
             .And.NotContain("Alt+Down")
@@ -172,7 +180,9 @@ public class KeyHintsFormatterTests
               "goToTabHome": null,
               "closeTab": null,
               "openInRightPane": null,
-              "openInLeftPane": null
+              "openInLeftPane": null,
+              "historyBack": null,
+              "historyForward": null
             }
             """, out var warning);
         warning.Should().BeNull();
