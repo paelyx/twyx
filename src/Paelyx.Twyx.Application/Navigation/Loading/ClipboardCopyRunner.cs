@@ -10,17 +10,18 @@ public sealed class ClipboardCopyRunner(
 {
     public static readonly TimeSpan DefaultBusyTimeout = TimeSpan.FromMilliseconds(240);
 
-    private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
     private readonly TimeSpan _timeout = busyTimeout ?? DefaultBusyTimeout;
-    public ClipboardDispatcher Queue { get; } = new(post, schedule);
+    public ClipboardDispatcher Queue { get; } = new(post, schedule, timeProvider);
 
     public bool Enqueue(ClipboardCopyRequest request)
     {
-        var start = _clock.GetTimestamp();
+        var enqueued = Queue.CurrentClipboardTime;
         return Queue.Enqueue(_ =>
         {
-            var remaining = _timeout - _clock.GetElapsedTime(start);
-            return remaining <= TimeSpan.Zero ? ClipboardWriteResult.Busy : writer.WriteText(request.Text, remaining);
+            var remaining = _timeout - (Queue.CurrentClipboardTime - enqueued);
+            return remaining <= TimeSpan.Zero
+                ? ClipboardWriteResult.Busy
+                : Queue.RunClipboard(() => writer.WriteText(request.Text, remaining));
         }, result => onCompleted(new ClipboardCopyOutcome(request.Kind, result)),
             ClipboardWriteResult.Unavailable, publication: _ => null);
     }

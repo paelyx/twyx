@@ -2,15 +2,53 @@ using Paelyx.Twyx.Application.Operations.Clipboard;
 
 namespace Paelyx.Twyx.Application.Navigation.Loading;
 
-public sealed class ClipboardDispatcher(Action<Action> post, Func<Action, Task>? schedule = null) : IDisposable
+public sealed class ClipboardDispatcher(
+    Action<Action> post,
+    Func<Action, Task>? schedule = null,
+    TimeProvider? timeProvider = null) : IDisposable
 {
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Lock _gate = new();
     private readonly Queue<Action<CancellationToken>> _queue = new();
     private readonly Func<Action, Task> _schedule = schedule ?? Task.Run;
+    private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
+    private TimeSpan _clipboardElapsed;
+    private long? _activeClipboardStart;
     private bool _workerRunning;
     private bool _disposed;
     private Write? _pending;
+
+    internal TimeSpan CurrentClipboardTime
+    {
+        get
+        {
+            lock (_gate)
+                return _clipboardElapsed +
+                    (_activeClipboardStart is { } start ? _clock.GetElapsedTime(start) : TimeSpan.Zero);
+        }
+    }
+
+    // Track only actual clipboard calls so slow file preparation never drains text retry budgets.
+    public T RunClipboard<T>(Func<T> action)
+    {
+        lock (_gate)
+            _activeClipboardStart = _clock.GetTimestamp();
+        try
+        {
+            return action();
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                if (_activeClipboardStart is { } start)
+                {
+                    _clipboardElapsed += _clock.GetElapsedTime(start);
+                    _activeClipboardStart = null;
+                }
+            }
+        }
+    }
 
     public bool Enqueue<T>(Func<CancellationToken, T> work, Action<T> completed, T failure,
         Func<T, FileClipboardSnapshot?>? publication = null)

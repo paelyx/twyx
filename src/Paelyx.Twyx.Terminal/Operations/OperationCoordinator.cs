@@ -58,7 +58,7 @@ internal sealed class OperationCoordinator : IDisposable
         _runner = new FileOperationRunner(post, HandleProgress, HandleCompleted);
         if (clipboard is not null && dispatcher is not null)
             _clipboard = new ClipboardController(session, dispatcher, new ClipboardTransfers(clipboard, operations),
-                app, settings, _availableCommands, _modals, footerStatus, StartPaste);
+                app, settings, _availableCommands, _modals, footerStatus, StartPaste, () => _exitPending, TryFinishExit);
     }
 
     public void HandleCommand(FileCommand command)
@@ -124,6 +124,8 @@ internal sealed class OperationCoordinator : IDisposable
         if (!_runner.IsRunning)
         {
             _exitPending = true;
+            if (_clipboard?.IsPublishing == true)
+                ShowTransientStatus("Waiting for clipboard update...");
             TryFinishExit();
             return;
         }
@@ -154,7 +156,8 @@ internal sealed class OperationCoordinator : IDisposable
 
     private void TryFinishExit()
     {
-        if (!_exitPending || _disposed || _stopRequested || _runner.IsRunning || _clipboard?.IsRestoring == true || !_modals.IsIdle)
+        if (!_exitPending || _disposed || _stopRequested || _runner.IsRunning ||
+            _clipboard?.IsRestoring == true || _clipboard?.IsPublishing == true || !_modals.IsIdle)
             return;
 
         _stopRequested = true;

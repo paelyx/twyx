@@ -3,6 +3,7 @@ using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.Application.Operations.Batch;
 using Paelyx.Twyx.Application.Operations.Clipboard;
+using Paelyx.Twyx.Application.Paths;
 using Xunit;
 using static Paelyx.Twyx.Application.Navigation.NavigationCommand;
 
@@ -357,6 +358,29 @@ public class BatchOperationPlannerTests
 
         foreach (var pane in new[] { session.Left, session.Right })
             pane.GetMarksSnapshot().Should().ContainSingle().Which.NormalizedPath.Should().Be(@"X:\root\folder");
+    }
+
+    [Fact]
+    public void PathRewriteIndex_NormalizesOnlyDriveLetterAndPreservesSegmentCasing()
+    {
+        var index = new PathRewriteIndex([new PathRename(@"c:\src\folder", @"C:\out\folder")]);
+
+        index.TryRewrite(@"C:\src\folder", out var exact).Should().BeTrue();
+        exact.Should().Be(@"C:\out\folder");
+
+        index.TryRewrite(@"C:\src\folder\nested", out var nested).Should().BeTrue();
+        nested.Should().Be(@"C:\out\folder\nested");
+
+        index.TryRewrite(@"C:\src\Folder", out var differentCase).Should().BeFalse();
+        differentCase.Should().Be(@"C:\src\Folder");
+
+        index.TryRewrite(@"C:\src\folder-other", out var sibling).Should().BeFalse();
+        sibling.Should().Be(@"C:\src\folder-other");
+
+        index.Renames.Should().ContainSingle().Which.OldPath.Should().Be(@"c:\src\folder");
+        index.TryGetDestination(@"C:\src\folder", out var dest).Should().BeTrue();
+        dest.Should().Be(@"C:\out\folder");
+        index.TryGetDestination(@"C:\src\Folder", out _).Should().BeFalse();
     }
 
     private static void Drain(Queue<Action> posted)

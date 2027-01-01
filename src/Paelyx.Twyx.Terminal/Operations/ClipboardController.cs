@@ -19,13 +19,17 @@ internal sealed class ClipboardController(
     IReadOnlySet<FileCommand> commands,
     ModalDialogHost modals,
     FooterStatusController footer,
-    Action<PastePreview> start) : IDisposable
+    Action<PastePreview> start,
+    Func<bool> isExiting,
+    Action onPublicationCompleted) : IDisposable
 {
     private CancellationTokenSource? _preparing;
     private object? _scanDelay;
+    private int _pendingPublications;
     private bool _disposed;
 
     public bool IsPreparing => _preparing is not null;
+    public bool IsPublishing => _pendingPublications > 0;
 
     public void Dispose()
     {
@@ -78,25 +82,40 @@ internal sealed class ClipboardController(
     private void Publish(Func<CancellationToken, BatchOperationSnapshot> prepare)
     {
         var version = transfers.ClipboardVersion;
-        dispatcher.Enqueue(token =>
+        _pendingPublications++;
+        var queued = dispatcher.Enqueue(token =>
         {
             var snapshot = prepare(token);
             token.ThrowIfCancellationRequested();
-            return transfers.Publish(snapshot, version, token);
-        }, result =>
+            return transfers.Publish(snapshot, version, token, dispatcher.RunClipboard);
+        }, result => modals.EnqueueOrRun(() =>
         {
+            _pendingPublications--;
             if (_disposed)
                 return;
-            if (result.Snapshot is not { } data)
+            if (result.Snapshot is { } data)
+            {
+                if (!isExiting())
+                {
+                    var verb = data.Kind == FileOperationKind.Copy ? "copy" : "move";
+                    var count = data.Paths.Count;
+                    footer.ShowTransient($"{count} {(count == 1 ? "item" : "items")} ready to {verb}");
+                }
+            }
+            else if (isExiting())
+            {
+                var message = $"{ErrorMessage(result.Status)}\nThe clipboard may still contain the previous content.";
+                modals.Run(() => MessageDialog.Show(app, "Clipboard warning", message, settings, commands));
+            }
+            else
             {
                 ShowError(result.Status);
-                return;
             }
 
-            var verb = data.Kind == FileOperationKind.Copy ? "copy" : "move";
-            var count = data.Paths.Count;
-            footer.ShowTransient($"{count} {(count == 1 ? "item" : "items")} ready to {verb}");
-        }, new FileClipboardResult(FileClipboardStatus.Unavailable), result => result.Snapshot);
+            onPublicationCompleted();
+        }), new FileClipboardResult(FileClipboardStatus.Unavailable), result => result.Snapshot);
+        if (!queued)
+            _pendingPublications--;
     }
 
     public void Paste()
@@ -104,11 +123,13 @@ internal sealed class ClipboardController(
         if (PasteDestination.Capture(session) is not { } destination)
             return;
 
+        var expectedVersion = transfers.ClipboardVersion;
         var token = BeginPreparation();
         dispatcher.EnqueuePaste<(FileClipboardStatus? Status, PastePreview? Preview)>(async (expected, lifetime) =>
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime, token);
-            return await transfers.PrepareAsync(destination, linked.Token, expected).ConfigureAwait(false);
+            return await transfers.PrepareAsync(destination, linked.Token, expected,
+                expected is null ? expectedVersion : null, dispatcher.RunClipboard).ConfigureAwait(false);
         }, result => CompletePreparation(() =>
         {
             if (result.Status is not { } status || !destination.IsCurrent(session) || session.DriveBar.IsSelecting)
@@ -194,7 +215,7 @@ internal sealed class ClipboardController(
         }
 
         IsRestoring = true;
-        dispatcher.Enqueue(transfers.RestoreCut, result => modals.EnqueueOrRun(() =>
+        dispatcher.Enqueue(token => transfers.RestoreCut(token, dispatcher.RunClipboard), result => modals.EnqueueOrRun(() =>
         {
             IsRestoring = false;
             if (_disposed)

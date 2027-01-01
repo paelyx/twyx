@@ -1,3 +1,4 @@
+using Paelyx.Twyx.Application.Navigation.Refresh;
 using Paelyx.Twyx.Application.Operations.Batch;
 
 namespace Paelyx.Twyx.Application.Operations.Clipboard;
@@ -9,7 +10,8 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
 
     public uint ClipboardVersion => clipboard.Version;
 
-    public FileClipboardResult Publish(BatchOperationSnapshot selection, uint expectedVersion, CancellationToken token)
+    public FileClipboardResult Publish(BatchOperationSnapshot selection, uint expectedVersion,
+        CancellationToken token, Func<Func<FileClipboardResult>, FileClipboardResult>? runClipboard = null)
     {
         var paths = selection.EffectiveTargets.Select(target => target.SourcePath).ToArray();
         Dictionary<string, CutSource>? originals = null;
@@ -26,17 +28,23 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
         }
 
         token.ThrowIfCancellationRequested();
-        var result = clipboard.Publish(paths, selection.Kind, expectedVersion);
+        var result = runClipboard is null
+            ? clipboard.Publish(paths, selection.Kind, expectedVersion)
+            : runClipboard(() => clipboard.Publish(paths, selection.Kind, expectedVersion));
         if (result.Snapshot is { } snapshot)
             _retry = originals is null ? null : new(snapshot, originals, selection.Anchor.PaneMarkLimits);
         return result;
     }
 
     public async Task<(FileClipboardStatus Status, PastePreview? Preview)> PrepareAsync(
-        PasteDestination destination, CancellationToken token, FileClipboardSnapshot? expected = null)
+        PasteDestination destination, CancellationToken token, FileClipboardSnapshot? expected = null,
+        uint? expectedVersion = null, Func<Func<FileClipboardResult>, FileClipboardResult>? runClipboard = null)
     {
         token.ThrowIfCancellationRequested();
-        var read = clipboard.Read();
+        var versionToCheck = expected?.Version ?? expectedVersion;
+        var read = runClipboard is null
+            ? clipboard.Read(versionToCheck)
+            : runClipboard(() => clipboard.Read(versionToCheck));
         var version = read.Snapshot?.Version ?? read.ObservedVersion;
         if (version != 0 && _retry is { } previous && version != previous.Snapshot.Version)
             _retry = null;
@@ -198,36 +206,94 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
             return (result, false);
 
         // Cancellation must not interrupt this bookkeeping after the filesystem has changed.
+        var invalidated = new List<string>();
+        bool updateFailed;
         try
         {
-            if (!TryFilterRemainingSources(remaining))
-                return (result, true);
-
-            var update = clipboard.UpdateCut(preview.Clipboard, remaining.Keys.ToArray());
-            if (update.Status == FileClipboardStatus.Changed)
+            if (HasClipboardChanged(preview.Clipboard.Version))
+            {
                 _retry = null;
-            else if (update.Status == FileClipboardStatus.Success)
-                _retry = update.Snapshot is null ? null : new(update.Snapshot, remaining, limits);
+                updateFailed = false;
+            }
+            else if (!TryFilterRemainingSources(remaining, preview.Clipboard.Version, invalidated))
+            {
+                if (HasClipboardChanged(preview.Clipboard.Version))
+                {
+                    _retry = null;
+                    updateFailed = false;
+                }
+                else
+                {
+                    updateFailed = true;
+                }
+            }
             else
             {
-                if (update.Status == FileClipboardStatus.Cleared)
-                    _retry = _retry with { ClearedVersion = update.ObservedVersion };
-                return (result, true);
+                var update = clipboard.UpdateCut(preview.Clipboard, remaining.Keys.ToArray());
+                if (update.Status == FileClipboardStatus.Changed)
+                {
+                    _retry = null;
+                    updateFailed = false;
+                }
+                else if (update.Status == FileClipboardStatus.Success)
+                {
+                    _retry = update.Snapshot is null ? null : new(update.Snapshot, remaining, limits);
+                    updateFailed = false;
+                }
+                else
+                {
+                    if (update.Status == FileClipboardStatus.Cleared)
+                        _retry = _retry with { ClearedVersion = update.ObservedVersion };
+                    updateFailed = true;
+                }
             }
-            return (result, false);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            return (result, true);
+            if (HasClipboardChanged(preview.Clipboard.Version))
+            {
+                _retry = null;
+                updateFailed = false;
+            }
+            else
+            {
+                updateFailed = true;
+            }
         }
+
+        return (MergeInvalidatedMarkPaths(result, invalidated, preview.Batch.Anchor), updateFailed);
     }
 
-    private bool TryFilterRemainingSources(Dictionary<string, CutSource> remaining)
+    private bool HasClipboardChanged(uint expectedVersion)
+    {
+        var current = clipboard.Version;
+        return current != 0 && current != expectedVersion;
+    }
+
+    private static FileOperationResult MergeInvalidatedMarkPaths(FileOperationResult result,
+        List<string> invalidated, PaneSelectionAnchor anchor)
+    {
+        if (invalidated.Count == 0)
+            return result;
+
+        var plan = result.RefreshPlan ?? new OperationRefreshPlan([], OriginAnchor: anchor);
+        var merged = new HashSet<string>(StringComparer.Ordinal);
+        if (plan.InvalidatedMarkPaths is { Count: > 0 } existing)
+            merged.UnionWith(existing);
+        merged.UnionWith(invalidated);
+        return result with { RefreshPlan = plan with { InvalidatedMarkPaths = [.. merged] } };
+    }
+
+    private bool TryFilterRemainingSources(Dictionary<string, CutSource> remaining, uint expectedVersion,
+        List<string> invalidated)
     {
         // Explorer acts on paths alone. Check even the targets the batch never started.
         // A failed read is inconclusive: keep the session snapshot and warn instead of writing.
         foreach (var (path, source) in remaining)
         {
+            if (HasClipboardChanged(expectedVersion))
+                return false;
+
             var identity = operations.GetSourceIdentity(path, source.IsDirectory);
             if (identity is null)
             {
@@ -239,11 +305,19 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
             }
 
             if (identity != source.Identity)
+            {
+                invalidated.Add(path);
                 remaining.Remove(path);
+            }
             else if (source.Remainder?.Verify(CancellationToken.None) is { } failure)
             {
-                if (!failure.SourceInvalidated && failure.RefreshPlan?.InvalidatedMarkPaths is not { Count: > 0 })
+                var changed = failure.RefreshPlan?.InvalidatedMarkPaths;
+                if (!failure.SourceInvalidated && changed is not { Count: > 0 })
                     return false;
+                if (failure.SourceInvalidated)
+                    invalidated.Add(path);
+                if (changed is { Count: > 0 })
+                    invalidated.AddRange(changed);
                 remaining.Remove(path);
             }
         }
@@ -258,7 +332,8 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
             _retry = null;
     }
 
-    public FileClipboardResult RestoreCut(CancellationToken token)
+    public FileClipboardResult RestoreCut(CancellationToken token,
+        Func<Func<FileClipboardResult>, FileClipboardResult>? runClipboard = null)
     {
         if (!CanRestoreCut || _retry is not { } retry)
             return new(FileClipboardStatus.Unavailable);
@@ -274,7 +349,9 @@ public sealed class ClipboardTransfers(IFileClipboard clipboard, IFileOperations
         }
 
         token.ThrowIfCancellationRequested();
-        var result = clipboard.RestoreCut(retry.ClearedVersion, retry.Sources.Keys.ToArray());
+        var result = runClipboard is null
+            ? clipboard.RestoreCut(retry.ClearedVersion, retry.Sources.Keys.ToArray())
+            : runClipboard(() => clipboard.RestoreCut(retry.ClearedVersion, retry.Sources.Keys.ToArray()));
         if (result.Snapshot is { } restored)
             _retry = new(restored, retry.Sources, retry.MarkLimits);
         return result;

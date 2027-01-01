@@ -1673,15 +1673,190 @@ public class BatchCoordinatorTests
         messages.Should().HaveCount(4).And.OnlyContain(message => message.Contains("Copy or Cut") && !message.Contains("mark"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Clipboard_QuitWaitsForPendingCutPublication(bool succeed)
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(92, 24);
+        using var session = new NavigationSession(@"C:\work", (_, _) => new DirectoryListing([new("item", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var ops = new BatchStubOps
+        {
+            IdentityForSource = _ =>
+            {
+                started.Set();
+                release.Wait(TimeSpan.FromSeconds(5));
+                return succeed ? new FileIdentityToken(1, 2) : null;
+            }
+        };
+        var clipboard = new MemoryClipboard();
+        clipboard.Publish([@"D:\previous"], FileOperationKind.Move);
+        using var dispatcher = new ClipboardDispatcher(posted.Add);
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null,
+            posted.Add, footer, clipboard: clipboard, dispatcher: dispatcher);
+        var events = new List<string>();
+        app.AddTimeout(TimeSpan.FromSeconds(10), () =>
+        {
+            events.Add("timeout");
+            app.RequestStop();
+            return false;
+        });
+
+        app.Invoke(() =>
+        {
+            coordinator.HandleCommand(FileCommand.CutFiles);
+            started.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+            coordinator.HandleQuitRequest();
+            window.IsRunning.Should().BeTrue();
+            window.FooterText.Should().Contain("Waiting for clipboard update");
+            events.Add("quit requested");
+            release.Set();
+            posted.TryTake(out var completed, TimeSpan.FromSeconds(5)).Should().BeTrue();
+            if (!succeed)
+            {
+                app.Invoke(() =>
+                {
+                    window.IsRunning.Should().BeTrue();
+                    var warning = (MessageDialog)app.TopRunnableView!;
+                    warning.Title.Should().Be("Clipboard warning");
+                    warning.SubViews.OfType<Label>().Single().Text.Should().Contain("previous content");
+                    events.Add("warning");
+                    app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
+                });
+            }
+            completed!();
+        });
+
+        app.Run(window);
+        events.Add("stopped");
+        if (succeed)
+        {
+            events.Should().Equal("quit requested", "stopped");
+            clipboard.Current!.Paths.Should().Equal(@"C:\work\item");
+        }
+        else
+        {
+            events.Should().Equal("quit requested", "warning", "stopped");
+            clipboard.Current!.Paths.Should().Equal(@"D:\previous");
+        }
+    }
+
+    [Fact]
+    public async Task Clipboard_StandalonePasteRejectsClipboardChangedWhileQueued()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(92, 24);
+        using var session = new NavigationSession(@"C:\work", (_, _) => new DirectoryListing([]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+        var probes = new List<string>();
+        var ops = new BatchStubOps
+        {
+            ProbeOverride = path =>
+            {
+                probes.Add(path);
+                return path == @"C:\work" ? PathProbeKind.Directory : PathProbeKind.File;
+            }
+        };
+        var clipboard = new MemoryClipboard();
+        clipboard.Publish([@"D:\old"], FileOperationKind.Copy);
+        var queued = new Queue<Action>();
+        using var dispatcher = new ClipboardDispatcher(posted.Add, action =>
+        {
+            queued.Enqueue(action);
+            return Task.CompletedTask;
+        });
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, ops, null,
+            posted.Add, footer, clipboard: clipboard, dispatcher: dispatcher);
+
+        coordinator.HandleCommand(FileCommand.PasteFiles);
+        clipboard.Publish([@"D:\new"], FileOperationKind.Move, clipboard.Version);
+        while (queued.Count > 0)
+            queued.Dequeue()();
+        posted.TryTake(out var rejected, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        rejected!();
+
+        probes.Should().BeEmpty();
+        clipboard.ReadCount.Should().Be(0);
+        window.FooterText.Should().Contain("Clipboard changed");
+
+        coordinator.HandleCommand(FileCommand.PasteFiles);
+        while (queued.Count > 0)
+            queued.Dequeue()();
+        posted.TryTake(out var review, TimeSpan.FromSeconds(5)).Should().BeTrue();
+        app.Invoke(() =>
+        {
+            Confirm((BatchReviewDialog)app.TopRunnableView!).Text.Should().Be("Move");
+            app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Esc));
+        });
+        review!();
+        probes.Should().Contain(@"D:\new");
+    }
+
+    [Fact]
+    public async Task Clipboard_QuitDoesNotWaitForUnconfirmedHiddenMarksReview()
+    {
+        using var app = HeadlessTerminal.Create(() => GuiApplication.Create().Init("ansi"));
+        app.Keyboard.KeyBindings.Clear();
+        app.Driver!.SetScreenSize(92, 24);
+        using var session = new NavigationSession(@"C:\work", (path, _) => path == @"C:\work"
+            ? new DirectoryListing([new("folder", true)])
+            : new DirectoryListing([new("nested", false)]));
+        using var window = new MainWindow(session, TerminalTheme.Default, TestSettings.Default) { App = app };
+        using var posted = new BlockingCollection<Action>();
+        await session.StartAsync(posted.Add, window.NavigationChanged);
+        while (posted.TryTake(out var action)) action();
+        await session.ExecuteAsync(NavigationCommand.Expand);
+        while (posted.TryTake(out var action)) action();
+        await session.ExecuteAsync(NavigationCommand.MarkAll);
+        await session.ExecuteAsync(NavigationCommand.Collapse);
+        session.Left.HiddenMarkCount.Should().Be(1);
+        var queued = new Queue<Action>();
+        using var dispatcher = new ClipboardDispatcher(posted.Add, action =>
+        {
+            queued.Enqueue(action);
+            return Task.CompletedTask;
+        });
+        using var footer = new FooterStatusController(app, session, window, TestSettings.Default);
+        using var coordinator = new OperationCoordinator(app, session, window, TestSettings.Default, new BatchStubOps(),
+            null, posted.Add, footer, clipboard: new MemoryClipboard(), dispatcher: dispatcher);
+
+        app.Invoke(() =>
+        {
+            coordinator.HandleCommand(FileCommand.CutFiles);
+            queued.Should().ContainSingle();
+            coordinator.HandleQuitRequest();
+        });
+
+        app.Run(window);
+        window.IsRunning.Should().BeFalse();
+    }
+
     private sealed class MemoryClipboard : IFileClipboard
     {
         public uint Version => Current?.Version ?? 1;
         public FileClipboardSnapshot? Current { get; private set; }
         public int ReadCount { get; private set; }
-        public FileClipboardResult Read()
+        public Func<uint, FileClipboardResult>? OnRead { get; init; }
+        public FileClipboardResult Read(uint? expectedVersion = null)
         {
+            if (expectedVersion is > 0 && Version != expectedVersion.Value)
+                return new(FileClipboardStatus.Changed, ObservedVersion: Version);
             ReadCount++;
-            return new(FileClipboardStatus.Success, Current);
+            return OnRead?.Invoke(Version) ?? new(FileClipboardStatus.Success, Current);
         }
         public FileClipboardResult Publish(IReadOnlyList<string> paths, FileOperationKind kind, uint expectedVersion = 1)
         {

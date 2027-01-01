@@ -25,11 +25,14 @@ public sealed class WindowsFileClipboard : IFileClipboard
     internal IClipboardWriter TextWriter => new WindowsClipboardWriter(_access);
     public uint Version => _effect == 0 ? 0 : Native.GetClipboardSequenceNumber();
 
-    public FileClipboardResult Read()
+    public FileClipboardResult Read(uint? expectedVersion = null)
     {
         RawDrop? raw = null;
         var result = Open(() =>
         {
+            // Check before reading formats so delayed rendering cannot trigger a false change.
+            if (expectedVersion is > 0 && Version != expectedVersion.Value)
+                return new(FileClipboardStatus.Changed, ObservedVersion: Version);
             raw = ReadOpen();
             return new(FileClipboardStatus.Success);
         });
