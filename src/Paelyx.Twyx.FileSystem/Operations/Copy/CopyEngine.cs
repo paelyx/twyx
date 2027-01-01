@@ -19,7 +19,8 @@ internal static class CopyEngine
         bool captureSnapshot = false,
         Action<string>? beforeCleanupHookForTest = null,
         bool? expectedDirectory = null,
-        FileObjectId? expectedSource = null)
+        FileObjectId? expectedSource = null,
+        Func<CopyScanResult, FileOperationResult?>? validateScan = null)
     {
         var displaySource = Win32PathHelper.ToDisplayPath(sourcePath);
         var displayDest = Win32PathHelper.ToDisplayPath(destinationPath);
@@ -50,6 +51,8 @@ internal static class CopyEngine
         var scan = CopySourceScanner.Scan(kind, displaySource, sourceInspection.IsDirectory, sourceId, reportProgress, token);
         if (scan.Error is not null)
             return new CopyExecutionResult(scan.Error, null);
+        if (validateScan?.Invoke(scan) is { } changed)
+            return new CopyExecutionResult(changed, null);
 
         if (token.IsCancellationRequested)
             return new CopyExecutionResult(CreateCancelFailure(kind, displaySource, displayDest), null);
@@ -66,7 +69,6 @@ internal static class CopyEngine
         var copiedDirs = captureSnapshot ? new List<CopiedDirectoryRecord>(scan.Directories.Count) : null;
         var state = new CopyTransferState(
             kind,
-            displaySource,
             displayDest,
             stagingPath,
             scan.TotalBytes,
@@ -431,7 +433,6 @@ internal static class CopyEngine
 
     private sealed class CopyTransferState(
         FileOperationKind kind,
-        string displaySource,
         string displayDest,
         string stagingPath,
         long totalBytes,
@@ -443,7 +444,6 @@ internal static class CopyEngine
         List<CopiedDirectoryRecord>? copiedDirs)
     {
         public FileOperationKind Kind { get; } = kind;
-        public string DisplaySource { get; } = displaySource;
         public string DisplayDest { get; } = displayDest;
         public string StagingPath { get; } = stagingPath;
         public long TotalBytes { get; } = totalBytes;

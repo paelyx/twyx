@@ -4,5 +4,6 @@ public enum ClipboardWriteResult
 {
     Success,
     Busy,
-    Unavailable
+    Unavailable,
+    Changed
 }

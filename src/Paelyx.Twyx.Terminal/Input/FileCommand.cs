@@ -13,6 +13,9 @@ public enum FileCommand
     GoToPath,
     ShowFavorites,
     AddFavorite,
+    CopyFiles,
+    CutFiles,
+    PasteFiles,
     CopyFullPath,
     CopyName
 }

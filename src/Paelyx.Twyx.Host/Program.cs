@@ -8,6 +8,7 @@ using Paelyx.Twyx.Host;
 using Paelyx.Twyx.Host.Settings;
 using Paelyx.Twyx.Terminal;
 using Paelyx.Twyx.Terminal.Operations;
+using Paelyx.Twyx.Terminal.Runtime;
 
 return HostCli.Run(args, Console.Out, Console.Error, RunInteractive);
 
@@ -28,7 +29,7 @@ static int RunInteractive()
         var session = new NavigationSession(
             Directory.GetCurrentDirectory(), DirectoryReader.Read, DriveReader.Read, DirectoryReader.Probe, fileLauncher, tabs);
         return TerminalApp.Run(session, loadResult.Settings, operations, recycleBin,
-            favoritesStore: favoritesStore, tabLoadError: loadError);
+            favoritesStore: favoritesStore, tabLoadError: loadError, fileClipboard: new WindowsFileClipboard());
     });
     if (saveError is { } error)
         Console.Error.WriteLine(TabStoreMessages.SaveFailed(error));

@@ -61,22 +61,23 @@ internal sealed class MessageDialog : TwyxDialog
         });
     }
 
-    public static void ShowBatch(IApplication app, BatchExecutionResult batch, TerminalSettings settings,
-        IReadOnlySet<FileCommand>? availableCommands)
+    public static bool ShowBatch(IApplication app, BatchExecutionResult batch, TerminalSettings settings,
+        IReadOnlySet<FileCommand>? availableCommands, string? warning = null, bool canRestoreCut = false)
     {
         var (title, body) = OperationMessageFormatter.FormatBatchReport(batch);
         var pages = new BatchReportPages(batch);
-        ShowPages(app, title, settings, availableCommands, pages.Count - 1, (page, width) =>
+        return ShowPages(app, title, settings, availableCommands, pages.Count - 1, (page, width) =>
         {
-            var lines = TerminalText.Wrap(body, width);
+            var lines = TerminalText.Wrap(warning is null ? body : $"{warning}\n\n{body}", width);
             foreach (var line in pages.Render(page))
                 TerminalText.AppendWrappedLine(lines, line, width);
             return lines;
-        });
+        }, canRestoreCut);
     }
 
-    private static void ShowPages(IApplication app, string title, TerminalSettings settings,
-        IReadOnlySet<FileCommand>? availableCommands, int lastPage, Func<int, int, List<string>> render)
+    private static bool ShowPages(IApplication app, string title, TerminalSettings settings,
+        IReadOnlySet<FileCommand>? availableCommands, int lastPage, Func<int, int, List<string>> render,
+        bool canRestoreCut = false)
     {
         var width = ComputeWidth(app, preferredMax: 78, minWidth: 24);
         var innerWidth = Math.Max(10, width - 6);
@@ -94,23 +95,26 @@ internal sealed class MessageDialog : TwyxDialog
                 settings,
                 availableCommands);
             var nextPage = page;
+            var restore = false;
             if (page > 0)
-                AddPageButton("Prev", page - 1);
+                AddButton("Prev", () => nextPage = page - 1);
             if (page < lastPage)
-                AddPageButton("Next", page + 1);
+                AddButton("Next", () => nextPage = page + 1);
+            if (canRestoreCut)
+                AddButton("Restore cut", () => restore = true);
 
             app.Run(dialog);
             if (nextPage == page)
-                return;
+                return restore;
             page = nextPage;
 
-            void AddPageButton(string label, int target)
+            void AddButton(string label, Action accept)
             {
                 var button = new Button { Text = label };
                 button.Accepting += (_, args) =>
                 {
                     args.Handled = true;
-                    nextPage = target;
+                    accept();
                     dialog.RequestClose();
                 };
                 dialog.AddActionButton(button);

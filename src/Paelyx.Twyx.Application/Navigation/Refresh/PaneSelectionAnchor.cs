@@ -8,7 +8,7 @@ public sealed record PaneSelectionAnchor(
 {
     // IDs increase monotonically within each pane, even across clears and root switches.
     internal long LastMarkId { get; init; } = Pane.LastMarkId;
-    internal IReadOnlyDictionary<DirectoryPane, long>? PaneMarkLimits { get; init; }
+    internal IReadOnlyDictionary<object, long>? PaneMarkLimits { get; init; }
 
     internal long MarkLimitFor(DirectoryPane pane)
     {
@@ -16,7 +16,7 @@ public sealed record PaneSelectionAnchor(
             return LastMarkId;
 
         if (PaneMarkLimits is not null)
-            return PaneMarkLimits.TryGetValue(pane, out var limit) ? limit : 0;
+            return PaneMarkLimits.TryGetValue(pane.MarkScope, out var limit) ? limit : 0;
 
         return long.MaxValue;
     }

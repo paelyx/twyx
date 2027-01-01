@@ -5,4 +5,5 @@ public sealed record BatchTransferValidationResult(
     string? DestinationDirectory,
     IReadOnlyList<BatchTransferTarget> Targets,
     IReadOnlyList<BatchValidationIssue> Issues,
-    IReadOnlySet<long>? InvalidatedMarkIds = null);
+    IReadOnlySet<long>? InvalidatedMarkIds = null,
+    IReadOnlySet<string>? InvalidatedSourcePaths = null);

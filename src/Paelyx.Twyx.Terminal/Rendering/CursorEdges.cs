@@ -16,13 +16,13 @@ internal readonly record struct CursorEdges(CursorHighlight Position, Cell Left,
 
     public static HighlightStyle Resolve(string? program, string? style, string? windowsTerminalSession = null) =>
         style?.ToLowerInvariant() switch
-    {
-        "powerline" when TerminalText.MeasureColumns(LeftCap) == 1 && TerminalText.MeasureColumns(RightCap) == 1
-            => HighlightStyle.Powerline,
-        // Windows Terminal can inherit TERM_PROGRAM from its launching shell.
-        null or "" when program == "WezTerm" && string.IsNullOrEmpty(windowsTerminalSession) => HighlightStyle.WezTerm,
-        _ => HighlightStyle.Plain
-    };
+        {
+            "powerline" when TerminalText.MeasureColumns(LeftCap) == 1 && TerminalText.MeasureColumns(RightCap) == 1
+                => HighlightStyle.Powerline,
+            // Windows Terminal can inherit TERM_PROGRAM from its launching shell.
+            null or "" when program == "WezTerm" && string.IsNullOrEmpty(windowsTerminalSession) => HighlightStyle.WezTerm,
+            _ => HighlightStyle.Plain
+        };
 
     public static CursorEdges? Apply(Cell[,] cells, CursorHighlight p, HighlightStyle style)
     {

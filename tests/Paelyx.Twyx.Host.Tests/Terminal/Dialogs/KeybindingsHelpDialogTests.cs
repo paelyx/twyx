@@ -365,7 +365,7 @@ public class KeybindingsHelpDialogTests
             goTo.InputField.Text.Should().Be("Pro");
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.Enter));
             ReferenceEquals(app.TopRunnableView, goTo).Should().BeTrue();
-            goTo.HelpText.Should().NotContain("Complete").And.Contain("F9 Go").And.Contain("F12 Cancel");
+            goTo.SubViews.OfType<Label>().Last().Text.Should().NotContain("Complete").And.Contain("F9 Go").And.Contain("F12 Cancel");
             app.Keyboard.RaiseKeyDownEvent(new Key(KeyCode.F12));
         });
 

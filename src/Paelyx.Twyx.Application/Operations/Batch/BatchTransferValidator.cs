@@ -13,7 +13,7 @@ public static class BatchTransferValidator
     {
         token.ThrowIfCancellationRequested();
 
-        var baseDir = snapshot.BaseDestinationDirectory ?? snapshot.SourceRootPath;
+        var baseDir = snapshot.BaseDestinationDirectory ?? snapshot.SourceRootPath ?? "";
         if (!DestinationPathResolver.TryResolveInputPath(baseDir, rawDestinationInput, out var destDir, out var pathError))
         {
             return new BatchTransferValidationResult(
@@ -41,6 +41,7 @@ public static class BatchTransferValidator
         }
 
         var invalidated = new HashSet<long>();
+        var invalidatedPaths = new HashSet<string>(StringComparer.Ordinal);
         var issues = new List<BatchValidationIssue>();
         var plannedTargets = new List<BatchTransferTarget>(snapshot.EffectiveTargets.Count);
         var seenDestinations = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -113,6 +114,7 @@ public static class BatchTransferValidator
             {
                 if (precheck.SourceInvalidated)
                 {
+                    invalidatedPaths.Add(planned.SourcePath);
                     foreach (var mark in planned.Target.CoveredMarks)
                         invalidated.Add(mark.MarkId);
                 }
@@ -135,6 +137,7 @@ public static class BatchTransferValidator
             DestinationDirectory: destDir,
             Targets: validatedTargets,
             Issues: issues,
-            InvalidatedMarkIds: invalidated);
+            InvalidatedMarkIds: invalidated,
+            InvalidatedSourcePaths: invalidatedPaths);
     }
 }

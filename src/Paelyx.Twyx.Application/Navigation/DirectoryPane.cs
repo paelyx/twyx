@@ -91,12 +91,15 @@ public sealed class DirectoryPane
     public DirectoryReadError? OpenError { get; private set; }
     public DirectoryReadError? RefreshError { get; private set; }
     public PaneSort Sort { get; private set; } = PaneSort.Default;
+    internal long RootVersion { get; private set; }
     public long ContentVersion { get; private set; }
     public long ViewVersion { get; private set; }
     public string FilterQuery => _filter.Query;
     public bool IsFilterActive => _filter.IsActive;
     public int FilterMatchCount => _pendingRead is null ? _projection.MatchCount : 0;
     public bool HighlightWhenInactive { get; private set; }
+    // A cut may outlive a tab. Keep its mark boundary without retaining the directory tree.
+    internal object MarkScope { get; } = new();
     internal long LastMarkId => _marks.LastId;
     public long MarkVersion => _marks.Version;
     public int MarkCount => _marks.Count;
@@ -1012,6 +1015,7 @@ public sealed class DirectoryPane
         if (string.Equals(Path, path, StringComparison.Ordinal))
             return;
 
+        RootVersion++;
         Path = path;
         _parentPath = PathComparison.GetParentPath(path);
         PinTarget = PaneTab.TryCreate(path);

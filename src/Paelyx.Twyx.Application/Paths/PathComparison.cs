@@ -109,13 +109,17 @@ public static class PathComparison
         return normalizedAncestor.EndsWith('\\') || normalizedPath[normalizedAncestor.Length] == '\\';
     }
 
+    // Only the drive letter is case-insensitive. Keep the original clipboard paths intact.
+    internal static string NormalizeDriveKey(string path) =>
+        path is [>= 'a' and <= 'z', ':', '\\', ..] ? $"{char.ToUpperInvariant(path[0])}{path.AsSpan(1)}" : path;
+
     public static bool TryRewritePrefix(string path, string oldPrefix, string newPrefix, out string rewritten)
     {
         var normPath = Normalize(path);
         var normOld = Normalize(oldPrefix);
         var normNew = Normalize(newPrefix);
 
-        if (!IsSameOrDescendant(normPath, normOld) || !normPath.StartsWith(normOld, StringComparison.Ordinal))
+        if (!IsExactSameOrDescendant(NormalizeDriveKey(normPath), NormalizeDriveKey(normOld)))
         {
             rewritten = path;
             return false;

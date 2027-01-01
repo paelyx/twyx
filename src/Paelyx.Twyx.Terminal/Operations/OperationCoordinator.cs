@@ -1,7 +1,9 @@
 using Paelyx.Twyx.Application.Navigation;
+using Paelyx.Twyx.Application.Navigation.Loading;
 using Paelyx.Twyx.Application.Navigation.Refresh;
 using Paelyx.Twyx.Application.Operations;
 using Paelyx.Twyx.Application.Operations.Batch;
+using Paelyx.Twyx.Application.Operations.Clipboard;
 using Paelyx.Twyx.Terminal.Dialogs;
 using Paelyx.Twyx.Terminal.Input;
 using Paelyx.Twyx.Terminal.Settings;
@@ -21,6 +23,7 @@ internal sealed class OperationCoordinator : IDisposable
     private readonly FileOperationRunner _runner;
     private readonly ModalDialogHost _modals;
     private readonly FooterStatusController _footerStatus;
+    private readonly ClipboardController? _clipboard;
     private readonly Dictionary<long, OperationContext> _contexts = [];
 
     private bool _exitPending;
@@ -38,7 +41,9 @@ internal sealed class OperationCoordinator : IDisposable
         Action<Action> post,
         FooterStatusController footerStatus,
         IReadOnlySet<FileCommand>? availableCommands = null,
-        ModalDialogHost? modals = null)
+        ModalDialogHost? modals = null,
+        IFileClipboard? clipboard = null,
+        ClipboardDispatcher? dispatcher = null)
     {
         ArgumentNullException.ThrowIfNull(footerStatus);
         _app = app;
@@ -51,6 +56,9 @@ internal sealed class OperationCoordinator : IDisposable
         _footerStatus = footerStatus;
         _modals = modals ?? new ModalDialogHost(window.RequestFullRedraw);
         _runner = new FileOperationRunner(post, HandleProgress, HandleCompleted);
+        if (clipboard is not null && dispatcher is not null)
+            _clipboard = new ClipboardController(session, dispatcher, new ClipboardTransfers(clipboard, operations),
+                app, settings, _availableCommands, _modals, footerStatus, StartPaste, () => _exitPending, TryFinishExit);
     }
 
     public void HandleCommand(FileCommand command)
@@ -60,12 +68,13 @@ internal sealed class OperationCoordinator : IDisposable
 
         if (command == FileCommand.CancelOperation)
         {
+            _clipboard?.Cancel();
             if (_runner.IsRunning)
                 _runner.RequestCancel();
             return;
         }
 
-        if (_runner.IsRunning)
+        if (_runner.IsRunning || _clipboard?.IsPreparing == true || _clipboard?.IsRestoring == true)
         {
             ShowTransientStatus("Operation in progress");
             return;
@@ -73,6 +82,15 @@ internal sealed class OperationCoordinator : IDisposable
 
         switch (command)
         {
+            case FileCommand.CopyFiles:
+                _clipboard?.Copy(FileOperationKind.Copy);
+                break;
+            case FileCommand.CutFiles:
+                _clipboard?.Copy(FileOperationKind.Move);
+                break;
+            case FileCommand.PasteFiles:
+                _clipboard?.Paste();
+                break;
             case FileCommand.Rename:
                 StartRenameFlow();
                 break;
@@ -102,9 +120,12 @@ internal sealed class OperationCoordinator : IDisposable
         if (_disposed || _exitPending || _exitDialogOpen)
             return;
 
+        _clipboard?.Cancel();
         if (!_runner.IsRunning)
         {
             _exitPending = true;
+            if (_clipboard?.IsPublishing == true)
+                ShowTransientStatus("Waiting for clipboard update...");
             TryFinishExit();
             return;
         }
@@ -135,7 +156,8 @@ internal sealed class OperationCoordinator : IDisposable
 
     private void TryFinishExit()
     {
-        if (!_exitPending || _disposed || _stopRequested || _runner.IsRunning || !_modals.IsIdle)
+        if (!_exitPending || _disposed || _stopRequested || _runner.IsRunning ||
+            _clipboard?.IsRestoring == true || _clipboard?.IsPublishing == true || !_modals.IsIdle)
             return;
 
         _stopRequested = true;
@@ -271,6 +293,18 @@ internal sealed class OperationCoordinator : IDisposable
             initialProgress);
     }
 
+    private void StartPaste(PastePreview preview)
+    {
+        if (_disposed || _exitPending || _clipboard is null)
+            return;
+
+        var kind = preview.Batch.Kind;
+        TryStartOperation(kind, (report, token) => _clipboard.Execute(preview, report, token),
+            new OperationContext(preview.Batch.Anchor, Paste: true),
+            new FileOperationProgress(kind, FileOperationPhase.Scanning, preview.Validation.Targets[0].Target.Name,
+                IsIndeterminate: true, CanCancel: true, BatchCurrentTarget: 1, BatchTotalTargets: preview.Validation.Targets.Count));
+    }
+
     private void StartBatchTransferFlow(BatchSelection selection)
     {
         var kind = selection.Kind;
@@ -293,7 +327,7 @@ internal sealed class OperationCoordinator : IDisposable
         var initialProgress = new FileOperationProgress(
             kind,
             FileOperationPhase.Scanning,
-            confirmedPlan.Targets[0].Target.RootMark.Name,
+            confirmedPlan.Targets[0].Target.Name,
             IsIndeterminate: true,
             CanCancel: true,
             BatchCurrentTarget: 1,
@@ -362,7 +396,7 @@ internal sealed class OperationCoordinator : IDisposable
         var initial = new FileOperationProgress(
             kind,
             isRecycle ? FileOperationPhase.Recycling : FileOperationPhase.Scanning,
-            plan.Targets[0].Target.RootMark.Name,
+            plan.Targets[0].Target.Name,
             IsIndeterminate: true,
             CanCancel: !isRecycle || plan.Targets.Count > 1,
             BatchCurrentTarget: 1,
@@ -471,6 +505,16 @@ internal sealed class OperationCoordinator : IDisposable
             if (FileOperationWorkflow.BuildRefreshPlan(result, ctx?.Anchor) is { } batchRefreshPlan)
                 _ = _session.RefreshAfterOperationAsync(batchRefreshPlan);
 
+            if (ctx?.Paste == true && _clipboard?.UpdateFailed == true)
+            {
+                _modals.EnqueueOrRun(() =>
+                {
+                    _clipboard.ShowUpdateFailure(batchResult, _exitPending, TryFinishExit);
+                    TryFinishExit();
+                });
+                return;
+            }
+
             if (batchResult.AllSucceeded || (batchResult.IsCleanCancellation && batchResult.NotStartedCount == 0))
             {
                 ShowTransientStatus(OperationMessageFormatter.FormatBatchSuccessStatus(batchResult));
@@ -541,13 +585,15 @@ internal sealed class OperationCoordinator : IDisposable
     public void Dispose()
     {
         _disposed = true;
+        _clipboard?.Dispose();
         _runner.Dispose();
     }
 
     private sealed record OperationContext(
         PaneSelectionAnchor Anchor,
         RenameContext? Rename = null,
-        CreateItemContext? CreateItem = null);
+        CreateItemContext? CreateItem = null,
+        bool Paste = false);
 
     private sealed record RenameContext(
         PaneSelectionAnchor Anchor,

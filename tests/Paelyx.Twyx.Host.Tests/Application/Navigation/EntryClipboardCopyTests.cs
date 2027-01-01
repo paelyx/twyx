@@ -3,6 +3,8 @@ using System.Collections.Immutable;
 using FluentAssertions;
 using Paelyx.Twyx.Application.Navigation;
 using Paelyx.Twyx.Application.Navigation.Loading;
+using Paelyx.Twyx.Application.Operations;
+using Paelyx.Twyx.Application.Operations.Clipboard;
 using Xunit;
 
 namespace Paelyx.Twyx.Host.Tests.Application.Navigation;
@@ -416,6 +418,33 @@ public class EntryClipboardCopyTests
             .Should().Be(new ClipboardCopyRequest(ClipboardCopyKind.FullPath, $@"C:\Work\{longName}"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Dispatcher_PasteWaitsForWriteAndNeverReadsOldFilesOnFailure(bool success)
+    {
+        Action? worker = null;
+        var posted = new Queue<Action>();
+        using var dispatcher = new ClipboardDispatcher(posted.Enqueue, action =>
+        {
+            worker = action;
+            return Task.CompletedTask;
+        });
+        var calls = new List<string>();
+        var snapshot = new FileClipboardSnapshot([@"C:\file"], FileOperationKind.Move, 4);
+        dispatcher.Enqueue(_ => { calls.Add("write"); return success; }, _ => { }, false, value => value ? snapshot : null);
+        dispatcher.EnqueuePaste((expected, _) =>
+        {
+            calls.Add("read");
+            return Task.FromResult(ReferenceEquals(expected, snapshot));
+        }, value => calls.Add(value ? "review" : "skip"), failure: false, skipped: false);
+
+        worker!();
+        Drain(posted);
+
+        calls.Should().Equal(success ? ["write", "read", "review"] : ["write", "skip"]);
+    }
+
     private static async Task StartAndDrainAsync(NavigationSession session, Queue<Action>? posted = null)
     {
         posted ??= new Queue<Action>();
@@ -431,13 +460,14 @@ public class EntryClipboardCopyTests
 
     private sealed class FakeClipboardWriter(string initial) : IClipboardWriter
     {
+        public uint Version { get; set; } = 1;
         public string CurrentText { get; private set; } = initial;
         public int WriteCount { get; private set; }
         public List<string> Writes { get; } = [];
         public List<TimeSpan> BusyWaits { get; } = [];
         public Func<string, ClipboardWriteResult>? OnWrite { get; set; }
 
-        public ClipboardWriteResult WriteText(string text, TimeSpan busyWait)
+        public ClipboardWriteResult WriteText(string text, TimeSpan busyWait, uint expectedVersion)
         {
             WriteCount++;
             Writes.Add(text);

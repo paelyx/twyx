@@ -8,6 +8,7 @@ internal static class ClipboardMessageFormatter
     {
         ClipboardWriteResult.Success => outcome.Kind == ClipboardCopyKind.FullPath ? "Path copied" : "Name copied",
         ClipboardWriteResult.Busy => "Clipboard is busy. Try again.",
+        ClipboardWriteResult.Changed => "Clipboard changed. Try again.",
         _ => "Clipboard is unavailable."
     };
 }

@@ -4,6 +4,8 @@ public interface IFileOperations
 {
     PathProbeKind ProbePath(string path);
 
+    FileIdentityToken? GetSourceIdentity(string path, bool isDirectory);
+
     TransferPrecheckResult ValidateTransferTarget(
         FileOperationKind kind,
         string sourcePath,

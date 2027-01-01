@@ -15,9 +15,9 @@ public sealed class FileSystemOperations : IFileOperations
         var inspection = ReparsePointInspector.Inspect(path);
         if (!inspection.Exists)
         {
-            return inspection.Win32Error is Win32Constants.ErrorAccessDenied
-                ? PathProbeKind.Inaccessible
-                : PathProbeKind.Missing;
+            return Win32ErrorMapper.IsMissing(inspection.Win32Error)
+                ? PathProbeKind.Missing
+                : PathProbeKind.Inaccessible;
         }
 
         if (inspection.IsUnsupportedReparsePoint)
@@ -25,6 +25,19 @@ public sealed class FileSystemOperations : IFileOperations
 
         return inspection.IsDirectory ? PathProbeKind.Directory : PathProbeKind.File;
     }
+
+    public FileIdentityToken? GetSourceIdentity(string path, bool isDirectory)
+    {
+        if (!FileIdentity.TryGet(path, out var id) ||
+            ((id.Attributes & Win32Constants.FileAttributeDirectory) != 0) != isDirectory ||
+            !DirectoryGuard.IsSupported(path, id))
+            return null;
+
+        return ToToken(id);
+    }
+
+    private static FileIdentityToken ToToken(FileObjectId id) =>
+        new(id.VolumeSerialNumber, ((ulong)id.FileIndexHigh << 32) | id.FileIndexLow);
 
     public TransferPrecheckResult ValidateTransferTarget(
         FileOperationKind kind,
@@ -47,10 +60,7 @@ public sealed class FileSystemOperations : IFileOperations
         if (sourceInspection.IsDirectory != expectedIsDirectory)
             return TransferPrecheckResult.Invalid(FileOperationErrorCode.VerificationMismatch, sourceInvalidated: true);
 
-        var tokenId = new FileIdentityToken(
-            sourceId.VolumeSerialNumber,
-            ((ulong)sourceId.FileIndexHigh << 32) | sourceId.FileIndexLow);
-        return TransferPrecheckResult.Valid(tokenId);
+        return TransferPrecheckResult.Valid(ToToken(sourceId));
     }
 
     public FileOperationResult Rename(string sourcePath, string newName, bool isDirectory, CancellationToken token) =>

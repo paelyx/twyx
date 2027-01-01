@@ -9,20 +9,35 @@ public static class FileOperationWorkflow
     public static (TransferRequestPlan? Single, BatchSelection? Batch) PlanTransfer(
         NavigationSession session, FileOperationKind kind)
     {
+        if (!session.Inactive.IsReadyForDirectoryOperation)
+            return default;
+
+        var destination = session.Inactive.Path;
+        var (single, batch) = SelectSources(session, kind, destination);
+        return (single is null ? null : new TransferRequestPlan(session.CaptureOperationAnchor(), single.Value.FullPath, destination), batch);
+    }
+
+    public static BatchSelection? PlanClipboard(NavigationSession session, FileOperationKind kind)
+    {
+        var (single, batch) = SelectSources(session, kind, null);
+        return single is null ? batch : new BatchSelection(kind, session.CaptureOperationAnchor(), null,
+            new BatchEffectiveTarget(single.Value.FullPath, single.Value.Entry.IsDirectory, []));
+    }
+
+    private static (PaneEntry? Single, BatchSelection? Batch) SelectSources(
+        NavigationSession session, FileOperationKind kind, string? destination)
+    {
         if (kind is not (FileOperationKind.Copy or FileOperationKind.Move))
             return default;
 
         var active = session.Active;
-        if (active.HasMarks)
-            return active.IsReadyForDirectoryOperation && session.Inactive.IsReadyForDirectoryOperation
-                ? (null, new BatchSelection(kind, session.CaptureOperationAnchor(), session.Inactive.Path))
-                : default;
-
-        if (!active.IsReadyForEntryOperation || !session.Inactive.IsReadyForDirectoryOperation ||
-            active.SelectedEntry is not { } selected)
+        if (!active.IsReadyForDirectoryOperation)
             return default;
 
-        return (new TransferRequestPlan(session.CaptureOperationAnchor(), selected.FullPath, session.Inactive.Path), null);
+        if (active.HasMarks)
+            return (null, new BatchSelection(kind, session.CaptureOperationAnchor(), destination));
+
+        return (active.IsReadyForEntryOperation ? active.SelectedEntry : null, null);
     }
 
     public static (DeletionPreparationPlan? Single, BatchSelection? Batch) PlanDeletion(

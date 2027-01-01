@@ -10,16 +10,19 @@ public sealed class BatchSelection
     private readonly IReadOnlyList<PaneMark> _marks;
     private readonly IReadOnlySet<long>? _hiddenIds;
     private readonly string _sourceRoot;
+    private readonly BatchEffectiveTarget? _single;
 
-    internal BatchSelection(FileOperationKind kind, PaneSelectionAnchor anchor, string? destination)
+    internal BatchSelection(FileOperationKind kind, PaneSelectionAnchor anchor, string? destination,
+        BatchEffectiveTarget? single = null)
     {
+        _single = single;
         Kind = kind;
         Anchor = anchor;
         BaseDestinationDirectory = destination is null ? null : PathComparison.Normalize(destination);
         _sourceRoot = PathComparison.Normalize(anchor.Pane.Path);
         _marks = anchor.Pane.GetMarksSnapshot();
         _hiddenIds = anchor.Pane.CaptureHiddenMarkIds();
-        HasDirectoryTargets = _marks.Any(static mark => mark.IsDirectory);
+        HasDirectoryTargets = single?.IsDirectory ?? _marks.Any(static mark => mark.IsDirectory);
     }
 
     public FileOperationKind Kind { get; }
@@ -33,6 +36,9 @@ public sealed class BatchSelection
     public BatchOperationSnapshot Prepare(CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
+        if (_single is not null)
+            return new BatchOperationSnapshot(Kind, Anchor.Pane, _sourceRoot, Anchor, [], [_single]);
+
         var items = new BatchMarkedItem[_marks.Count];
         for (var i = 0; i < items.Length; i++)
         {
@@ -41,21 +47,7 @@ public sealed class BatchSelection
             items[i] = new BatchMarkedItem(mark, _hiddenIds?.Contains(mark.Id) == true);
         }
 
-        try
-        {
-            Array.Sort(items, (left, right) =>
-            {
-                token.ThrowIfCancellationRequested();
-                var order = StringComparer.OrdinalIgnoreCase.Compare(left.NormalizedPath, right.NormalizedPath);
-                return order != 0 ? order : StringComparer.Ordinal.Compare(left.NormalizedPath, right.NormalizedPath);
-            });
-        }
-        catch (InvalidOperationException ex) when (ex.InnerException is OperationCanceledException && token.IsCancellationRequested)
-        {
-            // Array.Sort wraps exceptions from its comparer.
-            throw new OperationCanceledException(token);
-        }
-
+        BatchOperationPlanner.Sort(items, item => item.NormalizedPath, token);
         var targets = BatchOperationPlanner.DeduplicateTargets(items, token);
         return new BatchOperationSnapshot(Kind, Anchor.Pane, _sourceRoot, Anchor, items, targets, BaseDestinationDirectory);
     }

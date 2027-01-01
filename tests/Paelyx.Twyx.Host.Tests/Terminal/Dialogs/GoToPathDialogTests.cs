@@ -33,7 +33,7 @@ public class GoToPathDialogTests
         app.Invoke(() =>
         {
             dialog.InputField.Text.Should().BeEmpty();
-            dialog.Message.Should().Contain("path");
+            GetMessage(dialog).Should().Contain("path");
             Press(app, KeyCode.Esc);
         });
         app.Run(dialog);
@@ -73,9 +73,9 @@ public class GoToPathDialogTests
                 matches();
             }
             dialog.InputField.Text.Should().Be("A");
-            dialog.Message.Should().Contain("complete");
+            GetMessage(dialog).Should().Contain("complete");
             Press(app, KeyCode.Enter);
-            dialog.Message.Should().Contain("complete");
+            GetMessage(dialog).Should().Contain("complete");
             Press(app, KeyCode.CursorDown);
             Press(app, KeyCode.Tab);
             dialog.InputField.Text.Should().Be(@"A🚀\");
@@ -120,7 +120,7 @@ public class GoToPathDialogTests
             app.RaisePasteEvent(clipboard.GetClipboardData()).Should().BeTrue();
             Press(app, KeyCode.Enter);
             Next(posted)();
-            dialog.Message.Should().NotBe("Path not found.");
+            GetMessage(dialog).Should().NotBe("Path not found.");
         });
 
         app.Run(dialog);
@@ -267,7 +267,7 @@ public class GoToPathDialogTests
             Press(app, KeyCode.Tab);
             dialog.InputField.Text.Should().Be(@"../Down\z");
             dialog.InputField.HasFocus.Should().BeTrue();
-            dialog.Message.Should().BeEmpty();
+            GetMessage(dialog).Should().BeEmpty();
             Press(app, KeyCode.Esc);
         });
 
@@ -332,12 +332,12 @@ public class GoToPathDialogTests
             if (submit)
                 Next(posted)();
 
-            var message = dialog.Message;
+            var message = GetMessage(dialog);
             dialog.InputField.NewKeyDownEvent(new Key((KeyCode)'x'));
             dialog.InputField.Text.Should().Be("Docs");
             dialog.InputField.Text = "late edit";
             dialog.InputField.NewKeyDownEvent(new Key(KeyCode.Enter));
-            dialog.Message.Should().Be(message);
+            GetMessage(dialog).Should().Be(message);
         });
 
         app.Run(dialog);
@@ -368,14 +368,14 @@ public class GoToPathDialogTests
             Press(app, KeyCode.Enter);
             Press(app, KeyCode.Enter);
             Next(posted)();
-            dialog.Message.Should().Be("Access denied.");
+            GetMessage(dialog).Should().Be("Access denied.");
             dialog.InputField.Text.Should().Be("Do");
             dialog.InputField.HasFocus.Should().BeTrue();
             app.RaisePasteEvent("cs");
-            dialog.Message.Should().BeEmpty();
+            GetMessage(dialog).Should().BeEmpty();
             Press(app, KeyCode.Enter);
             Next(posted)();
-            dialog.Message.Should().NotBe("Access denied.");
+            GetMessage(dialog).Should().NotBe("Access denied.");
         });
 
         app.Run(dialog);
@@ -596,6 +596,9 @@ public class GoToPathDialogTests
         posted.TryTake(out var action, TimeSpan.FromSeconds(5)) ? action : throw new TimeoutException();
 
     private static void Press(IApplication app, KeyCode key) => app.Keyboard.RaiseKeyDownEvent(new Key(key));
+
+    private static string GetMessage(GoToPathDialog dialog) =>
+        dialog.SubViews.OfType<Label>().First().Text;
 
     private static IApplication CreateApp()
     {
