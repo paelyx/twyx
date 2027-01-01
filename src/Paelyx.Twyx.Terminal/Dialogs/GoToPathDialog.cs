@@ -46,7 +46,9 @@ internal sealed class GoToPathDialog : TwyxDialog
         _navigation = navigation;
         InputField = new TextField
         {
-            X = 1, Y = 1, Width = Dim.Fill(1),
+            X = 1,
+            Y = 1,
+            Width = Dim.Fill(1),
             Text = TerminalText.EditableOrEmpty(navigation.BasePath)
         };
         ConfigureTextField(InputField);

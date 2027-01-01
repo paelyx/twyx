@@ -710,6 +710,41 @@ public class ClipboardCopyTerminalTests
         native.Blocks.Should().HaveCount(2);
     }
 
+    [Theory]
+    [InlineData(FileOperationKind.Move)]
+    [InlineData(FileOperationKind.Copy)]
+    public async Task WindowsFiles_ZeroVersionBlocksOnlyMoveUntilTheSameDataHasAKnownVersion(FileOperationKind kind)
+    {
+        using var native = new FileNative();
+        var clipboard = new WindowsFileClipboard(native);
+        var snapshot = clipboard.Publish([@"D:\item"], kind, native.Version).Snapshot!;
+        using var session = new NavigationSession(@"C:\work", (_, _) => new DirectoryListing([]));
+        await session.StartAsync(action => action(), () => { });
+        var destination = PasteDestination.Capture(session)!;
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var probes = 0;
+        var ops = new GatedCopyOperations(started, release, moveSource: snapshot.Paths.Single()) { OnProbe = () => probes++ };
+        var transfers = new ClipboardTransfers(clipboard, ops);
+        native.Version = 0;
+
+        var (status, preview) = await transfers.PrepareAsync(destination, default);
+
+        if (kind == FileOperationKind.Move)
+        {
+            status.Should().Be(FileClipboardStatus.Unavailable);
+            preview.Should().BeNull();
+            probes.Should().Be(0);
+        }
+        else
+            preview!.Validation.IsValid.Should().BeTrue();
+
+        native.Version = snapshot.Version;
+        var retry = (await transfers.PrepareAsync(destination, default)).Preview!;
+        retry.Clipboard.Matches(snapshot).Should().BeTrue();
+        retry.Validation.IsValid.Should().BeTrue();
+    }
+
     [Fact]
     public void WindowsFiles_BusyReadStopsAtDeadlineWithoutEmptying()
     {

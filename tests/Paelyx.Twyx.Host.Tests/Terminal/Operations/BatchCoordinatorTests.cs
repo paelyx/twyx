@@ -1360,6 +1360,78 @@ public class BatchCoordinatorTests
         session.Left.MarkCount.Should().Be(fault == "denied" ? 1 : 0);
     }
 
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("existing target")]
+    [InlineData("missing destination")]
+    public async Task Clipboard_OtherConflictsDoNotHideAReplacedCutSource(string conflict)
+    {
+        using var session = new NavigationSession(@"C:\work", (_, _) =>
+            new DirectoryListing([new("a", false), new("b", false), new("c", false)]));
+        await session.StartAsync(action => action(), () => { });
+        await session.ExecuteAsync(NavigationCommand.MarkAll);
+        if (conflict != "missing")
+            await session.ExecuteAsync(NavigationCommand.ToggleMark);
+        var published = false;
+        var ops = new BatchStubOps
+        {
+            ProbeOverride = path => path switch
+            {
+                @"C:\work" => conflict == "missing destination" ? PathProbeKind.Missing : PathProbeKind.Directory,
+                @"C:\work\a" => PathProbeKind.Missing,
+                _ => PathProbeKind.File
+            },
+            IdentityForSource = path => new(1, published && path == @"C:\work\b" ? 2UL : 1UL),
+            PrecheckForSource = path => path == @"C:\work\b"
+                ? TransferPrecheckResult.Invalid(FileOperationErrorCode.NameAlreadyExists)
+                : TransferPrecheckResult.Valid(new(1, 1))
+        };
+        var transfers = new ClipboardTransfers(new MemoryClipboard(), ops);
+        var cut = FileOperationWorkflow.PlanClipboard(session, FileOperationKind.Move)!.Prepare();
+        transfers.Publish(cut, 1, default).Status.Should().Be(FileClipboardStatus.Success);
+        published = true;
+
+        var preview = (await transfers.PrepareAsync(PasteDestination.Capture(session)!, default)).Preview!;
+        preview.ReconcileInvalidatedMarks(session);
+
+        preview.Validation.IsValid.Should().BeFalse();
+        preview.Validation.Issues.Should().Contain(issue => issue.ErrorCode == FileOperationErrorCode.VerificationMismatch);
+        session.Active.GetMarksSnapshot().Should().ContainSingle().Which.Name.Should().Be("c");
+    }
+
+    [Fact]
+    public async Task Clipboard_UnverifiableRemainderWarnsAndPreservesRetryWithoutRepublishing()
+    {
+        using var session = new NavigationSession(@"C:\work", (_, _) => new DirectoryListing([]));
+        await session.StartAsync(action => action(), () => { });
+        var updated = false;
+        var clipboard = new MemoryClipboard
+        {
+            OnUpdate = () =>
+            {
+                updated = true;
+                return new(FileClipboardStatus.Success);
+            }
+        };
+        clipboard.Publish([@"D:\a", @"D:\b"], FileOperationKind.Move);
+        var ops = new BatchStubOps
+        {
+            ProbeOverride = path => path == @"C:\work" ? PathProbeKind.Directory : PathProbeKind.File,
+            FailMove = @"D:\b",
+            IdentityForSource = _ => null
+        };
+        var transfers = new ClipboardTransfers(clipboard, ops);
+        var destination = PasteDestination.Capture(session)!;
+        var preview = (await transfers.PrepareAsync(destination, default)).Preview!;
+
+        var (_, failed) = transfers.Execute(preview, _ => { }, default);
+
+        failed.Should().BeTrue();
+        updated.Should().BeFalse();
+        var retry = (await transfers.PrepareAsync(destination, default)).Preview!;
+        retry.Validation.Targets.Should().ContainSingle().Which.SourcePath.Should().Be(@"D:\b");
+    }
+
     [Fact]
     public async Task Clipboard_ExternalChangeDuringCutCancelsPublicationAndQueuedPaste()
     {
@@ -1647,10 +1719,11 @@ public class BatchCoordinatorTests
             Move(s, d, report, token);
 
         public Action? OnGetIdentity { get; init; }
+        public Func<string, FileIdentityToken?>? IdentityForSource { get; init; }
         public FileIdentityToken? GetSourceIdentity(string path, bool isDirectory)
         {
             OnGetIdentity?.Invoke();
-            return new FileIdentityToken(1, 1);
+            return IdentityForSource is null ? new FileIdentityToken(1, 1) : IdentityForSource(path);
         }
         public PathProbeKind ProbePath(string path) => ProbeOverride?.Invoke(path) ?? PathProbeKind.Missing;
 

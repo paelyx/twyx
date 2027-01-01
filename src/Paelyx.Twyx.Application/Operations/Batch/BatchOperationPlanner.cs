@@ -1,5 +1,3 @@
-using Paelyx.Twyx.Application.Paths;
-
 namespace Paelyx.Twyx.Application.Operations.Batch;
 
 public static class BatchOperationPlanner
@@ -25,64 +23,90 @@ public static class BatchOperationPlanner
     public static IReadOnlyList<BatchEffectiveTarget> DeduplicateTargets(
         IReadOnlyList<BatchMarkedItem> orderedItems, CancellationToken token = default)
     {
-        var sources = new BatchEffectiveTarget[orderedItems.Count];
-        for (var i = 0; i < sources.Length; i++)
+        var roots = FindRoots(orderedItems, item => item.NormalizedPath, item => item.IsDirectory, token);
+        Dictionary<int, List<BatchMarkedItem>>? groups = null;
+        var count = orderedItems.Count;
+        if (roots is not null)
         {
-            token.ThrowIfCancellationRequested();
-            var item = orderedItems[i];
-            sources[i] = new BatchEffectiveTarget(item.NormalizedPath, item.IsDirectory, [item]);
+            groups = [];
+            for (var i = 0; i < roots.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var root = roots[i];
+                if (root == i)
+                    continue;
+
+                if (!groups.TryGetValue(root, out var marks))
+                    groups[root] = marks = [orderedItems[root]];
+                marks.Add(orderedItems[i]);
+                count--;
+            }
         }
 
-        return DeduplicateTargets(sources, token);
+        var targets = new BatchEffectiveTarget[count];
+        var next = 0;
+        for (var i = 0; i < orderedItems.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (roots is not null && roots[i] != i)
+                continue;
+            var item = orderedItems[i];
+            targets[next++] = groups is not null && groups.TryGetValue(i, out var marks)
+                ? new(item.NormalizedPath, item.IsDirectory, marks)
+                : new(item.NormalizedPath, item.IsDirectory, [item]);
+        }
+
+        return targets;
     }
 
     internal static IReadOnlyList<BatchEffectiveTarget> DeduplicateTargets(
         IReadOnlyList<BatchEffectiveTarget> sources, CancellationToken token)
     {
-        // Unmarked case variants may exist. Only exact tree paths establish ancestry.
-        var directories = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var source in sources)
+        var roots = FindRoots(sources, item => item.SourcePath, item => item.IsDirectory, token);
+        if (roots is null)
+            return sources;
+
+        var targets = new List<BatchEffectiveTarget>();
+        for (var i = 0; i < roots.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            if (source.IsDirectory)
-                directories.Add(source.SourcePath);
+            if (roots[i] == i)
+                targets.Add(sources[i]);
+        }
+
+        return targets;
+    }
+
+    private static int[]? FindRoots<T>(IReadOnlyList<T> items, Func<T, string> path, Func<T, bool> isDirectory,
+        CancellationToken token)
+    {
+        var directories = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var i = 0; i < items.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (isDirectory(items[i]))
+                directories.TryAdd(DriveKey(path(items[i])), i);
         }
 
         if (directories.Count == 0)
-            return sources;
+            return null;
 
-        var roots = new List<BatchEffectiveTarget>();
-        var descendants = new Dictionary<string, List<BatchMarkedItem>>(StringComparer.Ordinal);
-        foreach (var source in sources)
+        var lookup = directories.GetAlternateLookup<ReadOnlySpan<char>>();
+        var roots = new int[items.Count];
+        for (var i = 0; i < items.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            string? ancestor = null;
-            for (var parent = PathComparison.GetParentPath(source.SourcePath);
-                 !string.IsNullOrEmpty(parent);
-                 parent = PathComparison.GetParentPath(parent))
-            {
-                if (directories.Contains(parent))
-                    ancestor = parent;
-            }
-
-            if (ancestor is null)
-                roots.Add(source);
-            else if (source.CoveredMarks.Count > 0)
-            {
-                if (!descendants.TryGetValue(ancestor, out var marks))
-                    descendants[ancestor] = marks = [];
-                marks.AddRange(source.CoveredMarks);
-            }
-        }
-
-        for (var i = 0; i < roots.Count; i++)
-        {
-            token.ThrowIfCancellationRequested();
-            var root = roots[i];
-            if (descendants.TryGetValue(root.SourcePath, out var marks))
-                roots[i] = root with { CoveredMarks = [.. root.CoveredMarks, .. marks] };
+            roots[i] = i;
+            var key = DriveKey(path(items[i]));
+            for (var parent = Path.GetDirectoryName(key.AsSpan()); !parent.IsEmpty; parent = Path.GetDirectoryName(parent))
+                if (lookup.TryGetValue(parent, out var ancestor))
+                    roots[i] = ancestor;
         }
 
         return roots;
     }
+
+    // Only the drive letter is case-insensitive. Keep the original clipboard paths intact.
+    private static string DriveKey(string path) =>
+        path is [>= 'a' and <= 'z', ':', '\\', ..] ? $"{char.ToUpperInvariant(path[0])}{path.AsSpan(1)}" : path;
 }

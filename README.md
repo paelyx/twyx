@@ -132,21 +132,34 @@ Cancel is selected first. Twyx copies unless Windows explicitly requests a move.
 batch before writing. Twyx never overwrites, merges or renames pasted items. Switching panes, tabs or folders
 while Twyx prepares the review cancels the pending paste, even if you switch back.
 
-You can paste copies again. After moving, Twyx removes completed items from the cut list only if the clipboard
-is unchanged. After an interruption, check the report for remaining originals and retry in a folder without
-conflicts. In the same session, Twyx blocks a retry if a partially moved folder contains new, missing or
-replaced items. Review the remaining originals and cut them again. If updating the clipboard fails, Twyx
-remembers completed items for that clipboard version in this session. If the update left the clipboard empty,
+You can paste copies again. A move requires a readable Windows clipboard version. If Windows cannot provide
+it, try pasting again. After moving, Twyx removes completed items from the cut list only if the clipboard
+is unchanged. After an interruption, Twyx checks the remaining originals before updating the list and
+excludes confirmed missing or replaced sources. Check the report before retrying in a folder without
+conflicts. If the contents of a partially moved folder have changed, review the remaining originals and
+cut them again.
+
+If Twyx cannot verify or update the list, it warns you and remembers completed items for that clipboard
+version in this session. If the update left the clipboard empty,
 choose **Restore cut** in the report to put only the remaining items back. Twyx checks the originals and
 restores the list only if the clipboard is still empty and unchanged. Otherwise, select the remaining
 originals again before pasting elsewhere. Explorer handles pastes in its own windows. Refresh Twyx with
 `Ctrl+R` to see those changes.
 
-**Terminal shortcuts.** In the tested WezTerm and Windows Terminal configurations, the terminal captured
-`Ctrl+V` even without a text selection. Windows Terminal could feed the paths into the filter as text.
-Press `Esc` to clear the filter. To keep the default and add a working alternative, set
-`"pasteFiles": ["Ctrl+V", "F10"]` under `keybindings` and restart Twyx. If the terminal copies selected text
-on `Ctrl+C`, clear the selection or add `F8` to `copyFiles`. You can also add `F9` to `cutFiles`.
+**Terminal shortcuts.** In the tested WezTerm and Windows Terminal profiles, `Ctrl+C` copied selected
+terminal text. Clear the terminal selection first or use `F8` as configured below. Without a text selection,
+`Ctrl+C` reached Twyx. `Ctrl+X` reached Twyx with or without a selection. Both profiles intercepted `Ctrl+V`
+in either case. Windows Terminal could insert paths into the filter. Press `Esc` to clear it.
+To keep the defaults and add tested alternatives, set these entries under `keybindings` and restart Twyx.
+
+```json
+{
+  "copyFiles": ["Ctrl+C", "F8"],
+  "cutFiles": ["Ctrl+X", "F9"],
+  "pasteFiles": ["Ctrl+V", "F10"]
+}
+```
+
 Text fields retain native editing and `Ctrl+V` remains Page Down in dialog lists when delivered.
 
 ### Pinned folder tabs
